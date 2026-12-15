@@ -1,72 +1,90 @@
 import assert from "node:assert/strict";
-import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { Deferred, Effect, Option, Stream, type PlatformError } from "effect";
-import { ChildProcess } from "effect/process";
-import { makeOperations } from "../../src/operation/runtime.js";
+import { Effect } from "effect";
+import { makeCodemode } from "../../src/codemode/session.js";
 import { platform } from "../../src/platform.js";
 
 const scenario = Effect.gen(function* () {
-  const operations = yield* makeOperations<
-    { pid: number; line: string },
-    PlatformError.PlatformError
-  >();
-  const resume = yield* Deferred.make<void>();
-  const readLine = Effect.gen(function* () {
-    const child = yield* ChildProcess.make(process.execPath, [
-      "-e",
-      'process.stdin.resume(); console.log("ready")',
-    ]);
-    yield* Deferred.await(resume);
-    const line = yield* child.stdout.pipe(
-      Stream.decodeText(),
-      Stream.splitLines,
-      Stream.runHead,
-      Effect.map(Option.getOrThrow),
-    );
-    assert.equal(yield* child.isRunning, true);
-    return { pid: child.pid, line };
-  }).pipe(Effect.provide(platform));
-
-  const collect = Effect.gen(function* () {
-    const [entry] = yield* operations.list();
-    assert.equal(entry?.label, "read");
-    assert.equal(entry.status, "running");
-    yield* Deferred.succeed(resume, undefined);
-    return yield* operations.wait(entry.id, 3000);
+  const { execute } = yield* makeCodemode();
+  const run = Effect.fnUntraced(function* (code: string) {
+    const result = yield* execute(code, { waitMs: 3000 });
+    assert.ok(result.ok, JSON.stringify(result.content));
+    return result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
   });
 
-  const sandbox = new CodemodeSandbox({
-    timeoutMs: 5_000,
-    tools: [
-      {
-        name: "start",
-        execute: (_, { signal }) =>
-          Effect.runPromise(operations.start("read", readLine), { signal }),
-      },
-      {
-        name: "collect",
-        execute: (_, { signal }) => Effect.runPromise(collect, { signal }),
-      },
-    ],
-  });
-  yield* Effect.addFinalizer(() => Effect.promise(() => sandbox.close()));
-
-  const first = yield* Effect.promise(() =>
-    sandbox.execute('await tools.start(); throw Error("lost ID")'),
+  const lost = yield* execute(`
+    const p = await bash("cat", {stdin: {type:"interactive"}, yieldMs: 0})
+    if (p.status !== "running" || "output" in p) throw Error("expected pending")
+    throw Error("lost ID")
+  `);
+  assert.equal(lost.ok, false);
+  assert.deepEqual(lost.content, [{ type: "text", text: "lost ID" }]);
+  assert.equal(
+    yield* run(`
+    const [{id}] = await list()
+    await write(id, "hello")
+    await close(id)
+    return (await wait(id)).output
+  `),
+    "hello",
   );
-  assert.equal(first.ok, false);
-  assert.match(first.error.message, /lost ID/);
 
-  const next = yield* Effect.promise(() => sandbox.execute("return await tools.collect()"));
-  if (!next.ok) throw new Error(next.error.message);
-  const [entry] = yield* operations.list();
-  assert.ok(entry);
-  const result = yield* operations.poll(entry.id);
-  assert.equal(result.status, "succeeded");
-  assert.deepEqual(next.value, result);
-  assert.equal(result.value.line, "ready");
-  assert.throws(() => process.kill(result.value.pid, 0), { code: "ESRCH" });
+  assert.equal(
+    yield* run(`
+    const [{id}] = await list()
+    const p = await poll(id)
+    const q = await bash("cat", {stdin: await snapshot(p.stdout)})
+    const r = await bash("cat", {stdin: q.stdout})
+    return [p.output, q.output, r.output]
+  `),
+    '["hello","hello","hello"]',
+  );
+
+  assert.equal(
+    yield* run(`
+    const p = await bash("printf a中b; printf err >&2; exit 9")
+    const first = await read(p.stdout, {limit: 2})
+    const rest = await read(p.stdout, {offset: first.next})
+    const err = await read(p.stderr, {encoding:"base64"})
+    return [p.exitCode,first.text,rest.text,rest.eof,err.data]
+  `),
+    '[9,"a","中b",true,"ZXJy"]',
+  );
+
+  const clipped = yield* execute(`
+    const p = await bash("printf '%060000d' 0")
+    text(p.output.length)
+    return p.output
+  `);
+  assert.ok(clipped.ok);
+  assert.deepEqual(clipped.content[0], { type: "text", text: "60000" });
+  assert.equal(clipped.omittedChars, 20005);
+
+  const invalid = yield* execute('await bash("false", { yieldMs: -1 })');
+  assert.equal(invalid.ok, false);
+  assert.equal(yield* run('return (await list()).some(p => p.label === "false")'), "false");
+
+  const spin = yield* execute("while (true) {}", { timeoutMs: 300 });
+  assert.equal(spin.errorKind, "timeout");
+  const steered = yield* execute(
+    `
+    const p = await bash("echo $$; exec cat", {stdin: {type:"interactive"}})
+    return p.status
+  `,
+    { steer: AbortSignal.abort(), waitMs: 10000, timeoutMs: 2000 },
+  );
+  assert.deepEqual(steered.content, [{ type: "text", text: "running" }]);
+  const pid = Number(
+    yield* run(`
+    const {id} = (await list()).at(-1)
+    const p = await wait(id, {yieldMs: 100})
+    return p.preview
+  `),
+  );
+  assert.ok(pid > 0);
+  process.kill(pid, 0);
+  return pid;
 });
 
-await Effect.runPromise(Effect.scoped(scenario));
+const pid = await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
+assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 console.log(process.versions.bun ? "bun" : "node");
