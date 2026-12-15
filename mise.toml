@@ -26,3 +26,7 @@ run = "pnpm exec tsc -p tsconfig.build.json"
 description = "Run unit tests and compiled scenarios under Node and Bun"
 depends = ["build"]
 run = "pnpm exec vitest run"
+
+[tasks."test:unit"]
+description = "Run deterministic tests without building runtime scenarios"
+run = "pnpm exec vitest run --dir src"

@@ -4,7 +4,7 @@ import { ChildProcess } from "effect/process";
 import { platform } from "../../src/platform.js";
 
 it.live.each(["node", "bun"])(
-  "%s runs a Codemode worker and releases its child process",
+  "%s recovers a child process result after a Codemode script throws",
   (runtime) =>
     Effect.gen(function* () {
       const host = yield* ChildProcess.make(runtime, ["dist/test/scenarios/codemode.js"], {
