@@ -1,3 +1,4 @@
 {
+  "ignorePatterns": ["pnpm-lock.yaml"],
   "proseWrap": "never"
 }

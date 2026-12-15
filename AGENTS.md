@@ -15,9 +15,10 @@ Keep the [README](README.md) focused on what Waykr does and the question it expl
 
 ## Verification
 
-- `mise install` to install project tooling
+- `mise install` and `pnpm install --frozen-lockfile` for setup
 - `mise run fmt` for formatting
 - `mise run check` for static checks
+- `mise run test` to build and run the suite, including scenarios on Node and Bun
 
 ## Version control
 

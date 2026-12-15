@@ -1,0 +1,18 @@
+{
+  "name": "waykr",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/pi-codemode": "^1.10.0",
+    "@effect/platform-node-shared": "^4.2.1",
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "@effect/vitest": "^4.2.1",
+    "@types/node": "^24.19.4",
+    "oxlint": "^1.97.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "packageManager": "pnpm@12.28.0"
+}

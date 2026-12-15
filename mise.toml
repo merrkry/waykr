@@ -1,4 +1,7 @@
 [tools]
+node = "24.23.0"
+bun = "1.4.5"
+pnpm = "12.28.0"
 "github:oxc-project/oxc" = { version = "0.83.0", version_prefix = "oxfmt_v", rename_exe = "oxfmt" }
 rumdl = "0.4.2"
 
@@ -7,5 +10,19 @@ description = "Format project files"
 run = "oxfmt --write ."
 
 [tasks.check]
-description = "Check formatting and lint Markdown"
-run = ["oxfmt --check .", "rumdl check ."]
+description = "Check formatting, Markdown, lint and types"
+run = [
+  "oxfmt --check .",
+  "rumdl check .",
+  "pnpm exec oxlint --deny-warnings src test",
+  "pnpm exec tsc --noEmit",
+]
+
+[tasks.build]
+description = "Compile ESM and type declarations"
+run = "pnpm exec tsc -p tsconfig.build.json"
+
+[tasks.test]
+description = "Run unit tests and compiled scenarios under Node and Bun"
+depends = ["build"]
+run = "pnpm exec vitest run"

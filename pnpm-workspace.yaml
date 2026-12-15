@@ -1,0 +1,4 @@
+minimumReleaseAgeExclude:
+  - "@earendil-works/pi-*"
+  - "effect"
+  - "@effect/*"
