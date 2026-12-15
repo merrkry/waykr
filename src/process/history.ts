@@ -11,6 +11,10 @@ export function invalid(description: string) {
   return PlatformError.badArgument({ module: "Waykr", method: "input", description });
 }
 
+export function asInputError(error: unknown) {
+  return PlatformError.isPlatformError(error) ? error : invalid(String(error));
+}
+
 // Charge allocated pages, including partially filled ones, to a single session.
 // A reader never pins a page. An overrun is an error, never a successful short read.
 export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
@@ -100,13 +104,18 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
           if (!length) return undefined;
           const data = yield* Effect.try({
             try: () => read(offset, length),
-            catch: (error) => invalid(String(error)),
+            catch: asInputError,
           });
           return [data, offset + data.length] as const;
         }),
       );
 
-    return { append, end, info, read, stream };
+    function dispose() {
+      end();
+      while (pages.length) pages[0]!.evict();
+    }
+
+    return { append, end, info, read, stream, dispose };
   };
 }
 

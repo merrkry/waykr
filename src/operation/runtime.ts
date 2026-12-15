@@ -52,6 +52,8 @@ export function makeOperations<A, E = never>() {
     const start = Effect.fnUntraced(function* <R>(
       label: string,
       operation: Effect.Effect<A, E, R>,
+      // Resources allocated before launch also need closing if the fiber never runs.
+      onSettled?: () => void,
     ) {
       const fiber = yield* Effect.forkIn(Effect.scoped(operation), session);
       // forkIn never starts work in a closed scope. Check here so a concurrent
@@ -62,6 +64,7 @@ export function makeOperations<A, E = never>() {
       entries.set(id, entry);
       fiber.addObserver((exit) => {
         entry.current = finished(exit);
+        onSettled?.();
       });
       return id;
     }, Effect.uninterruptible);
