@@ -1,6 +1,7 @@
 import { Cause, Effect, FileSystem, Queue, Stream, type PlatformError } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { asInputError, type History, invalid, makeHistory } from "./history.js";
+import { captureImage, imageBlock, type ImageCapture, maxImageBytes } from "./image.js";
 import { makeOperations } from "../operation/runtime.js";
 
 export interface Output {
@@ -54,6 +55,7 @@ export const makeProcesses = Effect.fn("makeProcesses")(function* (sessionBytes?
   const fs = yield* FileSystem.FileSystem;
   const open = makeHistory(sessionBytes);
   const processes = new Map<number, Process>();
+  const images = new Set<History>();
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const process of processes.values()) {
@@ -62,9 +64,14 @@ export const makeProcesses = Effect.fn("makeProcesses")(function* (sessionBytes?
         process.combined.dispose();
       }
       processes.clear();
+      for (const log of images) log.dispose();
+      images.clear();
     }),
   );
-  const ops = yield* makeOperations<ChildProcessSpawner.ExitStatus, PlatformError.PlatformError>();
+  const ops = yield* makeOperations<
+    ChildProcessSpawner.ExitStatus | ImageCapture,
+    PlatformError.PlatformError
+  >();
 
   function output(ref: Output) {
     const process = processes.get(ref.id);
@@ -153,6 +160,20 @@ export const makeProcesses = Effect.fn("makeProcesses")(function* (sessionBytes?
     );
   });
 
+  const startImage = (ref: Source) => {
+    const label = ref.type === "file" ? ref.path : `${ref.id}.${ref.stream}`;
+    const run = Effect.gen(function* () {
+      const bytes = yield* Effect.try({ try: () => source(ref), catch: asInputError });
+      const log = open(maxImageBytes);
+      const image = yield* captureImage(bytes, log).pipe(
+        Effect.onError(() => Effect.sync(log.dispose)),
+      );
+      images.add(log);
+      return image;
+    });
+    return ops.start(`readImage ${label}`, run);
+  };
+
   function write(id: number, text: string) {
     const input = processes.get(id)?.input;
     const bytes = encode.encode(text);
@@ -167,7 +188,17 @@ export const makeProcesses = Effect.fn("makeProcesses")(function* (sessionBytes?
 
   const wait = Effect.fnUntraced(function* (id: number, budgetMs: number = 0) {
     const state = yield* ops.wait(id, budgetMs);
-    const process = processes.get(id)!;
+    const process = processes.get(id);
+    if (state.status === "succeeded" && state.value._tag === "Image") {
+      return { id, status: state.status, ...imageBlock(state.value) };
+    }
+    if (!process) {
+      return {
+        id,
+        status: state.status,
+        ...(state.status === "failed" && { error: state.error.message }),
+      };
+    }
     const common = {
       id,
       stdout: describe(id, "stdout", process.stdout),
@@ -176,7 +207,7 @@ export const makeProcesses = Effect.fn("makeProcesses")(function* (sessionBytes?
     };
     if (state.status === "failed")
       return { ...common, status: state.status, error: state.error.message };
-    if (state.status === "succeeded") {
+    if (state.status === "succeeded" && state.value._tag !== "Image") {
       const exit = state.value;
       return {
         ...common,
@@ -187,5 +218,16 @@ export const makeProcesses = Effect.fn("makeProcesses")(function* (sessionBytes?
     return { ...common, status: state.status };
   });
 
-  return { start, wait, cancel: ops.cancel, list: ops.list, write, close, read, snapshot, source };
+  return {
+    start,
+    startImage,
+    wait,
+    cancel: ops.cancel,
+    list: ops.list,
+    write,
+    close,
+    read,
+    snapshot,
+    source,
+  };
 });

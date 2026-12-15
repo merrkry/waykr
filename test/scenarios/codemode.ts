@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
 import { makeCodemode } from "../../src/codemode/session.js";
 import { platform } from "../../src/platform.js";
 
@@ -62,6 +62,37 @@ const scenario = Effect.gen(function* () {
   const invalid = yield* execute('await bash("false", { yieldMs: -1 })');
   assert.equal(invalid.ok, false);
   assert.equal(yield* run('return (await list()).some(p => p.label === "false")'), "false");
+
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  const file = dir + "/pixel";
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  yield* fs.writeFile(file, Buffer.from(png, "base64"));
+  const images = yield* execute(
+    `
+    const file = { type: "file", path: ${JSON.stringify(file)} }
+    const p = await bash("cat", {stdin:file})
+    image(await readImage(p.stdout))
+    const photo = await readImage(file.path, {yieldMs:0})
+    image(await wait(photo.id))
+  `,
+    { waitMs: 3000 },
+  );
+  assert.ok(images.ok, JSON.stringify(images.content));
+  assert.deepEqual(
+    images.content,
+    Array(2).fill({ type: "image", mimeType: "image/png", data: png }),
+  );
+  assert.equal(
+    yield* run(`
+    const photo = (await list()).at(-1)
+    return (await poll(photo.id)).mimeType
+  `),
+    "image/png",
+  );
+  assert.match(yield* run('return (await readImage("package.json")).error'), /Expected PNG/);
+  assert.match(yield* run('return (await readImage("/dev/zero")).error'), /exceeds 4 MiB/);
 
   const spin = yield* execute("while (true) {}", { timeoutMs: 300 });
   assert.equal(spin.errorKind, "timeout");

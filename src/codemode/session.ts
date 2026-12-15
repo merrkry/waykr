@@ -59,6 +59,15 @@ function globals(sh: Processes, round: Round): CodemodeTool[] {
     global("bash", Schema.Tuple([Schema.String, Schema.optionalKey(Bash)]), ([command, options]) =>
       Effect.flatMap(sh.start(command, options), (id) => wait(id, options?.yieldMs)),
     ),
+    global(
+      "readImage",
+      Schema.Tuple([Schema.Union([Schema.String, File, Output]), Schema.optionalKey(Wait)]),
+      ([ref, options]) =>
+        Effect.flatMap(
+          sh.startImage(typeof ref === "string" ? { type: "file", path: ref } : ref),
+          (id) => wait(id, options?.yieldMs),
+        ),
+    ),
     global("poll", id, ([id]) => sh.wait(id)),
     global("wait", Schema.Tuple([Schema.Natural, Schema.optionalKey(Wait)]), ([id, options]) =>
       wait(id, options?.yieldMs),
