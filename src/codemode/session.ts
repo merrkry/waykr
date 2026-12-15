@@ -100,9 +100,14 @@ function globals(sh: Processes, round: Round): CodemodeTool[] {
 }
 
 export const makeCodemode = Effect.fn("makeCodemode")(function* () {
+  const sh = yield* makeProcesses();
+  const session = new AbortController();
   const workers = new Set<Promise<void>>();
   yield* Effect.addFinalizer(() =>
-    Effect.promise(() => Promise.all(workers)).pipe(
+    Effect.promise(() => {
+      session.abort(new Error("Session closed"));
+      return Promise.all(workers);
+    }).pipe(
       Effect.asVoid,
       Effect.timeoutOrElse({
         duration: "3 seconds",
@@ -110,25 +115,30 @@ export const makeCodemode = Effect.fn("makeCodemode")(function* () {
       }),
     ),
   );
-  const sh = yield* makeProcesses();
   const execute = (code: string, options: Round = {}) =>
     Effect.acquireUseRelease(
       Effect.sync(
         () =>
           new CodemodeSandbox({
             globals: globals(sh, options),
-            onWorkerStarted(exited) {
-              workers.add(exited);
-              void exited.then(() => workers.delete(exited));
+            // Loading WASM can finish after the script or session has ended.
+            acquireWorker() {
+              session.signal.throwIfAborted();
+              const { promise, resolve } = Promise.withResolvers<void>();
+              workers.add(promise);
+              return () => {
+                workers.delete(promise);
+                resolve();
+              };
             },
             memoryLimitBytes: 256 * 1024 * 1024,
             timeoutMs: options.timeoutMs ?? 5000,
           }),
       ),
       (sandbox) =>
-        Effect.promise((signal) => sandbox.execute(code, { signal })).pipe(
-          Effect.map((result) => render(result)),
-        ),
+        Effect.promise((signal) =>
+          sandbox.execute(code, { signal: AbortSignal.any([signal, session.signal]) }),
+        ).pipe(Effect.map((result) => render(result))),
       (sandbox) => Effect.promise(() => sandbox.close()),
     );
 

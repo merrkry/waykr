@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
-import { Effect, FileSystem } from "effect";
+import { Effect, FileSystem, Fiber, Scope, Exit } from "effect";
 import { makeCodemode } from "../../src/codemode/session.js";
 import { platform } from "../../src/platform.js";
 
 const scenario = Effect.gen(function* () {
+  const scope = yield* Scope.fork(yield* Effect.scope);
+  const closed = yield* Scope.provide(scope)(makeCodemode());
+  const pending = yield* Effect.forkChild(closed.execute("while (true) {}", { timeoutMs: 1000 }), {
+    startImmediately: true,
+  });
+  yield* Scope.close(scope, Exit.void);
+  assert.equal((yield* Fiber.join(pending)).errorKind, "aborted");
+  assert.equal((yield* closed.execute("return 1")).errorKind, "aborted");
+
   const { execute } = yield* makeCodemode();
   const run = Effect.fnUntraced(function* (code: string) {
     const result = yield* execute(code, { waitMs: 3000 });
@@ -107,8 +116,8 @@ const scenario = Effect.gen(function* () {
   const pid = Number(
     yield* run(`
     const {id} = (await list()).at(-1)
-    const p = await wait(id, {yieldMs: 100})
-    return p.preview
+    const p = await poll(id)
+    return (await bash("head -n 1", {stdin: p.stdout})).output
   `),
   );
   assert.ok(pid > 0);
