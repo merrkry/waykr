@@ -47,7 +47,14 @@ const invoke = Effect.fnUntraced(function* (
 });
 
 function launch(input: WorkerInput, inbox: Queue.Queue<Message>) {
-  const worker = new Worker(new URL("./worker.js", import.meta.url), { workerData: input });
+  // Node rejects --input-type when loading a worker from a file.
+  const inline = process.execArgv.some(
+    (arg) => arg === "--input-type" || arg.startsWith("--input-type="),
+  );
+  const worker = new Worker(new URL("./worker.js", import.meta.url), {
+    workerData: input,
+    ...(inline && { execArgv: [] }),
+  });
   const receive = (message: Message) => Queue.offerUnsafe(inbox, message);
   worker.on("message", receive);
   worker.once("error", (error) => receive({ type: "failure", message: String(error) }));
