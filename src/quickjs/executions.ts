@@ -88,6 +88,7 @@ export function executionBindings(
         if (result.status === "cancelled") return result;
         const payload = result.status === "failed" ? result.error : result.value;
         const metadata = { status: result.status };
+        if (payload.type === "execution") return { ...metadata, executionId: payload.value };
         return payload.type === "bytes"
           ? new WithBytes(metadata, payload.value)
           : { ...metadata, data: payload.value };

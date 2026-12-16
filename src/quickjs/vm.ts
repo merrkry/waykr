@@ -34,11 +34,16 @@ interface Bridge {
   interrupted(): boolean;
 }
 
+// The guest encodes JSON as a string, leaving numbers for bare execution handles.
+export class ExecutionReference {
+  constructor(readonly id: number) {}
+}
+
 export async function runVm(
   wasm: WebAssembly.Module,
   program: Program,
   host: Bridge,
-): Promise<Schema.Json | Uint8Array> {
+): Promise<Schema.Json | Uint8Array | ExecutionReference> {
   const pending = new Map<number, { promise: Deferred; bytes: number }>();
   let pendingBytes = 0;
   let nextId = 1;
@@ -121,5 +126,6 @@ export async function runVm(
     throw failure;
   }
   using value = result.value;
+  if (value.isNumber) return new ExecutionReference(value.toNumber());
   return value.isArrayBuffer ? new Uint8Array(value.toArrayBuffer()) : JSON.parse(value.toString());
 }

@@ -123,6 +123,8 @@ export function quickjs(program: Program, bindings: Bindings = {}): Prepare<Quic
             Atomics.add(slots, 0, 1);
             Atomics.notify(slots, 0);
             break;
+          case "reference":
+            return { type: "execution" as const, value: message.id };
           case "complete":
             return message.value instanceof Uint8Array ? bytes(message.value) : json(message.value);
           case "failure": {

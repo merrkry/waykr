@@ -181,6 +181,24 @@ const scenario = Effect.gen(function* () {
     });
   }
 
+  const link = yield* session.evaluate({ code: `return execution(${binary})` });
+  assert.deepEqual(yield* session.result(link), {
+    status: "succeeded",
+    value: { type: "execution", value: binary },
+  });
+  assert.deepEqual(
+    yield* run(
+      `
+    const child = await execution(input).result()
+    return [child.id, Array.from(await child.result())]
+  `,
+      link,
+    ),
+    [binary, [1, 255]],
+  );
+  const plain = { type: "execution", value: binary };
+  assert.deepEqual(yield* run("return " + JSON.stringify(plain)), plain);
+
   const gate = yield* Deferred.make<number>();
   const ready = yield* Deferred.make<void>();
   const parent = yield* session.evaluate(

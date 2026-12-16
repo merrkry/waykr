@@ -1,6 +1,7 @@
 import { Cause, Data, Exit, Option, type Schema } from "effect";
 
 export type Payload =
+  | { readonly type: "execution"; readonly value: number }
   | { readonly type: "json"; readonly value: Schema.Json }
   | { readonly type: "bytes"; readonly value: Uint8Array };
 
@@ -45,8 +46,8 @@ function store(
     status,
     size: data.byteLength,
     read() {
-      const payload =
-        type === "bytes" ? bytes(data.slice()) : json(JSON.parse(decoder.decode(data)));
+      const payload: Payload =
+        type === "bytes" ? bytes(data.slice()) : { type, value: JSON.parse(decoder.decode(data)) };
       return status === "succeeded" ? { status, value: payload } : { status, error: payload };
     },
   };
@@ -63,6 +64,8 @@ export function storeResult(exit: Exit.Exit<Payload, Failure>, limit: number) {
   try {
     const payload = Exit.isSuccess(exit) ? exit.value : failure(exit.cause);
     const status = Exit.isSuccess(exit) ? "succeeded" : "failed";
+    if (payload.type === "execution" && (!Number.isSafeInteger(payload.value) || payload.value < 1))
+      return new InvalidResult();
     if (payload.type === "bytes") {
       if (payload.value.byteLength > limit) return new ResultTooLarge({ limit });
       return store(status, payload.type, new Uint8Array(payload.value));

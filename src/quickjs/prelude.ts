@@ -27,7 +27,8 @@ export const bootstrap = `(async (code, input, names, call, output) => {
     async json() { return parse(await this.text()) }
   }
   globalThis.file = path => new ByteSource({ type: "file", path })
-  if (bindings.includes("execution.spawn")) {
+  const handles = new WeakSet()
+  if (bindings.includes("execution.cancel")) {
     class Reader {
       #source
       #offset
@@ -61,6 +62,7 @@ export const bootstrap = `(async (code, input, names, call, output) => {
       constructor(id, initial) {
         if (!Number.isSafeInteger(id) || id < 1) throw new TypeError("Invalid execution ID")
         this.id = id
+        handles.add(this)
         if (initial) {
           const { stdout, stderr, combined, ...fields } = initial
           Object.assign(this, fields)
@@ -75,7 +77,9 @@ export const bootstrap = `(async (code, input, names, call, output) => {
       get combined() { return new Output({ type: "output", id: this.id, stream: "combined" }) }
       next(options = {}) { return invoke("execution.next", this.id, options) }
       async outcome() {
-        const { status, data } = await invoke("execution.outcome", this.id)
+        const reply = await invoke("execution.outcome", this.id)
+        const { status } = reply
+        const data = reply.executionId === undefined ? reply.data : new Execution(reply.executionId)
         if (status === "succeeded") return { status, value: data }
         if (status === "failed") return { status, error: data }
         return { status }
@@ -99,12 +103,12 @@ export const bootstrap = `(async (code, input, names, call, output) => {
     // A reference passed through JSON needs its methods restored explicitly.
     globalThis.byteSource = ref => ref.type === "output" ? new Output(ref) : new ByteSource(ref)
     globalThis.execution = id => new Execution(id)
-    globalThis.bash = async (...args) => {
+    if (bindings.includes("bash")) globalThis.bash = async (...args) => {
       const initial = await invoke("bash", ...args)
       return new Execution(initial.id, initial)
     }
     globalThis.snapshot = async ref => new Output(await invoke("snapshot", ref))
-    globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
+    if (bindings.includes("execution.spawn")) globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
   }
 
   globalThis.image = source => {
@@ -115,6 +119,7 @@ export const bootstrap = `(async (code, input, names, call, output) => {
   globalThis.text = value => output(typeof value === "string" ? value : encode(value))
   const AsyncFunction = (async () => {}).constructor
   const value = await new AsyncFunction("input", code)(parse(input))
+  if (handles.has(value)) return value.id
   if (value instanceof Uint8Array) return value.slice().buffer
   return value === undefined ? "null" : encode(value)
 })`;

@@ -1,7 +1,7 @@
 import { on } from "node:events";
 import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import type { Message, WorkerInput } from "./protocol.js";
-import { runVm, type Reply } from "./vm.js";
+import { ExecutionReference, runVm, type Reply } from "./vm.js";
 
 async function run(port: MessagePort, { wasm, program, names, slots }: WorkerInput) {
   const post = (message: Message) => port.postMessage(message);
@@ -38,7 +38,8 @@ async function run(port: MessagePort, { wasm, program, names, slots }: WorkerInp
         }
       },
     });
-    post({ type: "complete", value });
+    if (value instanceof ExecutionReference) post({ type: "reference", id: value.id });
+    else post({ type: "complete", value });
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error));
     post({ type: "failure", name: failure.name, message: failure.message });
