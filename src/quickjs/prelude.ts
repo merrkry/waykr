@@ -24,7 +24,10 @@ export const bootstrap = `(async (code, input, names, call, output) => {
       const actual = typeof v === "number" ? String(v)
         : typeof v === "object" ? Object.prototype.toString.call(v).slice(8, -1)
         : typeof v
-      throw new TypeError("Expected a JSON value at " + path + ", got " + actual)
+      const hint = v === undefined ? ". Omit the field or use null."
+        : v instanceof Uint8Array ? ". Use Array.from(bytes) inside JSON or return the bytes directly."
+        : ""
+      throw new TypeError("Expected a JSON value at " + path + ", got " + actual + hint)
     })
   }
 

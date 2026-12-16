@@ -31,7 +31,10 @@ const makeHost = Effect.fnUntraced(function* (limits: Limits, publish: Publish) 
   const fs = yield* FileSystem.FileSystem;
   const output = Effect.fnUntraced(function* (ref: OutputSource) {
     const execution = yield* supervisor.execution(ref.id);
-    if (execution.kind !== "process") return yield* invalid("Unknown process output");
+    if (execution.kind !== "process")
+      return yield* invalid(
+        `QuickJS execution ${ref.id} has no ${ref.stream}. Use execution(${ref.id}).result() for its return value or return execution(${ref.id}) to see output and status.`,
+      );
     const log = execution[ref.stream];
     const { bytes, start } = log.info();
     const until = ref.until ?? bytes;

@@ -11,6 +11,10 @@ const scenario = Effect.gen(function* () {
     return result.value.value;
   });
 
+  const script = yield* session.evaluate({ code: "return 42" });
+  const message = yield* run("return execution(input).stdout.text().catch(e => e.message)", script);
+  assert.match(String(message), new RegExp(`QuickJS.*${script}.*stdout.*result\\(\\)`));
+
   // A complete read started on a live pipe must include the bytes written later.
   assert.deepEqual(
     yield* run(`
