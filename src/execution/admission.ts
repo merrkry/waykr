@@ -11,11 +11,7 @@ export interface CapacityPressure {
 
 export type Admission = "normal" | "management" | { parent: number };
 
-export function makeAdmission(
-  limit: number,
-  maxQueued: number,
-  onPressure: (event: CapacityPressure) => void,
-) {
+export function makeAdmission(limit: number, onPressure: (event: CapacityPressure) => void) {
   let running = 0;
   let managing = false;
   let reported = false;
@@ -39,7 +35,7 @@ export function makeAdmission(
       running++;
       return;
     }
-    if (mode === "normal" || waiting.size >= maxQueued) return yield* new CapacityExceeded();
+    if (mode === "normal") return yield* new CapacityExceeded();
     const ready = Deferred.makeUnsafe<void>();
     waiting.set(ready, mode.parent);
     yield* Effect.gen(function* () {

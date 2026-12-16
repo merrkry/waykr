@@ -351,6 +351,23 @@ it.effect("finishes cleanup before delivery and rejects invalid JSON without sto
   }),
 );
 
+it.effect("admits a burst of internal launches in order as a slot becomes available", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor({ maxRunning: 4 });
+    const parents = yield* Effect.forEach([1, 2, 3], () => s.start("parent", task(Effect.never)));
+    const blocker = yield* s.start("busy", task(Effect.never));
+    const burst = parents.flatMap((id) => Array<number>(64).fill(id));
+    const requests = yield* Effect.forEach(burst, (parent) =>
+      Effect.forkChild(s.start("child", task(Effect.succeed(json(null))), { parent }), {
+        startImmediately: true,
+      }),
+    );
+    yield* s.cancel(blocker);
+    const ids = yield* Effect.forEach(requests, Fiber.join);
+    expect(ids).toEqual(burst.map((_, i) => blocker + i + 1));
+  }),
+);
+
 it.effect(
   "reports sustained contention once and admits queued children in order after cleanup",
   () =>

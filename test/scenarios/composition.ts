@@ -224,20 +224,9 @@ const scenario = Effect.gen(function* () {
   const tiny = yield* makeSession({
     resultBytes: 64,
     historyBytes: 3,
-    maxRunning: 1,
-    maxQueued: 1,
   });
-  const constrained = yield* tiny.evaluate({
-    code: `
-    text("abcdef")
-    const child = {runtime:"quickjs",code:"return 1"}
-    return Promise.race([spawn(child),spawn(child)]).catch(e=>e.name)
-  `,
-  });
-  assert.deepEqual(yield* tiny.result(constrained), {
-    status: "succeeded",
-    value: json("CapacityExceeded"),
-  });
+  const constrained = yield* tiny.evaluate({ code: 'text("abcdef")' });
+  yield* tiny.result(constrained);
   const gap = yield* tiny.evaluate({
     code: `
     return execution(input).observe({offset:0}).catch(e=>[e.name,e.id,e.offset,e.start])

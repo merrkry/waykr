@@ -44,7 +44,6 @@ export type Prepare<B extends Execution> = (
 
 const defaults = {
   maxRunning: 32,
-  maxQueued: 128,
   managementTimeoutMs: 2000,
   maxRecords: 1024,
   maxResultBytes: 8 * 1024 * 1024,
@@ -94,11 +93,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
     const results = new Map<number, StoredResult>();
     let resultBytes = 0;
     let nextId = 1;
-    const slots = makeAdmission(
-      Math.min(limits.maxRunning, limits.maxRecords),
-      limits.maxQueued,
-      onPressure,
-    );
+    const slots = makeAdmission(Math.min(limits.maxRunning, limits.maxRecords), onPressure);
     const closed = () => session.state._tag === "Closed";
 
     function dropResult(id: number) {
