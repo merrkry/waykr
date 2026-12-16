@@ -80,6 +80,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const { messages } = yield* Effect.promise(() => received.promise);
   const [a, b] = blocks(messages);
   assert.equal(a.status, "running");
+  assert.equal(a.continueWith, `return execution(${a.id})`);
   assert.equal(a.chunk, "joining");
   assert.equal(b.status, "running");
   assert.deepEqual(

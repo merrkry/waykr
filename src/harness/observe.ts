@@ -85,6 +85,7 @@ export function makeObserver(session: Session, imagesSupported: boolean) {
         id,
         kind,
         status,
+        continueWith: status === "running" ? `return execution(${id})` : undefined,
         chunk: chunk || undefined,
         omittedBytes: omittedBytes || undefined,
         lossy,
