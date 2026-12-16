@@ -124,6 +124,20 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   assert.ok(transcript[6].usage);
   assert.equal(transcript[8].content[0].text, "done");
   assert.deepEqual(yield* harness.session.result(b.id), { status: "succeeded", value: json(42) });
+
+  let resumed: Message[] = [];
+  faux.setResponses([
+    calls(exec(a.continueWith)),
+    ({ messages }) => {
+      resumed = messages.slice(-1);
+      return reply("done");
+    },
+  ]);
+  yield* Effect.promise(() => harness.prompt("continue the join"));
+  const result = blocks(resumed);
+  assert.equal(result.at(-2).id, a.id);
+  assert.equal(result.at(-2).chunk, undefined);
+  assert.deepEqual(result.at(-1).result.value, [7, 9]);
 });
 
 const lookup = Effect.fnUntraced(function* () {
