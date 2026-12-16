@@ -23,7 +23,7 @@ const parameters = obj(
     management: opt(
       bool({
         description:
-          "Use the reserved, time-limited slot for list, observation, cancellation and release only. Cannot launch work.",
+          "If normal slots are full, set true to use a reserved, time-limited slot. It can inspect, cancel or release existing work but cannot launch new work.",
       }),
     ),
   },

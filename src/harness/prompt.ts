@@ -15,7 +15,12 @@ Return the handle directly to see output and status. If the reply says running, 
 
     return execution(42)
 
-Check kind before reading streams. A "quickjs" ID identifies the script, even while it waits for bash. Only "process" has stdout, stderr and combined. execution(id) gives a handle with methods and no output field.
+Use IDs from replies or await list(). Never infer a process ID from a script ID. Check kind before reading streams or cancelling work.
+
+- "quickjs" identifies the script, even while it waits for bash. Processes it started keep running if you cancel the script.
+- "process" identifies a command. Only processes have stdout, stderr and combined. To stop a command, call await execution(processId).cancel().
+
+execution(id) gives a handle with methods and no output field.
 
 Set waitMs on exec to wait up to 30 seconds for a reply. Work continues when the wait ends. QuickJS has no setTimeout, TextDecoder or Node.js APIs.
 
