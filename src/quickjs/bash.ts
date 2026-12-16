@@ -1,20 +1,13 @@
 import { Effect, Schema } from "effect";
 import { Base64 } from "effect/encoding";
-import { ByteSource, OutputSource } from "../execution/source.js";
+import { OutputSource } from "../execution/source.js";
 import { binding, WithBytes, type Bindings } from "./backend.js";
-import { Next } from "./executions.js";
+import { Next, ProcessOptions } from "./executions.js";
 import type { processTools } from "./process.js";
 
 const Bash = Schema.Struct({
   yieldMs: Schema.optionalKey(Schema.Natural),
-  cwd: Schema.optionalKey(Schema.String),
-  stdin: Schema.optionalKey(
-    Schema.Union([
-      Schema.String,
-      ByteSource,
-      Schema.Struct({ type: Schema.Literal("interactive") }),
-    ]),
-  ),
+  ...ProcessOptions.fields,
 });
 const Read = Schema.Struct({
   offset: Schema.optionalKey(Schema.Natural),

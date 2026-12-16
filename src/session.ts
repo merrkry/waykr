@@ -48,7 +48,8 @@ export type Host = Effect.Success<ReturnType<typeof makeHost>>;
 
 export const makeSession = Effect.fn("makeSession")(function* (limits?: Limits) {
   const host = yield* makeHost(limits);
-  const bash = processBindings(processTools(host));
+  const tools = processTools(host);
+  const processes = processBindings(tools);
 
   function evaluate(program: Program, extra?: Bindings) {
     const { memoryLimit } = program;
@@ -56,7 +57,11 @@ export const makeSession = Effect.fn("makeSession")(function* (limits?: Limits) 
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
       return host.start(child.code, quickjs(vm, bindings));
     }
-    const bindings: Bindings = { ...extra, ...bash, ...executionBindings(host, start) };
+    const bindings: Bindings = {
+      ...extra,
+      ...processes,
+      ...executionBindings(host, start, tools.spawn),
+    };
     return start(program);
   }
   return { ...host, evaluate };

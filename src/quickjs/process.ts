@@ -3,14 +3,9 @@ import { asInputError, invalid } from "../execution/history.js";
 import { OutputExpired } from "../execution/supervisor.js";
 import type { NextOptions } from "../execution/consumer.js";
 import type { ByteReader } from "../execution/io.js";
-import type { OutputSource as Output, ByteSource } from "../execution/source.js";
-import { nextUpdate } from "./executions.js";
+import type { OutputSource as Output } from "../execution/source.js";
+import { nextUpdate, type ProcessSpec, type ProcessOptions } from "./executions.js";
 import type { Host } from "../session.js";
-
-interface BashOptions {
-  cwd?: string;
-  stdin?: string | ByteSource | { type: "interactive" };
-}
 
 const encoder = new TextEncoder();
 const inlineBytes = 1024 * 1024;
@@ -57,20 +52,25 @@ export function processTools(session: Host) {
     return yield* read(ref, offset, maxBytes);
   });
 
-  const start = Effect.fnUntraced(function* (command: string, options: BashOptions = {}) {
-    const { stdin, cwd } = options;
+  const spawn = Effect.fnUntraced(function* (
+    { executable, args = [], stdin, cwd }: ProcessSpec,
+    label = executable,
+  ) {
     let feed;
     if (typeof stdin === "string") {
       const encoded = encoder.encode(stdin);
       if (encoded.length > inlineBytes) return yield* invalid("Inline stdin exceeds 1 MiB");
       feed = Stream.make(encoded);
     } else if (stdin?.type === "interactive") feed = "interactive" as const;
-    else if (stdin) feed = yield* session.source(stdin);
-    return yield* session.spawn(
-      { executable: "bash", args: ["-c", command], cwd, stdin: feed },
-      command,
-    );
+    else if (stdin?.type === "result") {
+      // The process can start before its input producer publishes a result.
+      feed = Stream.unwrap(Effect.mapError(session.source(stdin), asInputError));
+    } else if (stdin) feed = yield* session.source(stdin);
+    return yield* session.spawn({ executable, args, cwd, stdin: feed }, label);
   });
+
+  const start = (command: string, options: typeof ProcessOptions.Type = {}) =>
+    spawn({ ...options, runtime: "process", executable: "bash", args: ["-c", command] }, command);
 
   const input = Effect.fnUntraced(function* (id: number) {
     const execution = yield* session.execution(id);
@@ -108,6 +108,7 @@ export function processTools(session: Host) {
 
   return {
     start,
+    spawn,
     initial,
     readNext,
     cancel: session.cancel,
