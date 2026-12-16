@@ -1,5 +1,5 @@
 import { Cause, Data, Deferred, Effect, Exit, Scope, type Fiber } from "effect";
-import { makeHistory, type History } from "./history.js";
+import { asInputError, makeHistory, type History } from "./history.js";
 import {
   storeResult,
   type InvalidResult,
@@ -22,7 +22,7 @@ export class CapacityExceeded extends Data.TaggedError("CapacityExceeded") {}
 
 export interface Execution {
   readonly kind: string;
-  readonly output?: Pick<History, "info" | "read">;
+  readonly output?: Pick<History, "info" | "readPage">;
 }
 
 export interface Launch<B extends Execution> {
@@ -220,9 +220,11 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       const from = offset ?? start;
       if (from < start) return yield* new OutputExpired({ id, offset: from, start });
       if (from > bytes) return yield* new Cause.IllegalArgumentError("Offset exceeds output size");
-      const data = output.read(from, maxBytes);
-      const next = from + data.length;
-      return { ...summary(entry), output: { start, data, next, eof: eof && next === bytes } };
+      const page = yield* Effect.try({
+        try: () => output.readPage(from, maxBytes),
+        catch: asInputError,
+      });
+      return { ...summary(entry), output: { start, ...page, eof: eof && page.next === bytes } };
     });
 
     const result = Effect.fnUntraced(function* (id: number) {

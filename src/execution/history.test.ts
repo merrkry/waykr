@@ -46,3 +46,36 @@ it("reads exact byte ranges across pages without retaining the producer's buffer
   data.fill(0);
   expect(log.read(16380, expected.length)).toEqual(expected);
 });
+
+it("never splits an output reference across observations or evicts part of it", () => {
+  const open = makeHistory(32768);
+  const log = open();
+  const marker = { type: "image", source: { type: "file", path: "图片.png" } };
+  const n = new TextEncoder().encode(JSON.stringify(marker)).length;
+  const before = new Uint8Array(16380).fill(42);
+  log.append(before);
+  log.appendRecord(marker);
+  log.append(Uint8Array.of(9));
+  expect(log.readPage(16379, 200)).toEqual({ data: Uint8Array.of(42), next: 16380 });
+  expect(log.readPage(16380, 0).next).toBe(16380);
+  expect(() => log.readPage(16380, n - 1)).toThrow(/maxBytes/);
+  expect(() => log.readPage(16381, n)).toThrow(/inside/);
+  const ref = log.readPage(16380, n);
+  expect(ref.reference).toEqual(marker);
+  expect(ref.next).toBe(16380 + n);
+  expect(log.readPage(ref.next, 10).data).toEqual(Uint8Array.of(9));
+  const other = open();
+  other.append(new Uint8Array(16384));
+  expect(log.info().start).toBe(16380);
+  expect(log.readPage(16380, n)).toEqual(ref);
+  other.append(Uint8Array.of(1));
+  expect(() => log.readPage(16380, n)).toThrow(/expired/);
+  expect(open.allocatedBytes()).toBe(32768);
+});
+
+it("rejects oversized references without changing the existing history", () => {
+  const log = makeHistory(16)();
+  log.append(Uint8Array.of(1));
+  expect(() => log.appendRecord({ path: "x".repeat(16) })).toThrow(/exceeds/);
+  expect(log.readPage(0, 100)).toEqual({ data: Uint8Array.of(1), next: 1 });
+});
