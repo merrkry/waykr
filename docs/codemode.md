@@ -1,6 +1,8 @@
-# Codemode scripts
+# Codemode prototype
 
-Each call to `execute` runs an async JavaScript function body in a fresh QuickJS worker. The [session](../src/codemode/session.ts) owns the commands and image reads started by these scripts. Bash and file access use the host's permissions. Run trusted scripts only.
+This guide covers the runnable prototype. A script currently ends with its round. The [supervisor design](design-principles.md) gives the script itself a reusable execution identity.
+
+Each call to `execute` runs an async JavaScript function body in a fresh QuickJS worker. The [prototype session](../src/codemode/session.ts) owns the commands and image reads started by these scripts. Bash and file access use the host's permissions. Run trusted scripts only.
 
 ## Start work and recover it
 

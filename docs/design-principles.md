@@ -1,37 +1,37 @@
-# Design principles
+# Composing executions
 
-## Predictability
+An **execution** is a running or finished computation with a stable identity in a session. The [supervisor](adr/0001-supervise-executions.md) lets clients submit work, discover it, exchange data with it, observe it and request cancellation. A program running under supervision can itself be a client.
 
-Even if the model usually estimates a call's duration and output size correctly, a single underestimate can be costly. A slow call can delay the next chance to act on a user's instructions for hours. A large response can fill the model's context in one turn.
+## Let a program finish the plan it already has
 
-Waykr therefore bounds both waiting time and output by default. A timeout or a log filter that the model has to request helps only when it anticipates the problem.
+A program can read commits, wait for an issue query and join the two datasets. Its runtime keeps the commits, local variables and remaining code alive while the query runs. The observer can leave at any point. When the query completes, the runtime continues the join without another model call.
 
-Both limits should preserve the model's options. When a wait ends, the model can check on the running operation later. When only an excerpt fits in context, the model should know what was omitted and how to inspect the rest.
+The program publishes the join as its result. Another program can wait for that result, filter it and publish its own result in turn. We call this **recursive Codemode**. It works across turns because the consumer uses the same reference whether the producer is still running or has finished. The producer's private variables stay in its runtime.
 
-## Composability
+## Input, output, results and signals
 
-Control flow determines which calls run together and which depend on earlier results. JavaScript already gives a [Codemode script](adr/0001-build-a-headless-agent-on-pi.md) the means to express those relationships.
+| Part of an execution | Process example | QuickJS example |
+| --- | --- | --- |
+| Input | Bytes written to stdin, followed by EOF | Program inputs supplied by the binding |
+| Output | Bytes on stdout and stderr | Progress text and images |
+| Result | Exit status, including a nonzero exit code | The value returned by the program |
+| Control | A request to cancel a process | A request to stop a worker |
+| Observation | State and a range of output bytes | State and a bounded view of published data |
 
-Data flow determines whether one call can use another's output without a trip through the model. A script can pass issue IDs from a structured search result to another tool. A summary that lists only issue titles breaks that composition, even if the script can call both tools.
+Backends expose the capabilities they support. Input can end while the computation continues. Output can feed another program before a result exists. Reading an exit status alone cannot recover the bytes written to stdout.
 
-Keep the program's data budget separate from the model's context budget. A script may need every record to compute a single count. If the program itself receives only a sample, it needs to know that before it reports a total.
+A successful execution publishes its result once. Multiple consumers can retrieve the same value within its retention period. Failure and cancellation are terminal outcomes that consumers can handle. An expired result must be distinguishable from an unknown execution. Returning a partial value as a complete result could silently change a program's answer.
 
-## Primitives and ergonomics
+Files, database rows and remote issues are **external state**. A program can return a path to a report. A second read of the result gives the same path, even if another program has overwritten the report. A caller that needs the original contents must preserve them separately. Cancellation cannot undo writes already made.
 
-When adding an API, ask what new behavior Waykr must implement and what new rules the model must learn. A small set of primitives can support many convenience functions.
+## Give each observer its own budget
 
-For example, Bash and Python can both run as ordinary processes. A Python helper can take source code directly, saving the model a layer of shell quoting. It needs no waiting, cancellation, or output rules of its own.
+An observation bounds one caller's wait and how much output it receives. When either allowance runs out, the caller can keep the execution ID and a cursor for the next read. One observer advancing its cursor leaves other readers unaffected. If retained output has a gap, report it explicitly.
 
-The same principle applies to functions exposed to QuickJS. A plugin that gives scripts direct access to a library's I/O can bypass the wait budget. Even an asynchronous function can return a promise that never settles. Running the library in an external process lets it use its usual APIs while Waykr manages the [whole operation](adr/0002-use-one-async-layer-for-external-operations.md).
+A program waiting for a result can stay suspended across any number of observations. Rendering a preview for a model leaves the published value intact. Resource limits on the execution itself are a separate policy. Exhaustion must be visible to the caller.
 
-## State and references
+## Keep control explicit
 
-Different kinds of state have different lifetimes.
+Starting an execution or depending on it creates no automatic cancellation rule. If two programs wait for the same query, cancelling one waiter leaves the query and the other waiter running. The same rule applies when the program that launched the query exits or fails. Cancellation requires an explicit request targeting the execution. The caller can observe the eventual outcome after the request returns.
 
-- **Orchestration state** includes local variables and the script's position in the control flow. It ends with the round.
-- **Live resources** such as running processes belong to the session. A later script can act on them through references.
-- **Data** such as a completed report can outlive both the script and the process. A file lets different programs inspect and reuse it.
-
-Keeping a resource alive only helps if the model can find it and understand why it matters. The session needs to account for work it started even when a script throws or its return value gets truncated. A persistent JavaScript variable would still leave the model with the same discovery problem.
-
-Our working assumption is that files and resource references suffice across rounds. Before adding a REPL or a separate key-value store, identify [what a later script needs](experiments/async-execution.md#data-dependencies) that would be costly or impossible to recover this way.
+The [harness](adr/0002-separate-runtimes-and-clients.md) chooses when to stop observing, which work to cancel and when to ask the model for another decision. The supervisor must remain responsive even if a program blocks.

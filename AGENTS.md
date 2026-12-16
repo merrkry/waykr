@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Waykr is a headless agent built on Pi. Applications use its programmatic API or connect through ACP.
+Waykr is an execution environment for composing programs across turns. The supervisor can run independently of the agent harness.
 
 ## Project status
 

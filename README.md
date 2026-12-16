@@ -1,9 +1,9 @@
 # Waykr
 
-Waykr is a headless agent built on [Pi](https://github.com/earendil-works/pi). It is designed for applications that embed an agent and editors that connect through the Agent Client Protocol (ACP).
+Waykr is an experimental execution environment for composing programs across turns. Its supervisor manages running programs and their results. A coding agent is one client of the supervisor.
 
-> What is the smallest set of primitives sufficient for expressive, composable, and non-blocking agent execution?
+> How can an agent change its plan while earlier programs keep running, and use their results directly in new programs?
 
-Waykr builds on the way Codex handles long-running commands. The model combines shell commands, interpreters, and remote tools in JavaScript. Quick calls return results directly. If an operation takes longer, the agent can work on something else and check back later.
+Suppose a program is matching Git commits to issues. While it waits for the issue tracker, the user asks to exclude fixes that passed CI. A second program can start checking CI immediately and filter the first program's result when it arrives. The same code should work if the first program has already finished.
 
-Waykr is in the design stage. See the [design principles](docs/design-principles.md), [architecture decisions](docs/adr/), and [open questions about async execution](docs/experiments/async-execution.md).
+The [current prototype](docs/codemode.md) keeps commands alive across QuickJS calls. The [design](docs/design-principles.md) extends that guarantee to the programs that coordinate them. See the [architecture decisions](docs/adr/) and [planned experiments](docs/experiments/cross-turn-composition.md).
