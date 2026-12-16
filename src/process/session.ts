@@ -1,6 +1,6 @@
 import { Cause, Effect, FileSystem, Queue, Stream, type PlatformError } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { asInputError, type History, invalid, makeHistory } from "./history.js";
+import { asInputError, type History, invalid, makeHistory } from "../execution/history.js";
 import { captureImage, imageBlock, type ImageCapture, maxImageBytes } from "./image.js";
 import { makeOperations } from "../operation/runtime.js";
 

@@ -23,7 +23,7 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
   const oldest = new Set<Page>();
   let allocated = 0;
 
-  return function open(limit = 8 * 1024 * 1024) {
+  function open(limit = 8 * 1024 * 1024) {
     const pages: Page[] = [];
     const size = Math.min(16384, sessionBytes, limit);
     if (!Number.isSafeInteger(limit) || limit <= 0) throw new RangeError("Invalid history size");
@@ -116,7 +116,9 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
     }
 
     return { append, end, info, read, stream, dispose };
-  };
+  }
+
+  return Object.assign(open, { allocatedBytes: () => allocated });
 }
 
 export type History = ReturnType<ReturnType<typeof makeHistory>>;

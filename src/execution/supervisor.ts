@@ -1,0 +1,249 @@
+import { Cause, Data, Deferred, Effect, Exit, Scope, type Fiber } from "effect";
+import { makeHistory, type History } from "./history.js";
+import {
+  storeResult,
+  type InvalidResult,
+  type Payload,
+  type ResultTooLarge,
+  type StoredResult,
+} from "./result.js";
+
+export class UnknownExecution extends Data.TaggedError("UnknownExecution")<{ id: number }> {}
+export class ExecutionExpired extends Data.TaggedError("ExecutionExpired")<{ id: number }> {}
+export class ResultExpired extends Data.TaggedError("ResultExpired")<{ id: number }> {}
+export class ExecutionRunning extends Data.TaggedError("ExecutionRunning")<{ id: number }> {}
+export class SessionClosed extends Data.TaggedError("SessionClosed") {}
+export class CapacityExceeded extends Data.TaggedError("CapacityExceeded") {}
+
+export interface Execution {
+  readonly kind: string;
+  readonly output?: Pick<History, "info" | "read">;
+}
+
+export interface Launch<B extends Execution> {
+  readonly execution: B;
+  readonly run: Effect.Effect<Payload, Error | Payload, Scope.Scope>;
+  readonly onSettled?: () => void;
+}
+
+const defaults = {
+  maxRunning: 32,
+  maxRecords: 1024,
+  maxResultBytes: 8 * 1024 * 1024,
+  resultBytes: 64 * 1024 * 1024,
+  historyBytes: 64 * 1024 * 1024,
+};
+
+export type Limits = Partial<typeof defaults>;
+type DeliveryError = InvalidResult | ResultTooLarge;
+type State =
+  | {
+      status: "running";
+      fiber: Fiber.Fiber<Payload, Error | Payload>;
+      done: Deferred.Deferred<StoredResult, DeliveryError>;
+    }
+  | { status: StoredResult["status"]; error?: DeliveryError };
+
+interface Entry<B extends Execution> {
+  id: number;
+  label: string;
+  execution: B;
+  channels: History[];
+  state: State;
+}
+
+interface Observation {
+  waitMs?: number;
+  offset?: number;
+  maxBytes?: number;
+}
+
+export const makeSupervisor = <B extends Execution = Execution>(options: Limits = {}) =>
+  Effect.gen(function* () {
+    const limits = { ...defaults, ...options };
+    for (const [name, value] of Object.entries(limits)) {
+      if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`Invalid ${name}`);
+    }
+
+    const session = yield* Scope.fork(yield* Effect.scope);
+    const open = makeHistory(limits.historyBytes);
+    const entries = new Map<number, Entry<B>>();
+    // Both queues are ordered by completion. Looking up a result never extends its lifetime.
+    const completed = new Set<number>();
+    const results = new Map<number, StoredResult>();
+    let resultBytes = 0;
+    let nextId = 1;
+    let launching = 0;
+    const closed = () => session.state._tag === "Closed";
+
+    function dropResult(id: number) {
+      const stored = results.get(id);
+      if (stored) {
+        resultBytes -= stored.size;
+        results.delete(id);
+      }
+    }
+
+    function forget(id: number) {
+      for (const channel of entries.get(id)!.channels) channel.dispose();
+      dropResult(id);
+      completed.delete(id);
+      entries.delete(id);
+    }
+
+    // Stop all backends before disposing their channels.
+    yield* Scope.addFinalizer(
+      session,
+      Effect.sync(() => {
+        for (const id of entries.keys()) forget(id);
+      }),
+    );
+    const workers = yield* Scope.fork(session, "parallel");
+    const shutdown = Scope.close(session, Exit.void);
+
+    const lookup = Effect.fnUntraced(function* (id: number) {
+      if (closed()) return yield* new SessionClosed();
+      const entry = entries.get(id);
+      if (entry) return entry;
+      if (Number.isSafeInteger(id) && id > 0 && id < nextId)
+        return yield* new ExecutionExpired({ id });
+      return yield* new UnknownExecution({ id });
+    });
+
+    function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>) {
+      if (entry.state.status !== "running") return;
+      const { done } = entry.state;
+      for (const channel of entry.channels) channel.end();
+      completed.add(entry.id);
+      const stored = storeResult(exit, Math.min(limits.maxResultBytes, limits.resultBytes));
+      if ("_tag" in stored) {
+        entry.state = { status: Exit.isSuccess(exit) ? "succeeded" : "failed", error: stored };
+        Deferred.doneUnsafe(done, Effect.fail(stored));
+        return;
+      }
+      entry.state = { status: stored.status };
+      while (resultBytes + stored.size > limits.resultBytes) {
+        dropResult(results.keys().next().value!);
+      }
+      results.set(entry.id, stored);
+      resultBytes += stored.size;
+      // Existing waiters receive this copy even if the registry evicts it before they resume.
+      Deferred.doneUnsafe(done, Effect.succeed(stored));
+    }
+
+    const start = Effect.fnUntraced(function* (
+      label: string,
+      prepare: (open: (limit?: number) => History) => Launch<B>,
+    ) {
+      if (closed()) return yield* new SessionClosed();
+      const running = entries.size - completed.size + launching;
+      if (running >= Math.min(limits.maxRunning, limits.maxRecords))
+        return yield* new CapacityExceeded();
+
+      const channels: History[] = [];
+      const { execution, run, onSettled } = prepare((limit) => {
+        const channel = open(limit);
+        channels.push(channel);
+        return channel;
+      });
+      // Reserve capacity across the fork even if the submitting fiber yields.
+      launching++;
+      const fiber = yield* Effect.forkIn(Effect.scoped(run), workers);
+      launching--;
+      if (closed()) {
+        onSettled?.();
+        for (const channel of channels) channel.dispose();
+        return yield* new SessionClosed();
+      }
+      if (entries.size >= limits.maxRecords) forget(completed.values().next().value!);
+      const id = nextId++;
+      const entry: Entry<B> = {
+        id,
+        label: label.slice(0, 256),
+        execution,
+        channels,
+        state: { status: "running", fiber, done: Deferred.makeUnsafe() },
+      };
+      entries.set(id, entry);
+      fiber.addObserver((exit) => {
+        onSettled?.();
+        settle(entry, exit);
+      });
+      return id;
+    }, Effect.uninterruptible);
+
+    const summary = ({ id, label, execution, state }: Entry<B>) => ({
+      id,
+      label,
+      kind: execution.kind,
+      status: state.status,
+      resultAvailable: results.has(id),
+    });
+
+    const observe = Effect.fnUntraced(function* (id: number, options: Observation = {}) {
+      const { waitMs = 0, offset, maxBytes = 4096 } = options;
+      if (
+        !Number.isSafeInteger(waitMs) ||
+        waitMs < 0 ||
+        !Number.isSafeInteger(maxBytes) ||
+        maxBytes < 0 ||
+        (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
+      ) {
+        return yield* new Cause.IllegalArgumentError("Invalid observation budget or offset");
+      }
+      const entry = yield* lookup(id);
+      if (waitMs && entry.state.status === "running") {
+        yield* Deferred.await(entry.state.done).pipe(Effect.ignore, Effect.timeoutOption(waitMs));
+      }
+      const { output } = entry.execution;
+      if (!output) return { ...summary(entry), output: undefined };
+      const { start, bytes, eof } = output.info();
+      const from = offset ?? start;
+      const data = yield* Effect.try({
+        try: () => output.read(from, maxBytes),
+        catch: (error) => new Cause.IllegalArgumentError(String(error)),
+      });
+      const next = from + data.length;
+      return { ...summary(entry), output: { start, data, next, eof: eof && next === bytes } };
+    });
+
+    const result = Effect.fnUntraced(function* (id: number) {
+      const { state } = yield* lookup(id);
+      if (state.status === "running") return (yield* Deferred.await(state.done)).read();
+      if (state.error) return yield* state.error;
+      const stored = results.get(id);
+      if (!stored) return yield* new ResultExpired({ id });
+      return stored.read();
+    });
+
+    const cancel = Effect.fnUntraced(function* (id: number) {
+      const { state } = yield* lookup(id);
+      if (state.status === "running") state.fiber.interruptUnsafe(yield* Effect.fiberId);
+    });
+
+    const release = Effect.fnUntraced(function* (id: number) {
+      const entry = yield* lookup(id);
+      if (entry.state.status === "running") return yield* new ExecutionRunning({ id });
+      forget(id);
+    });
+
+    return {
+      start,
+      observe,
+      result,
+      cancel,
+      release,
+      shutdown,
+      execution: (id: number) => Effect.map(lookup(id), (entry) => entry.execution),
+      list: () => Effect.sync(() => Array.from(entries.values(), summary)),
+      usage: () =>
+        Effect.sync(() => ({
+          running: entries.size - completed.size,
+          records: entries.size,
+          resultBytes,
+          historyBytes: open.allocatedBytes(),
+        })),
+    };
+  });
+
+export type Supervisor<B extends Execution> = Effect.Success<ReturnType<typeof makeSupervisor<B>>>;

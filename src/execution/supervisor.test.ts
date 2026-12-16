@@ -1,0 +1,300 @@
+import { expect, it } from "@effect/vitest";
+import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
+import { bytes, json, ResultTooLarge, type Payload } from "./result.js";
+import {
+  CapacityExceeded,
+  ExecutionExpired,
+  ExecutionRunning,
+  makeSupervisor,
+  ResultExpired,
+  SessionClosed,
+  UnknownExecution,
+  type Launch,
+  type Execution,
+} from "./supervisor.js";
+
+const task = (run: Launch<Execution>["run"]) => () => ({ execution: { kind: "task" }, run });
+
+it.effect("one observer times out while the dependency keeps waiting for the result", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor();
+    const done = yield* Deferred.make<Payload>();
+    const id = yield* s.start("build", task(Deferred.await(done)));
+    const brief = yield* Effect.forkChild(Effect.timed(s.observe(id, { waitMs: 50 })));
+    const patient = yield* Effect.forkChild(s.result(id));
+    yield* TestClock.adjust(50);
+    const [elapsed, state] = yield* Fiber.join(brief);
+    expect(Duration.toMillis(elapsed)).toBe(50);
+    expect(state.status).toBe("running");
+    yield* Deferred.succeed(done, json("built"));
+    expect(yield* Fiber.join(patient)).toEqual({ status: "succeeded", value: json("built") });
+    expect(yield* s.result(id)).toEqual({ status: "succeeded", value: json("built") });
+  }),
+);
+
+it.effect("discovers work after its launcher fails and an observation is interrupted", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor();
+    const done = yield* Deferred.make<Payload>();
+    const launch = Effect.gen(function* () {
+      yield* s.start("report", task(Deferred.await(done)));
+      return yield* Effect.fail("lost id");
+    });
+    const launcher = yield* Effect.forkChild(Effect.scoped(launch));
+    expect(yield* Effect.flip(Fiber.join(launcher))).toBe("lost id");
+    const [report] = yield* s.list();
+    if (!report) throw new Error("Missing execution");
+    expect(report).toMatchObject({ label: "report", kind: "task", status: "running" });
+    const waiter = yield* Effect.scoped(
+      Effect.forkScoped(s.observe(report.id, { waitMs: 1000 }), { startImmediately: true }),
+    );
+    expect(Exit.hasInterrupts(yield* Fiber.await(waiter))).toBe(true);
+    yield* Deferred.succeed(done, json("ready"));
+    expect(yield* s.result(report.id)).toEqual({ status: "succeeded", value: json("ready") });
+  }),
+);
+
+it.effect(
+  "cancelling one dependent execution leaves the producer and a second dependent running",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* makeSupervisor();
+      const done = yield* Deferred.make<Payload>();
+      const id = yield* s.start("producer", task(Deferred.await(done)));
+      const wait = s.result(id).pipe(
+        Effect.orDie,
+        Effect.map((result) => json(result.status)),
+      );
+      const first = yield* s.start("first", task(wait));
+      const second = yield* s.start("second", task(wait));
+      yield* Effect.yieldNow;
+      yield* s.cancel(first);
+      expect(yield* s.result(first)).toEqual({ status: "cancelled" });
+      expect((yield* s.usage()).running).toBe(2);
+      yield* Deferred.succeed(done, json(42));
+      expect(yield* s.result(second)).toEqual({ status: "succeeded", value: json("succeeded") });
+    }),
+);
+
+it.effect("keeps capacity reserved during cleanup and rejects release of live work", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor({ maxRunning: 1 });
+    const started = yield* Deferred.make<void>();
+    const cleanup = yield* Deferred.make<void>();
+    const id = yield* s.start(
+      "watch",
+      task(
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() => Deferred.await(cleanup));
+          yield* Deferred.succeed(started, undefined);
+          return yield* Effect.never;
+        }),
+      ),
+    );
+    yield* Deferred.await(started);
+    yield* s.cancel(id);
+    expect((yield* s.observe(id)).status).toBe("running");
+    expect(yield* Effect.flip(s.release(id))).toBeInstanceOf(ExecutionRunning);
+    const next = s.start("build", task(Effect.succeed(json(1))));
+    expect(yield* Effect.flip(next)).toBeInstanceOf(CapacityExceeded);
+    yield* Deferred.succeed(cleanup, undefined);
+    expect(yield* s.result(id)).toEqual({ status: "cancelled" });
+    expect(yield* next).toBe(id + 1);
+  }),
+);
+
+it.effect(
+  "publishes typed failures repeatedly and distinguishes cleanup defects from cancellation",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* makeSupervisor();
+      const failed = yield* s.start("invalid", task(Effect.fail(json({ reason: "bad input" }))));
+      const expected = { status: "failed", error: json({ reason: "bad input" }) };
+      expect(yield* s.result(failed)).toEqual(expected);
+      expect(yield* s.result(failed)).toEqual(expected);
+      const started = yield* Deferred.make<void>();
+      const id = yield* s.start(
+        "watch",
+        task(
+          Effect.gen(function* () {
+            yield* Effect.addFinalizer(() => Effect.die(new Error("broken")));
+            yield* Deferred.succeed(started, undefined);
+            return yield* Effect.never;
+          }),
+        ),
+      );
+      yield* Deferred.await(started);
+      yield* s.cancel(id);
+      expect(yield* s.result(id)).toMatchObject({
+        status: "failed",
+        error: { value: { name: "Defect", message: expect.stringContaining("broken") } },
+      });
+    }),
+);
+
+it.effect("observes independent byte ranges, exposes gaps and retains the full result", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor({ historyBytes: 4 });
+    const ready = yield* Deferred.make<void>();
+    const more = yield* Deferred.make<void>();
+    const id = yield* s.start("progress", (open) => {
+      const output = open();
+      return {
+        execution: { kind: "progress", output },
+        run: Effect.gen(function* () {
+          output.append(Uint8Array.of(1, 2, 3, 4));
+          yield* Deferred.succeed(ready, undefined);
+          yield* Deferred.await(more);
+          output.append(Uint8Array.of(5));
+          return json([1, 2, 3, 4, 5]);
+        }),
+      };
+    });
+    yield* Deferred.await(ready);
+    const first = yield* s.observe(id, { maxBytes: 1 });
+    expect(first.output).toMatchObject({ data: Uint8Array.of(1), next: 1, eof: false });
+    expect((yield* s.observe(id, { maxBytes: 2 })).output?.data).toEqual(Uint8Array.of(1, 2));
+    yield* Deferred.succeed(more, undefined);
+    expect(yield* s.result(id)).toEqual({ status: "succeeded", value: json([1, 2, 3, 4, 5]) });
+    expect(String(yield* Effect.flip(s.observe(id, { offset: first.output!.next })))).toMatch(
+      /expired/,
+    );
+    expect((yield* s.observe(id)).output).toMatchObject({
+      data: Uint8Array.of(5),
+      start: 4,
+      next: 5,
+      eof: true,
+    });
+    yield* s.release(id);
+    expect(yield* s.usage()).toEqual({ running: 0, records: 0, historyBytes: 0, resultBytes: 0 });
+    expect(yield* Effect.flip(s.result(id))).toBeInstanceOf(ExecutionExpired);
+  }),
+);
+
+it.effect("isolates producer and reader mutations for both JSON and bytes", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor();
+    const original = { values: [1] };
+    const id = yield* s.start("json", task(Effect.succeed(json(original))));
+    const first = yield* s.result(id);
+    original.values.push(2);
+    if (first.status !== "succeeded") throw new Error("Missing result");
+    expect(first.value).toEqual(json({ values: [1] }));
+    const data = Buffer.from([1, 2]);
+    const binary = yield* s.start("bytes", task(Effect.succeed(bytes(data))));
+    const result = yield* s.result(binary);
+    data[0] = 3;
+    if (result.status !== "succeeded" || result.value.type !== "bytes")
+      throw new Error("Missing bytes");
+    expect(result.value.value[0]).toBe(1);
+    result.value.value[1] = 4;
+    expect(yield* s.result(binary)).toEqual({
+      status: "succeeded",
+      value: bytes(Uint8Array.of(1, 2)),
+    });
+  }),
+);
+
+it.effect("evicts by completion order with independent limits for results and records", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor({ maxRecords: 3, resultBytes: 2 });
+    const done = yield* Deferred.make<Payload>();
+    const slow = yield* s.start("slow", task(Deferred.await(done)));
+    const start = () => s.start("fast", task(Effect.succeed(json(1))));
+    const fast = yield* start();
+    yield* s.result(fast);
+    yield* Deferred.succeed(done, json(2));
+    yield* s.result(slow);
+    yield* s.result(fast);
+    const last = yield* start();
+    yield* s.result(last);
+    expect(yield* Effect.flip(s.result(fast))).toBeInstanceOf(ResultExpired);
+    expect(yield* s.observe(fast)).toMatchObject({ status: "succeeded", resultAvailable: false });
+    expect(yield* s.result(slow)).toEqual({ status: "succeeded", value: json(2) });
+    expect((yield* s.usage()).resultBytes).toBe(2);
+    const next = yield* start();
+    expect(yield* Effect.flip(s.observe(fast))).toBeInstanceOf(ExecutionExpired);
+    expect(yield* Effect.flip(s.cancel(next + 1))).toBeInstanceOf(UnknownExecution);
+    expect((yield* s.usage()).records).toBe(3);
+  }),
+);
+
+it.effect("delivers results to registered waiters even under immediate eviction pressure", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor({ resultBytes: 1 });
+    const gate = yield* Deferred.make<void>();
+    const ids = yield* Effect.forEach([1, 2, 3], (n) =>
+      s.start("producer", task(Effect.as(Deferred.await(gate), json(n)))),
+    );
+    const waiters = yield* Effect.forEach(ids, (id) =>
+      Effect.forkChild(s.result(id), { startImmediately: true }),
+    );
+    yield* Deferred.succeed(gate, undefined);
+    for (const [index, waiter] of waiters.entries()) {
+      expect(yield* Fiber.join(waiter)).toEqual({ status: "succeeded", value: json(index + 1) });
+    }
+    expect((yield* s.usage()).resultBytes).toBe(1);
+  }),
+);
+
+it.effect(
+  "rejects oversize delivery without truncation, resubmission or changing completion status",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* makeSupervisor({ maxResultBytes: 4 });
+      let calls = 0;
+      const id = yield* s.start(
+        "utf8",
+        task(
+          Effect.sync(() => {
+            calls++;
+            return json("中");
+          }),
+        ),
+      );
+      expect(yield* Effect.flip(s.result(id))).toBeInstanceOf(ResultTooLarge);
+      expect(yield* Effect.flip(s.result(id))).toBeInstanceOf(ResultTooLarge);
+      expect(yield* s.observe(id)).toMatchObject({ status: "succeeded", resultAvailable: false });
+      expect(calls).toBe(1);
+      expect((yield* s.usage()).resultBytes).toBe(0);
+    }),
+);
+
+it.effect("rejects invalid budgets and unknown executions without disturbing live work", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor();
+    const id = yield* s.start("watch", task(Effect.never));
+    for (const waitMs of [-1, Number.NaN, Infinity]) {
+      expect(yield* Effect.flip(s.observe(id, { waitMs }))).toBeInstanceOf(
+        Cause.IllegalArgumentError,
+      );
+    }
+    expect(yield* Effect.flip(s.result(id + 1))).toBeInstanceOf(UnknownExecution);
+    expect(yield* Effect.flip(s.observe(0))).toBeInstanceOf(UnknownExecution);
+    expect((yield* s.observe(id)).status).toBe("running");
+  }),
+);
+
+it.effect("shuts down live work, releases records and rejects late submissions", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor();
+    const released = yield* Deferred.make<void>();
+    const started = yield* Deferred.make<void>();
+    yield* s.start(
+      "watch",
+      task(
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() => Deferred.succeed(released, undefined));
+          yield* Deferred.succeed(started, undefined);
+          return yield* Effect.never;
+        }),
+      ),
+    );
+    yield* Deferred.await(started);
+    yield* s.shutdown;
+    expect(yield* Deferred.isDone(released)).toBe(true);
+    expect(yield* s.list()).toEqual([]);
+    expect(yield* Effect.flip(s.start("late", task(Effect.never)))).toBeInstanceOf(SessionClosed);
+  }),
+);

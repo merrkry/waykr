@@ -1,6 +1,6 @@
 import { Effect, Stream, type PlatformError } from "effect";
 import { Base64 } from "effect/encoding";
-import { type History, invalid } from "./history.js";
+import { type History, invalid } from "../execution/history.js";
 
 export const maxImageBytes = 4 * 1024 * 1024;
 
