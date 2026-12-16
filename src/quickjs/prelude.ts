@@ -56,9 +56,9 @@ export const bootstrap = `(async (code, input, names, call, output) => {
         if (!Number.isSafeInteger(id) || id < 1) throw new TypeError("Invalid execution ID")
         this.id = id
         if (initial) {
-          const { stdout, stderr, ...fields } = initial
+          const { stdout, stderr, combined, ...fields } = initial
           Object.assign(this, fields)
-          for (const ref of [stdout, stderr])
+          for (const ref of [stdout, stderr, combined])
             Object.defineProperty(this, ref.stream, { value: new Output(ref), enumerable: true })
           Object.defineProperty(this, "chunk", { value: initial.output ?? initial.preview })
         }
@@ -66,6 +66,7 @@ export const bootstrap = `(async (code, input, names, call, output) => {
       }
       get stdout() { return new Output({ type: "output", id: this.id, stream: "stdout" }) }
       get stderr() { return new Output({ type: "output", id: this.id, stream: "stderr" }) }
+      get combined() { return new Output({ type: "output", id: this.id, stream: "combined" }) }
       next(options = {}) { return invoke("execution.next", this.id, options) }
       async outcome() {
         const { status, data } = await invoke("execution.outcome", this.id)

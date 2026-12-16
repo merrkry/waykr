@@ -3,7 +3,7 @@ import { Schema } from "effect";
 export const OutputSource = Schema.Struct({
   type: Schema.Literal("output"),
   id: Schema.Natural,
-  stream: Schema.Literals(["stdout", "stderr"]),
+  stream: Schema.Literals(["stdout", "stderr", "combined"]),
   until: Schema.optionalKey(Schema.Natural),
   bytes: Schema.optionalKey(Schema.Natural),
   start: Schema.optionalKey(Schema.Natural),

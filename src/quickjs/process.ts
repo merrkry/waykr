@@ -83,7 +83,7 @@ export function processTools(session: Host) {
     const { status } = yield* session.observe(id, { waitMs, maxBytes: 0 });
     const execution = yield* session.execution(id);
     if (execution.kind !== "process") return yield* invalid("Expected a process execution");
-    const { start, bytes } = execution.output.info();
+    const { start, bytes } = execution.combined.info();
     const complete = status === "succeeded" && !start && bytes <= inlineBytes;
     const { chunk, ...state } = yield* nextUpdate(session, id, {
       waitMs: 0,
@@ -101,6 +101,7 @@ export function processTools(session: Host) {
       ...state,
       stdout: describe(id, "stdout", execution.stdout),
       stderr: describe(id, "stderr", execution.stderr),
+      combined: describe(id, "combined", execution.combined),
       ...excerpt,
     };
   });

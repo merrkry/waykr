@@ -76,10 +76,20 @@ const scenario = Effect.gen(function* () {
 
   const tooLarge = yield* Effect.flip(sh.start("cat", { stdin: "x".repeat(1024 * 1024 + 1) }));
   assert.match(String(tooLarge), /Inline stdin exceeds/);
-  const long = yield* run("head -c 1200000 /dev/zero");
+  const cap = 1024 * 1024;
+  const full = yield* run(`head -c ${cap} /dev/zero`);
+  assert.equal(full.output?.length, cap);
+  assert.equal((yield* run("wc -c", { stdin: full.stdout })).output?.trim(), String(cap));
+  const long = yield* run(`head -c ${cap + 1} /dev/zero; head -c ${cap + 1} /dev/zero >&2`);
   assert.equal(long.output, undefined);
-  assert.ok(long.preview && long.preview.length < 1200000);
-  assert.equal((yield* run("wc -c", { stdin: long.stdout })).output?.trim(), "1200000");
+  assert.ok(long.preview && long.preview.length < cap);
+  assert.equal(long.omittedBytes, long.combined.start);
+  for (const channel of [long.stdout, long.stderr, long.combined]) {
+    assert.ok(channel.bytes - channel.start <= cap);
+    assert.ok(channel.start > 0);
+    assert.equal((yield* Effect.flip(sh.read(channel))).name, "OutputExpired");
+    assert.match(String(yield* Effect.flip(sh.start("cat", { stdin: channel }))), /expired/);
+  }
 
   const limited = processTools(yield* makeSession({ historyBytes: 32768 }));
   const bigId = yield* limited.start("head -c 100000 /dev/zero");

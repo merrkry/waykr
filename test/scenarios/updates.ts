@@ -31,6 +31,40 @@ const scenario = Effect.gen(function* () {
     [true, true, [255], "eof"],
   );
 
+  // Wait for the first stream before allowing the second to write. Pipes
+  // otherwise have no guaranteed ordering relative to one another.
+  const mixed = yield* run(`
+    const p = await bash("printf out; exec 1>&-; read -r line; printf err >&2; exec 2>&-; read -r line", {
+      stdin: { type: "interactive" }, yieldMs: 0
+    })
+    const reader = p.combined.reader()
+    const first = await reader.read()
+    const prefix = await snapshot(p.combined)
+    await write(p.id, "continue\\n")
+    const second = await reader.read()
+    const end = await reader.read({waitMs: 1000})
+    const state = await p.observe()
+    await write(p.id, "finish\\n")
+    await p.result()
+    const replay = await bash("cat", {stdin: prefix})
+    return [p.id, String.fromCharCode(...first.data), String.fromCharCode(...second.data),
+      end.status, state.status, replay.output, p.chunk + (await p.next()).chunk]
+  `);
+  assert.ok(Array.isArray(mixed) && typeof mixed[0] === "number");
+  assert.deepEqual(mixed.slice(1), ["out", "err", "eof", "running", "out", "outerr"]);
+  assert.deepEqual(
+    yield* run(
+      `
+      const p = execution(input)
+      const replay = await bash("cat", {stdin: p.combined})
+      const copy = await p.combined.reader().read()
+      return [replay.output, String.fromCharCode(...copy.data), (await p.next()).chunk]
+    `,
+      mixed[0],
+    ),
+    ["outerr", "outerr", ""],
+  );
+
   const server = yield* run(`
     const p = await bash("printf ready; cat; exit 9", {stdin:{type:"interactive"},yieldMs:0})
     const startup = p.chunk || (await p.next()).chunk

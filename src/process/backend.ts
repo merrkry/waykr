@@ -5,11 +5,14 @@ import type { ByteReader, ByteStream, ByteWriter } from "../execution/io.js";
 import { json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
 
+const historyBytesPerStream = 1024 * 1024;
+
 export interface ProcessExecution {
   readonly kind: "process";
   readonly stdin?: ByteWriter;
   readonly stdout: ByteReader;
   readonly stderr: ByteReader;
+  readonly combined: ByteReader;
   readonly output: ByteReader;
 }
 
@@ -44,9 +47,9 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* () {
       feed = stdin ?? "ignore";
     }
     const prepare: Prepare<ProcessExecution> = (open) => {
-      const stdout = open();
-      const stderr = open();
-      const output = open(1024 * 1024);
+      const stdout = open(historyBytesPerStream);
+      const stderr = open(historyBytesPerStream);
+      const combined = open(historyBytesPerStream);
       const run = Effect.gen(function* () {
         const child = yield* spawner.spawn(
           ChildProcess.make(executable, args, {
@@ -59,15 +62,16 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* () {
           Stream.runForEach(child[name], (chunk) =>
             Effect.sync(() => {
               log.append(chunk);
-              output.append(chunk);
+              combined.append(chunk);
             }),
           ).pipe(Effect.ensuring(Effect.sync(log.end)));
-        const [exit] = yield* Effect.all(
-          [child.exitStatus, drain("stdout", stdout), drain("stderr", stderr)],
-          {
-            concurrency: "unbounded",
-          },
-        );
+        // Both pipes can reach EOF while the process is still waiting for input.
+        const drainBoth = Effect.all([drain("stdout", stdout), drain("stderr", stderr)], {
+          concurrency: "unbounded",
+        }).pipe(Effect.ensuring(Effect.sync(combined.end)));
+        const [exit] = yield* Effect.all([child.exitStatus, drainBoth], {
+          concurrency: "unbounded",
+        });
         return json(exit._tag === "Exited" ? { exitCode: exit.code } : { signal: exit.signal });
       });
       return {
@@ -75,7 +79,8 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* () {
           kind: "process",
           stdout,
           stderr,
-          output,
+          combined,
+          output: combined,
           ...(input && { stdin: writer(input) }),
         },
         run,
