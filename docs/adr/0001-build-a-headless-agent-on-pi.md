@@ -7,7 +7,7 @@ date: 2026-12-16
 
 ## Context and problem statement
 
-An editor can provide its own interface for several agents. An application may call an agent as one step in a larger task. Both need a way to start a session, send input and follow progress without launching a terminal UI. The [execution supervisor](../recursive-code-mode.md#the-harness-as-execution-supervisor) also needs to run independently so that its behavior can be tested without a model or a user interface.
+An editor can provide its own interface for several agents. An application may call an agent as one step in a larger task. Both need a way to start a session, send input and follow progress without launching a terminal UI. The [execution supervisor](../recursive-codemode.md#the-harness-as-execution-supervisor) also needs to run independently so that its behavior can be tested without a model or a user interface.
 
 ## Considered options
 
@@ -25,4 +25,4 @@ The agent loop uses the supervisor to observe work. The loop decides when to acc
 
 Waykr manages sessions, integrates tools and decides which execution events enter the model's context. A terminal UI can be another client.
 
-The [prototype](../codemode.md) uses `pi-codemode`. Its place in the [QuickJS backend](0002-use-quickjs-for-orchestration.md) remains open. The integration must allow a program to continue after an observation ends and make its return value available independently of what the agent displays.
+The [prototype](../../src/codemode/README.md) uses `pi-codemode`. Its place in the [QuickJS backend](0002-use-quickjs-for-orchestration.md) remains open. The integration must allow a program to continue after an observation ends and make its return value available independently of what the agent displays.

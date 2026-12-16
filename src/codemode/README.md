@@ -1,8 +1,8 @@
-# Codemode prototype
+# Prototype script API
 
-This guide covers the runnable prototype. A script currently ends with its round. The [supervisor design](recursive-code-mode.md) gives the script itself a reusable execution identity.
+In this prototype, scripts end with their round. Commands can keep running across rounds. [Recursive Codemode](../../docs/recursive-codemode.md) describes the design for keeping scripts alive too.
 
-Each call to `execute` runs an async JavaScript function body in a fresh QuickJS worker. The [prototype session](../src/codemode/session.ts) owns the commands and image reads started by these scripts. Bash and file access use the host's permissions. Run trusted scripts only.
+Each call to `execute` runs an async JavaScript function body in a fresh QuickJS worker. The [prototype session](session.ts) owns the commands and image reads started by these scripts. Bash and file access use the host's permissions. Run trusted scripts only.
 
 ## Start work and recover it
 

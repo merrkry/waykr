@@ -1,10 +1,10 @@
-# Recursive Code Mode
+# Recursive Codemode
 
 A coding agent is matching Git commits to open issues. It has read the commits and is waiting for the issue tracker. Then the user asks the agent to leave out issues whose fixes have passed CI.
 
 The agent already wrote the code to match commits to issues. Can it start the CI query now and use the matches as soon as they are ready, without having to reconstruct the first program?
 
-## A program can become an input to another program
+## Recursively Composable Codemode
 
 Suppose the first program runs as execution 42. The examples below use pseudocode to illustrate the execution model.
 
@@ -25,7 +25,9 @@ return matches.filter((match) => !fixed.has(match.issueId));
 
 The same code works if 42 finished a minute ago or finishes a minute from now. The first program needed no advance knowledge of the filter. It only had to return its matches.
 
-The filter gets its own ID. A third program can use that ID to count the remaining issues. It could also have launched the filter itself. **A program that coordinates executions is itself an execution.** This is what makes Code Mode recursive.
+The filter gets its own ID. A third program can use that ID to count the remaining issues. It could also have launched the filter itself.
+
+**A program that coordinates executions is itself an execution.** The same operations work at every level of composition, even when the programs start in different turns.
 
 ## The harness as execution supervisor
 
@@ -58,4 +60,4 @@ A [QuickJS program](adr/0002-use-quickjs-for-orchestration.md) can fetch issues 
 
 ## What the prototype supports
 
-The [current prototype](codemode.md) keeps commands alive across script calls. The design above extends that lifetime to the coordinating programs themselves.
+The [current prototype](../src/codemode/README.md) keeps commands alive across script calls. The design above extends that lifetime to the coordinating programs themselves.

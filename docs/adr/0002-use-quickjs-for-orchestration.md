@@ -7,7 +7,7 @@ date: 2026-12-16
 
 ## Context and problem statement
 
-[Recursive Code Mode](../recursive-code-mode.md) lets a program launch other programs, including more orchestration programs. A routine call might do little more than start Git. A single loop might start dozens of programs that spend most of their lives waiting for data. Startup cost matters on the first path. Memory per live instance matters on the second.
+[Recursive Codemode](../recursive-codemode.md) lets a program launch other programs, including more orchestration programs. A routine call might do little more than start Git. A single loop might start dozens of programs that spend most of their lives waiting for data. Startup cost matters on the first path. Memory per live instance matters on the second.
 
 The execution model allows the agent to submit a Python or Node.js program directly, even one that writes files or contacts remote services. Giving that program the ability to discover tools and coordinate other executions is a separate choice. Where should we implement those bindings?
 
