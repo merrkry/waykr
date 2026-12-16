@@ -55,8 +55,9 @@ it("resumes a closure across out-of-order replies and a subsequent call", async 
 it.each([
   ["throw new Error('guest failure')", /guest failure/],
   ["return new Promise(()=>{})", /no pending host calls/],
-  ["return {x:Infinity}", /JSON/],
-  ["return {x:new Uint8Array([42])}", /JSON/],
+  ["return {exitCode:7,signal:undefined}", /JSON.*\$\.signal.*undefined/],
+  ["return {rows:[{}, {x:Infinity}]}", /JSON.*\$\.rows\[1\]\.x.*Infinity/],
+  ["return {'raw.data':new Uint8Array([42])}", /JSON.*\$\["raw\.data"\].*Uint8Array/],
   ["return 1n", /[Bb]ig[Ii]nt/],
 ])("reports guest failure for %s", async (code, message) => {
   await expect(runVm(wasm, { code }, noCalls())).rejects.toThrow(message);

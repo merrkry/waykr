@@ -2,13 +2,31 @@
 // arbitrary guest objects whose getters could re-enter the VM.
 export const bootstrap = `(async (code, input, names, call, output) => {
   const { parse, stringify } = JSON
-  const encode = value => stringify(value, (_, v) => {
-    if (ArrayBuffer.isView(v) || v instanceof ArrayBuffer ||
-        (typeof v === "number" && !Number.isFinite(v)) ||
-        typeof v === "undefined" || typeof v === "function" || typeof v === "symbol")
-      throw new TypeError("Expected a JSON value")
-    return v
-  })
+  const encode = value => {
+    // The replacer's receiver is the containing object. Track its path in
+    // the same pass so reporting an error never reads getters a second time.
+    const stack = []
+    return stringify(value, function (key, v) {
+      if (v === null || typeof v === "string" || typeof v === "boolean" || Number.isFinite(v))
+        return v
+      while (stack.length && stack.at(-1).value !== this) stack.pop()
+      stack.push({ key, value: v })
+      if (typeof v === "object" && !ArrayBuffer.isView(v) && !(v instanceof ArrayBuffer))
+        return v
+
+      let path = "$"
+      for (let i = 1; i < stack.length; i++) {
+        const k = stack[i].key
+        if (Array.isArray(stack[i - 1].value)) path += "[" + k + "]"
+        else if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k)) path += "." + k
+        else path += "[" + stringify(k) + "]"
+      }
+      const actual = typeof v === "number" ? String(v)
+        : typeof v === "object" ? Object.prototype.toString.call(v).slice(8, -1)
+        : typeof v
+      throw new TypeError("Expected a JSON value at " + path + ", got " + actual)
+    })
+  }
 
   const invoke = async (name, ...args) => {
     const reply = await call(name, encode(args))
