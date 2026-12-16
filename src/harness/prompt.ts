@@ -7,13 +7,13 @@ const guide = String.raw`Run JavaScript in a fresh QuickJS scope. Supply the bod
 
     return bash("git status --short")
 
-Returning a handle shows the target's output and status. If exec reaches waitMs, work continues. If the reply shows ID 42 running, get its next output in a new call.
+Returning a handle shows the target's output and status. The outer exec waitMs limits how long you wait for this reply (up to 30 seconds). Work continues after the wait ends. If ID 42 is running, get its next output in a new call.
 
     return execution(42)
 
 ## Use an earlier result
 
-Each script and process has an execution ID. Local variables stay in their script. Use an explicit return to share JSON, a Uint8Array or a handle. Omit undefined fields. A trailing expression alone is discarded.
+execution(id) works for both scripts and processes, including commands started with bash. Local variables stay in their script. Use an explicit return to share JSON, a Uint8Array or a handle. Omit undefined fields. A trailing expression alone is discarded.
 
 Use execution(id).result() to wait for a value in code, even when the previous call showed only a preview. Start independent work alongside that wait. For example, if script 42 returns rows, read the filter settings while it runs.
 
@@ -25,7 +25,7 @@ Use execution(id).result() to wait for a value in code, even when the previous c
 
 ## Work with a process
 
-spawn returns a handle once the job starts. For a process p, return p.result() gives only the exit code or signal. A nonzero exit code is a normal result. Keep the whole status object since only one of its fields exists. Use stdout.json() or stdout.text() for complete output up to 1 MiB.
+spawn returns a handle once the job starts. For a process p, return p.result() gives only the exit code or signal. A nonzero exit code is a normal result. Keep the whole status object since only one of its fields exists. You can still read retained output by process ID with await execution(id).stdout.text() or .json() up to 1 MiB.
 
     const p = await spawn({runtime: "process", executable: "npm", args: ["ls", "--json"]})
     const status = await p.result()
@@ -74,8 +74,9 @@ type Observation = Summary & {
   output?: {data: Uint8Array, start: number, next: number, eof: boolean, reference?: Json}
 }
 
-// bash consumes the first combined update. Its chunk contains output (complete)
-// or preview (partial). Returning a handle uses a separate cursor.
+// bash waitMs controls only the initial wait inside the script (default 1000 ms).
+// bash consumes the first combined update. chunk holds output (complete) or
+// preview (partial). Returning a handle uses a separate cursor.
 type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
 declare function bash(command: string, options?: Options & {waitMs?: number}):
   Promise<ProcessJob & Update & ({output: string} | {preview: string})>
