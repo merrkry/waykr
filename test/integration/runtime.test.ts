@@ -3,7 +3,7 @@ import { Effect, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import { platform } from "../../src/platform.js";
 
-for (const scenario of ["codemode", "process"]) {
+for (const scenario of ["codemode", "process", "quickjs"]) {
   it.live.each(["node", "bun"])(
     `%s runs the ${scenario} scenario`,
     (runtime) =>

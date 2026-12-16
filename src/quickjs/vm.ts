@@ -55,7 +55,8 @@ export async function runVm(
   program: Program,
   host: Bridge,
 ): Promise<Schema.Json> {
-  const pending = new Map<number, Deferred>();
+  const pending = new Map<number, { promise: Deferred; bytes: number }>();
+  let pendingBytes = 0;
   let nextId = 1;
   using vm = await QuickJS.create({
     wasm,
@@ -67,11 +68,15 @@ export async function runVm(
   using main = vm.withScope((scope) => {
     const call = vm.newFunction("call", (name, args) => {
       if (pending.size >= 64) throw new RangeError("Too many pending host calls");
+      const encoded = args!.toString();
+      const bytes = Buffer.byteLength(encoded);
+      if (pendingBytes + bytes > 16 * 1024 * 1024)
+        throw new RangeError("Pending host arguments exceed 16 MiB");
       const id = nextId++;
       const promise = vm.newPromise();
-      const request = { id, name: name!.toString(), args: JSON.parse(args!.toString()) };
-      host.call(request);
-      pending.set(id, promise);
+      host.call({ id, name: name!.toString(), args: JSON.parse(encoded) });
+      pending.set(id, { promise, bytes });
+      pendingBytes += bytes;
       return promise.handle;
     });
     const output = vm.newFunction("output", (value) => {
@@ -99,9 +104,11 @@ export async function runVm(
     if (!pending.size) throw new Error("Unresolved promise with no pending host calls");
     const { value: reply, done } = await host.replies.next();
     if (done) throw new Error("Host disconnected");
-    const promise = pending.get(reply.id);
-    if (!promise) throw new Error("Unexpected host reply");
+    const request = pending.get(reply.id);
+    if (!request) throw new Error("Unexpected host reply");
     pending.delete(reply.id);
+    const { promise, bytes } = request;
+    pendingBytes -= bytes;
     vm.withScope(() => {
       if ("error" in reply) promise.reject(vm.newError(reply.error));
       else promise.resolve(vm.newString(JSON.stringify(reply.value)));
@@ -111,7 +118,10 @@ export async function runVm(
   const result = await vm.resolvePromise(main);
   if ("error" in result) {
     using error = result.error;
-    throw new Error(error.toString());
+    if (!error.isError) throw new Error(error.toString());
+    const failure = new Error(error.getProp("message").consume((h) => h.toString()));
+    failure.name = error.getProp("name").consume((h) => h.toString());
+    throw failure;
   }
   using value = result.value;
   return JSON.parse(value.toString());

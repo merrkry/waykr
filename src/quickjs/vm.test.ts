@@ -53,7 +53,6 @@ it("resumes a closure across out-of-order replies and a subsequent call", async 
 });
 
 it.each([
-  ["return {", /SyntaxError/],
   ["throw new Error('guest failure')", /guest failure/],
   ["return new Promise(()=>{})", /no pending host calls/],
   ["return {x:Infinity}", /JSON/],
@@ -85,4 +84,50 @@ it("interrupts CPU-bound guest code", async () => {
       },
     ),
   ).rejects.toThrow(/interrupt/i);
+});
+
+it("preserves the guest exception type", async () => {
+  await expect(runVm(wasm, { code: "return {" }, noCalls())).rejects.toMatchObject({
+    name: "SyntaxError",
+  });
+});
+
+it("limits unresolved calls before dispatching more work", async () => {
+  let dispatched = 0;
+  const host = {
+    ...noCalls(),
+    names: ["block"],
+    call: () => {
+      dispatched++;
+    },
+  };
+  const code = "return await Promise.all(Array.from({length: 65}, () => block()))";
+  await expect(runVm(wasm, { code }, host)).rejects.toThrow(/Too many pending/);
+  expect(dispatched).toBe(64);
+});
+
+it("bounds all pending argument data together and restores capacity after replies", async () => {
+  const requests: number[] = [];
+  async function* replies(): AsyncGenerator<Reply> {
+    yield { id: requests[0]!, value: 1 };
+    yield { id: requests[1]!, value: 2 };
+  }
+  const code = `
+    const arg = "é".repeat(4 * 1024 * 1024)
+    const first = lookup(arg)
+    try { await lookup(arg) }
+    catch(e) {
+      if(!e.message.includes("Pending host arguments")) throw e
+      return [await first,await lookup(arg)]
+    }
+    throw Error("arguments were not limited")
+  `;
+  await expect(
+    runVm(
+      wasm,
+      { code },
+      { ...noCalls(), names: ["lookup"], call: ({ id }) => requests.push(id), replies: replies() },
+    ),
+  ).resolves.toEqual([1, 2]);
+  expect(requests).toHaveLength(2);
 });
