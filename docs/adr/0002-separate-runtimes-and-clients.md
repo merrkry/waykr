@@ -3,28 +3,30 @@ status: accepted
 date: 2026-12-16
 ---
 
-# Separate the supervisor, runtimes and clients
+# Use QuickJS to orchestrate multiple execution backends
 
 ## Context and problem statement
 
-A coding agent needs a model loop, tool discovery and interaction with an editor. A program joining two results needs none of those facilities. Which component should own each responsibility?
+A JavaScript program can query an issue tracker through MCP and start a local Python script to analyze the response. The script needs the data. Giving Python access to the tool registry, live connections and execution controls would require a language binding and a way to communicate with the host.
+
+Three choices can vary independently. Which programs can the supervisor run? Which languages can the model submit directly? Which programs can themselves start, reference and control executions?
 
 ## Considered options
 
-- Let the agent loop own execution state. This makes turn handling convenient but ties the lifetime of a program to the client driving it.
-- Use one shared interpreter for every program. In-memory references are convenient, but all clients inherit the interpreter's language and heap lifetime.
-- Provide an independent supervisor with runtime backends and separate clients.
+- Expose every backend to the model and provide a full orchestration binding in each language. Programs can coordinate work wherever they run, at the cost of maintaining several interfaces.
+- Expose several languages to the model and provide orchestration in JavaScript. Simple process calls can skip QuickJS, while the model has to choose an entry point.
+- Give the model one JavaScript entry point with access to every execution backend. This concentrates tool discovery and orchestration in one language and adds a wrapper to simple process calls.
 
 ## Decision outcome
 
-Build the [execution supervisor](0001-supervise-executions.md) as a component that an application or test can drive directly. Keep the scheduling of observations independent of the programs being observed.
+Start with one model entry point. The model submits JavaScript to QuickJS through the harness. QuickJS programs can discover and call Model Context Protocol (MCP) tools, spawn processes directly, launch other QuickJS programs and use the public results of existing executions. Launching another orchestration program makes recursive composition possible.
 
-- **QuickJS** runs JavaScript programs through Pi Codemode. Its backend owns the JavaScript tool bindings, including discovery and invocation of Model Context Protocol (MCP) tools. A client can submit a QuickJS program that calls MCP and returns a result for another runtime to use.
-- **Process** runs native commands and interpreters such as Bash, Python and Node.js. A client can submit a process directly. A language binding can give a program access to supervised executions.
-- **Agent harness** uses Pi for model access and the agent loop. It decides when to observe, yield to user input, request cancellation or run inference. Editor interaction through the Agent Client Protocol (ACP) belongs here.
+The [supervisor](0001-supervise-executions.md) runs independently of the harness. It manages QuickJS workers and processes under the same execution model. A process can run Python, Node.js or Bash using its own runtime and libraries. It can participate through ordinary I/O and an exit status without a supervisor binding. An ordinary call to an MCP tool inside QuickJS can remain part of the calling program.
 
-A call inside a program can remain an ordinary function call. Only separately submitted work needs an execution identity. Call depth plays no role in the supervisor's data model.
+The Pi-based harness handles model interaction, steering, inference scheduling and editor integration through ACP. Applications and tests can drive the supervisor without an agent.
 
 ## Consequences
 
-A client can exercise both backends without provider credentials. Adding a runtime requires a way to exchange public values and report its capabilities. Runtime-specific facilities such as MCP discovery stay local to their backend. A process that needs such a facility can consume a result published by a QuickJS execution.
+The QuickJS backend owns the tool catalog and orchestration bindings. The supervisor must keep responding to observers while a worker waits for another execution. Runtime adapters need a way to convey structured data when exit status and byte streams alone are insufficient.
+
+If many programs only forward source code to an interpreter, [measure the cost](../experiments/cross-turn-composition.md) of quoting and worker startup. A direct submission path could remove that overhead. Adding a supervisor binding to the interpreter would be a separate decision driven by demand for orchestration inside that language.

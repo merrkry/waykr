@@ -17,11 +17,11 @@ A program has read local commits and is waiting for remote issues. The user adds
 
 ## Decision outcome
 
-Use one execution model for all supervised computations. The session supervisor tracks identity, available channels, state, control requests and retained outcomes. A runtime owns the live continuation of each program. The program can depend on an existing execution by ID and publish its own result under the same rules.
+Use one execution model for all supervised computations. The session supervisor tracks identity, available channels, state, control requests and retained outcomes. A runtime owns the live continuation of each program. An orchestration program can depend on an existing execution by ID and publish its own result under the same rules.
 
 An observation has its own lifetime. Ending it releases the observer without unwinding the program or changing the meaning of a pending language-level await. A caller can discover work by session even if it lost the original response.
 
-Only explicit cancellation targets running executions. A launch relationship or a data dependency alone never propagates cancellation. The supervisor tracks a request separately from the eventual outcome because cleanup can take time.
+The supervisor distinguishes a control request from the eventual outcome because cleanup can take time. Policies for propagating cancellation between executions can evolve independently of observation.
 
 ## Consequences
 

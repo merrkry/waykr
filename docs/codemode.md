@@ -16,7 +16,9 @@ Every operation has a numeric ID, even when it finishes immediately. Use `await 
 
 A process can be `running`, `succeeded`, `failed` or `cancelled`. A successful operation reports an `exitCode` or a terminating `signal`. Check for `exitCode === 0` before assuming the command succeeded. A launch or I/O failure carries an `error` message.
 
-The host sets `waitMs` for the whole round (default 1,000 ms from the first wait). A call can shorten that deadline for itself. Once the budget runs out, scripts can still start work and fetch ready results. Aborting the host's `steer` signal ends current and subsequent waits in the round. The independent script deadline (`timeoutMs`, default 5,000 ms) includes time spent in tools. Commands can survive either deadline. Closing the session stops them.
+The host sets `waitMs` for the whole round (default 1,000 ms from the first wait). A call can shorten that deadline for itself. Once the budget runs out, scripts can still start work and fetch ready results. Aborting the host's `steer` signal ends current and subsequent waits in the round. The independent script deadline (`timeoutMs`, default 5,000 ms) includes time spent in tools. Commands can survive either deadline.
+
+The prototype uses explicit cancellation. Finishing a script or cancelling a waiting command leaves other registered commands running. Closing the session stops its remaining commands.
 
 ## Use output as data
 
