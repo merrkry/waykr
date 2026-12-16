@@ -1,5 +1,5 @@
 # Waykr
 
-Waykr explores how a coding agent can stay responsive to users and external events while coordinating work in code. In [Recursive Codemode](docs/recursive-codemode.md), a program can keep running across turns and a later program can use its result directly.
+Waykr is a [headless coding agent](docs/adr/0001-build-a-headless-agent-on-pi.md) in development. It explores how an agent can respond to users and external events while the code it has already submitted keeps running.
 
-We’re building a [headless agent on Pi](docs/adr/0001-build-a-headless-agent-on-pi.md). The [current prototype](src/codemode/README.md) keeps commands alive across QuickJS calls.
+With [Recursive Codemode](docs/recursive-codemode.md), the agent can change its plan by writing a new program that uses the results of earlier ones, even while they’re still running.

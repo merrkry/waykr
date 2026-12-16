@@ -31,33 +31,18 @@ The filter gets its own ID. A third program can use that ID to count the remaini
 
 ## The harness as execution supervisor
 
-An **execution** is a computation with a stable identity in a session. The harness supervises executions on behalf of its clients. It lets clients submit work, list executions even if they lost the initial response, exchange data, request cancellation and retrieve retained outcomes. Each runtime holds the live state of the programs it runs.
+An **execution** is a computation with a stable identity within a session. The harness supervises its lifetime across turns. The execution backend determines what runs and how it runs.
 
-The same execution supports two ways of waiting.
+**Initialize an execution** once. The supervisor assigns it an ID and starts it on the chosen backend. The backend keeps the computation alive as it waits for data.
 
-- An **observer** wants to know what has happened so far. It can limit the time it waits and the amount of output it reads. When the wait ends, it gets the execution ID, state and a position from which to continue reading.
-- A **program** that depends on a result waits until it receives the published value or learns why the producer could not deliver it. The program can stay suspended across many observations.
+**Observe an execution** as often as needed. An observation reports the current state and available output within its own time and output budgets. When the budget runs out or a user message arrives, the harness can stop waiting while the execution continues.
 
-Yielding ends one observation. The execution keeps running. A separate control request can affect the execution itself. For instance, a request to cancel may return while cleanup is still in progress.
+In the example, the harness can stop observing execution 42 to handle the new request. The filter can still wait for 42’s result. Once the matches and CI results arrive, the filter resumes without another round of inference.
 
-The supervisor must be able to handle events and deadlines even if a program blocks. A user message can end an observation early. A CI event can unblock a program while the model is busy elsewhere.
+## What an execution exposes
 
-The agent loop decides when a user message or an external event warrants another inference. Applications and tests can drive the supervisor directly without a model.
+An execution can accept **input**, produce **output** as it runs and respond to **control signals** such as a cancellation request. The backend determines which of these interactions it supports.
 
-## What crosses the boundary
+A successful execution delivers a **result** that other executions can reuse. A short preview of the output leaves the full result intact.
 
-An execution exposes the channels its runtime supports. A process can accept bytes on stdin, emit bytes on stdout and stderr, and finish with an exit status. A JavaScript program can take structured inputs, publish progress as text or images and return a structured value. Other programs can use the published value. The producer's private variables stay in its runtime.
-
-Output may be useful before a program finishes. Each reader has its own cursor. If a reader falls behind the retained history, it must learn where data is missing.
-
-A successful execution publishes its result once. While retained, the result can be read repeatedly and in full, even if the model saw only a preview. A caller must be able to distinguish failure, cancellation, an expired result and an unknown ID.
-
-Files, database rows and remote issues are external state. If a program returns a path, later readers get the same path. The file at that path may have changed.
-
-## One language can coordinate several runtimes
-
-A [QuickJS program](adr/0002-use-quickjs-for-orchestration.md) can fetch issues through a tool, launch a Python script with the issue data and publish the matches it reads back. Python can use local files and libraries without knowing how to find tools or manage executions. The programs need an agreement about how to exchange the matches. For instance, an exit code can report success while a JSON document on stdout carries the matching IDs.
-
-## What the prototype supports
-
-The [current prototype](../src/codemode/README.md) keeps commands alive across script calls. The design above extends that lifetime to the coordinating programs themselves.
+An execution can also have **external side effects**. If it writes a report and returns the path, the path is the result. The file belongs to the outside world and can change independently.
