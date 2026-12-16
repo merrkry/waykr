@@ -49,12 +49,16 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   let pressure: Extract<SessionEvent, { type: "capacityPressure" }> | undefined;
   let dropped = 0;
   const wake = () => Deferred.doneUnsafe(batch.wake, Effect.void);
-  const session = yield* makeSession(options.limits, (event) => {
-    if (event.type === "capacityPressure") pressure = event;
-    else if (notices.length < 8) notices.push(event);
-    else dropped++;
-    wake();
-  });
+  const session = yield* makeSession(
+    options.limits,
+    (event) => {
+      if (event.type === "capacityPressure") pressure = event;
+      else if (notices.length < 8) notices.push(event);
+      else dropped++;
+      wake();
+    },
+    record,
+  );
   const observe = makeObserver(session, options.model.input.includes("image"));
   const exec: AgentTool<typeof parameters> = {
     name: "exec",

@@ -1,3 +1,5 @@
+import { declarations } from "../quickjs/api.js";
+
 export const systemPrompt = `You are Waykr, a coding agent working in the user's workspace.
 Use exec to inspect files, make changes and verify your work.`;
 
@@ -40,86 +42,12 @@ For interactive input, start the process with stdin open. Read live output with 
     await close(p.id)
     return {chunk: update.chunk, status: await p.result()}`;
 
-const declarations = `// Find and control work. list() gives summaries. execution(id) gives a handle.
-declare function list(): Promise<Summary[]>
-declare function execution(id: number): Job | ProcessJob
-// The child script receives input as a local variable.
-declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
-
-interface Job<T = unknown> {
-  id: number
-  result(): Promise<T>                 // repeatable, throws on failure or cancellation
-  outcome(): Promise<Outcome<T>>       // waits for a terminal status
-  next(options?: Budget): Promise<Update>  // shared cursor across scripts, waits up to 1s by default
-  observe(options?: Budget & {offset?: number}): Promise<Observation>  // no consumption, default wait 0
-  cancel(): Promise<null>              // request cancellation
-  release(): Promise<null>             // forget completed work
-}
-
-type Outcome<T> =
-  | {status: "succeeded", value: T}
-  | {status: "failed", error: unknown}
-  | {status: "cancelled"}
-
-type Budget = {waitMs?: number, maxBytes?: number}
-type Summary = {
-  id: number, label: string, kind: "quickjs" | "process", resultAvailable: boolean
-  status: "running" | "succeeded" | "failed" | "cancelled"
-}
-type Update = Summary & {
-  chunk: string, eof: boolean, omittedBytes: number, lossy?: true
-  exitCode?: number, signal?: string, error?: Json, reference?: Json
-}
-type Observation = Summary & {
-  output?: {data: Uint8Array, start: number, next: number, eof: boolean, reference?: Json}
-}
-
-// bash waitMs controls only the initial wait inside the script (default 1000 ms).
-// bash consumes the first combined update. chunk holds output (complete) or
-// preview (partial). Returning a handle uses a separate cursor.
-type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
-declare function bash(command: string, options?: Options & {waitMs?: number}):
-  Promise<ProcessJob & Update & ({output: string} | {preview: string})>
-declare function spawn(spec: Options & {runtime: "process", executable: string, args?: string[]}): Promise<ProcessJob>
-declare function write(id: number, text: string): Promise<null>
-declare function close(id: number): Promise<null>
-
-interface ProcessJob extends Job<{exitCode: number} | {signal: string}> {
-  stdout: Output
-  stderr: Output
-  combined: Output                     // next() reads both streams in arrival order
-}
-
-// Full reads wait for EOF and fail if data is missing or exceeds 1 MiB.
-interface Source {
-  text(): Promise<string>
-  json(): Promise<Json>
-  bytes(): Promise<Uint8Array>
-}
-interface Output extends Source {
-  reader(options?: {cursor?: number}): Reader  // independent cursor
-}
-interface Reader extends AsyncIterable<Uint8Array> {
-  readonly cursor: number
-  read(options?: Budget): Promise<{status: "data", data: Uint8Array} | {status: "pending" | "eof"}>
-}
-type Snapshot = Output & {until: number}
-type FileSource = Source & {type: "file", path: string}
-declare function snapshot(stream: Output): Promise<Snapshot>  // stop at the current end
-declare function file(path: string): FileSource
-type Json = string | number | boolean | null | Json[] | {[key: string]: Json}
-
-// Show output without changing the script's return value.
-declare function text(value: Json): void
-declare function image(source: FileSource | Snapshot): void  // image(file("plot.png"))
-declare function notify(message: string): void               // note for the next inference`;
-
 export const execDescription = [
   guide,
   "",
   "## Common API",
   "",
-  "These TypeScript signatures describe the available globals. Write JavaScript in exec.",
+  'Write JavaScript in exec. For details and examples, use return api("next") or return api() to list built-in names.',
   "",
   "```ts",
   declarations,

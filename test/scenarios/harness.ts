@@ -125,7 +125,50 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   assert.deepEqual(yield* harness.session.result(b.id), { status: "succeeded", value: json(42) });
 });
 
+const lookup = Effect.fnUntraced(function* () {
+  const { faux, ...options } = provider();
+  const fs = yield* FileSystem.FileSystem;
+  const transcriptPath = (yield* fs.makeTempDirectoryScoped()) + "/lookup.jsonl";
+  const harness = yield* makeHarness({ ...options, transcriptPath });
+  const code = `const child = await spawn({runtime: "quickjs", code: 'return api("Job.next()")'})
+    const [index, miss, help] = await Promise.all([api(), api("missing"), child.result()])
+    return {child: child.id, index, miss, help}`;
+  let context: Message[] = [];
+  faux.setResponses([
+    calls(exec(code)),
+    ({ messages }) => {
+      context = messages.slice();
+      return reply("ok");
+    },
+  ]);
+  yield* Effect.promise(() => harness.prompt("look up next"));
+  assert.deepEqual(
+    context.map((message) => message.role),
+    ["system", "user", "assistant", "toolResult"],
+  );
+  const [{ id }, { result }] = blocks(context);
+  const { child, index, miss, help } = result.value;
+  assert.notEqual(child, id);
+  assert.match(index, /spawn/);
+  assert.match(miss, /No matching/);
+  assert.match(help, /next\(options.*Promise<Update>/);
+  assert.match(help, /omittedBytes/);
+  assert.doesNotMatch(help, /declare function bash/);
+  const entries = (yield* fs.readFileString(transcriptPath))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const queries = entries.filter((entry) => entry.type === "apiQuery");
+  assert.equal(queries.length, 3);
+  assert.deepEqual(Object.fromEntries(queries.map((q) => [q.query, [q.executionId, q.matched]])), {
+    "": [id, true],
+    missing: [id, false],
+    "Job.next()": [child, true],
+  });
+});
+
 const scenario = Effect.gen(function* () {
+  yield* lookup();
   yield* interrupt("user");
   yield* interrupt("notification");
   const { faux, ...options } = provider();

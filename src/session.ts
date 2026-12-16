@@ -4,6 +4,7 @@ import type { ByteSource, OutputSource } from "./execution/source.js";
 import { invalid } from "./execution/history.js";
 import { makeSupervisor, OutputExpired, type Limits } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
+import { apiBinding, type RecordQuery } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
 import { makeProcessBackend, type Command, type ProcessExecution } from "./process/backend.js";
 import { quickjs, type QuickJSExecution, type Bindings } from "./quickjs/backend.js";
@@ -60,6 +61,7 @@ export type Host = Effect.Success<ReturnType<typeof makeHost>>;
 export const makeSession = Effect.fn("makeSession")(function* (
   limits: Limits = {},
   publish: Publish = () => {},
+  recordQuery?: RecordQuery,
 ) {
   const host = yield* makeHost(limits, publish);
 
@@ -73,6 +75,7 @@ export const makeSession = Effect.fn("makeSession")(function* (
         const tools = processTools(host, id);
         return {
           ...extra,
+          api: apiBinding(id, recordQuery),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
         };
@@ -89,7 +92,11 @@ export const makeSession = Effect.fn("makeSession")(function* (
   const manage = (code: string) =>
     host.start(
       code,
-      quickjs({ code }, () => managementBindings(host), notify),
+      quickjs(
+        { code },
+        (id) => ({ ...managementBindings(host), api: apiBinding(id, recordQuery) }),
+        notify,
+      ),
       "management",
     );
   return { ...host, evaluate, manage };

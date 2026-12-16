@@ -1,0 +1,169 @@
+import { Effect, Schema } from "effect";
+import { binding } from "./backend.js";
+
+const topics = [
+  {
+    names: "api list execution",
+    declarations: `declare function api(name?: string): Promise<string>
+// Find and control work. list() gives summaries. execution(id) gives a handle.
+declare function list(): Promise<Summary[]>
+declare function execution(id: number): Job | ProcessJob`,
+    details: `Call api() for an index or pass a name such as "Job.next" for its declaration.
+Find earlier work with return await list(). Use execution(id) for any listed process or script, even after it finishes. Its handle stays valid while the execution is retained.`,
+  },
+  {
+    names: "Job result outcome next observe cancel release",
+    declarations: `interface Job<T = unknown> {
+  id: number
+  result(): Promise<T>                 // repeatable, throws on failure or cancellation
+  outcome(): Promise<Outcome<T>>       // waits for a terminal status
+  next(options?: Budget): Promise<Update>  // shared cursor across scripts, waits up to 1s by default
+  observe(options?: Budget & {offset?: number}): Promise<Observation>  // no consumption, default wait 0
+  cancel(): Promise<null>              // request cancellation
+  release(): Promise<null>             // forget completed work
+}
+
+type Outcome<T> =
+  | {status: "succeeded", value: T}
+  | {status: "failed", error: unknown}
+  | {status: "cancelled"}`,
+    details: `A script returns its published value, including a handle if it returned one. A process delivers {exitCode} or {signal}, including nonzero exits. Output remains separate.
+Use await execution(42).outcome() to inspect failure or cancellation as data. Both result() and outcome() can throw if the result expired.
+cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result and output for everyone.`,
+  },
+  {
+    names:
+      "list next observe Budget Summary Update Observation waitMs maxBytes omittedBytes lossy chunk eof",
+    declarations: `type Budget = {waitMs?: number, maxBytes?: number}
+type Summary = {
+  id: number, label: string, kind: "quickjs" | "process", resultAvailable: boolean
+  status: "running" | "succeeded" | "failed" | "cancelled"
+}
+type Update = Summary & {
+  chunk: string, eof: boolean
+  omittedBytes: number  // bytes skipped because output history expired
+  lossy?: true          // invalid UTF-8 was replaced when decoding chunk
+  exitCode?: number, signal?: string, error?: Json, reference?: Json
+}
+type Observation = Summary & {
+  output?: {data: Uint8Array, start: number, next: number, eof: boolean, reference?: Json}
+}`,
+    details: `await execution(42).next({waitMs: 0}) consumes the next available chunk immediately. Scripts share this position. Returning a handle uses a separate position. Check omittedBytes for expired history and eof for the end of output. For binary data use a byte reader.
+await execution(42).observe({offset: 0}) reads raw bytes without consuming them. Continue at output.next. Omit offset to start at the first retained byte.
+Both default to 4096 bytes. next waits up to 1000 ms for output by default. observe waits for completion up to waitMs (default 0). The outer exec wait only limits how long the model waits.`,
+  },
+  {
+    names:
+      "bash spawn process quickjs Options ProcessJob stdin write close stdout stderr combined exitCode signal",
+    declarations: `// The child script receives input as a local variable.
+declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
+// bash waitMs controls only the initial wait inside the script (default 1000 ms).
+// bash consumes the first combined update. chunk holds output (complete) or
+// preview (partial). Returning a handle uses a separate cursor.
+type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
+declare function bash(command: string, options?: Options & {waitMs?: number}):
+  Promise<ProcessJob & Update & ({output: string} | {preview: string})>
+declare function spawn(spec: Options & {runtime: "process", executable: string, args?: string[]}): Promise<ProcessJob>
+declare function write(id: number, text: string): Promise<null>
+declare function close(id: number): Promise<null>
+
+interface ProcessJob extends Job<{exitCode: number} | {signal: string}> {
+  stdout: Output
+  stderr: Output
+  combined: Output                     // next() reads both streams in arrival order
+}`,
+    details: String.raw`spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
+For a process, stdin defaults to closed. A string or Source sends data then EOF. With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id).
+Use await p.stdout.json() for complete JSON. p.next() reads combined output. For bash, check p.chunk before calling next() since bash already consumed it.`,
+  },
+  {
+    names: "file Source Output reader read cursor snapshot bytes json text FileSource",
+    declarations: `// Full reads wait for EOF and fail if data is missing or exceeds 1 MiB.
+interface Source {
+  text(): Promise<string>
+  json(): Promise<Json>
+  bytes(): Promise<Uint8Array>
+}
+interface Output extends Source {
+  reader(options?: {cursor?: number}): Reader  // independent cursor
+}
+interface Reader extends AsyncIterable<Uint8Array> {
+  readonly cursor: number
+  read(options?: Budget): Promise<{status: "data", data: Uint8Array} | {status: "pending" | "eof"}>
+}
+type Snapshot = Output & {until: number}
+type FileSource = Source & {type: "file", path: string}
+declare function snapshot(stream: Output): Promise<Snapshot>  // stop at the current end
+declare function file(path: string): FileSource
+type Json = string | number | boolean | null | Json[] | {[key: string]: Json}`,
+    details: `Use await file("config.json").json() or await p.stdout.text() for complete data. Use await (await snapshot(p.stdout)).text() for data so far.
+const r = p.stdout.reader() starts an independent cursor at byte 0. await r.read() waits for data or EOF. Pass {waitMs: 0} to get pending immediately if no data is ready. Save r.cursor and pass {cursor} to reader() to resume. Older bytes can expire.`,
+  },
+  {
+    names: "byteSource read",
+    lookupOnly: true,
+    declarations: `declare function byteSource(ref: {type: "file", path: string} | {type: "result", id: number}): Source
+declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "combined", until?: number}): Output
+type RangeOptions = {offset?: number, limit?: number}
+declare function read(stream: Output, options?: RangeOptions & {encoding?: "utf8"}): Promise<{text: string, next: number, eof: boolean}>
+declare function read(stream: Output, options: RangeOptions & {encoding: "base64"}): Promise<{data: string, next: number, eof: boolean}>`,
+    details: `byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a byte result.
+The global read(p.stdout) reads available output immediately, starting at offset 0 by default. Pass the returned next byte offset to continue. The default limit is 65536 bytes. Use p.stdout.reader() to follow live output.`,
+  },
+  {
+    names: "text image notify",
+    declarations: `// Show output without changing the script's return value.
+declare function text(value: Json): void
+declare function image(source: FileSource | Snapshot): void  // image(file("plot.png"))
+declare function notify(message: string): void               // note for the next inference`,
+    details: `text(value) emits a string or JSON. image(await snapshot(p.stdout)) displays image bytes from a process. notify("ready") can end a current observation early and adds a notice to the next model request. The script keeps running.`,
+  },
+];
+
+export const declarations = topics
+  .filter((topic) => !topic.lookupOnly)
+  .map((topic) => topic.declarations)
+  .join("\n\n");
+const names = [...new Set(topics.flatMap((topic) => topic.names.split(" ")))].sort();
+const index = names.join(", ");
+const help = new Map(
+  names.map((name) => [
+    name.toLowerCase(),
+    topics
+      .filter((topic) => topic.names.split(" ").includes(name))
+      .map((topic) => topic.declarations + "\n\n" + topic.details)
+      .join("\n\n"),
+  ]),
+);
+
+export interface ApiQuery {
+  type: "apiQuery";
+  executionId: number;
+  timestamp: number;
+  query: string;
+  matched: boolean;
+}
+
+export type RecordQuery = (event: ApiQuery) => Effect.Effect<void, Error>;
+
+export function apiBinding(executionId: number, record?: RecordQuery) {
+  return binding(
+    Schema.Tuple([Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256)))]),
+    ([query = ""]) => {
+      const name = query.trim().replace(/\(\)$/, "").split(".").at(-1)!.toLowerCase();
+      const match = query.trim() ? help.get(name) : index;
+      const answer = match ?? "No matching built-in. Try one of these names.\n" + index;
+      if (!record) return Effect.succeed(answer);
+      return Effect.as(
+        record({
+          type: "apiQuery",
+          executionId,
+          timestamp: Date.now(),
+          query,
+          matched: match !== undefined,
+        }),
+        answer,
+      );
+    },
+  );
+}
