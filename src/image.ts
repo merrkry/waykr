@@ -1,15 +1,27 @@
-import { Effect, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { invalid } from "./execution/history.js";
+import { ExecutionRunning } from "./execution/supervisor.js";
 import type { ByteStream } from "./execution/io.js";
-import { bytes } from "./execution/result.js";
+import { ImageSource } from "./execution/source.js";
+import type { Session } from "./session.js";
 
 const maxImageBytes = 4 * 1024 * 1024;
 
-export interface ImageExecution {
-  readonly kind: "image";
-}
+const Image = Schema.Struct({ type: Schema.Literal("image"), source: ImageSource });
 
-export function imageMimeType(data: Uint8Array) {
+export const renderImage = Effect.fnUntraced(function* (
+  session: Session,
+  reference: Schema.JsonObject,
+) {
+  const { source } = yield* Schema.decodeUnknownEffect(Image)(reference);
+  if (source.type === "result") {
+    const state = yield* session.observe(source.id, { maxBytes: 0 });
+    if (state.status === "running") return yield* new ExecutionRunning({ id: source.id });
+  }
+  return yield* captureImage(yield* session.source(source));
+});
+
+function imageMimeType(data: Uint8Array) {
   const starts = (...signature: number[]) => signature.every((v, i) => data[i] === v);
   if (starts(137, 80, 78, 71, 13, 10, 26, 10)) return "image/png";
   if (starts(255, 216, 255) && data[3] !== 247) return "image/jpeg";
@@ -19,7 +31,7 @@ export function imageMimeType(data: Uint8Array) {
   return undefined;
 }
 
-export const captureImage = Effect.fnUntraced(function* (stream: ByteStream) {
+const captureImage = Effect.fnUntraced(function* (stream: ByteStream) {
   let data = new Uint8Array(4096);
   let length = 0;
   yield* Stream.runForEach(stream, (chunk) => {
@@ -35,6 +47,7 @@ export const captureImage = Effect.fnUntraced(function* (stream: ByteStream) {
     return Effect.void;
   });
   const image = data.subarray(0, length);
-  if (!imageMimeType(image)) return yield* invalid("Expected PNG, JPEG, GIF or WebP");
-  return bytes(image);
+  const mimeType = imageMimeType(image);
+  if (!mimeType) return yield* invalid("Expected PNG, JPEG, GIF or WebP");
+  return { type: "image" as const, mimeType, data: image };
 });

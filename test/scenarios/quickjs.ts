@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Deferred, Effect, Stream } from "effect";
+import { Deferred, Effect } from "effect";
 import { json } from "../../src/execution/result.js";
 import { makeSession } from "../../src/session.js";
 import { platform } from "../../src/platform.js";
@@ -34,11 +34,16 @@ const scenario = Effect.gen(function* () {
   assert.ok(yield* Deferred.isDone(released));
 
   const busy = Effect.fnUntraced(function* (loop: string) {
-    const id = yield* session.evaluate({ code: 'text("busy"); ' + loop });
-    const execution = yield* session.execution(id);
-    assert.equal(execution.kind, "quickjs");
-    const first = yield* execution.output.stream().pipe(Stream.take(1), Stream.runCollect);
-    assert.equal(new TextDecoder().decode(first[0]?.subarray(0, 4)), "busy");
+    const ready = yield* Deferred.make<void>();
+    const id = yield* session.evaluate(
+      { code: 'text("busy"); ready(); ' + loop },
+      {
+        ready: () => Deferred.succeed(ready, undefined),
+      },
+    );
+    yield* Deferred.await(ready);
+    const first = yield* session.observe(id, { maxBytes: 4 });
+    assert.equal(new TextDecoder().decode(first.output?.data), "busy");
     return id;
   });
   for (const loop of ["while(true){}", "while(true) await null"]) {

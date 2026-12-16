@@ -1,33 +1,65 @@
-import { Effect } from "effect";
+import { Effect, FileSystem, Stream } from "effect";
+import type { ByteSource, OutputSource } from "./execution/source.js";
+import { invalid } from "./execution/history.js";
 import { makeSupervisor, type Limits } from "./execution/supervisor.js";
-import type { ByteStream } from "./execution/io.js";
-import { captureImage, type ImageExecution } from "./image.js";
+import { processTools } from "./quickjs/process.js";
+import { processBindings } from "./quickjs/bash.js";
 import { makeProcessBackend, type Command, type ProcessExecution } from "./process/backend.js";
 import { quickjs, type QuickJSExecution, type Bindings } from "./quickjs/backend.js";
 import { executionBindings } from "./quickjs/executions.js";
 import type { Program } from "./quickjs/vm.js";
 
-export const makeSession = Effect.fn("makeSession")(function* (limits?: Limits) {
-  const supervisor = yield* makeSupervisor<ProcessExecution | ImageExecution | QuickJSExecution>(
-    limits,
-  );
+const makeHost = Effect.fnUntraced(function* (limits?: Limits) {
+  const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(limits);
   const process = yield* makeProcessBackend();
   const spawn = Effect.fnUntraced(function* (command: Command, label: string = command.executable) {
     return yield* supervisor.start(label, yield* process(command));
   });
-  const readImage = (source: ByteStream, label = "readImage") =>
-    supervisor.start(label, () => ({ execution: { kind: "image" }, run: captureImage(source) }));
+  const fs = yield* FileSystem.FileSystem;
+  const output = Effect.fnUntraced(function* (ref: OutputSource) {
+    const execution = yield* supervisor.execution(ref.id);
+    if (execution.kind !== "process") return yield* invalid("Unknown process output");
+    const log = execution[ref.stream];
+    const { bytes, start } = log.info();
+    const until = ref.until ?? bytes;
+    if (!Number.isSafeInteger(until) || until < 0 || until > bytes)
+      return yield* invalid("Invalid snapshot");
+    return { log, until, start };
+  });
+
+  const source = Effect.fnUntraced(function* (ref: ByteSource) {
+    if (ref.type === "file") return fs.stream(ref.path);
+    if (ref.type === "result") {
+      const result = yield* supervisor.result(ref.id);
+      if (result.status !== "succeeded" || result.value.type !== "bytes")
+        return yield* invalid("Expected a byte result");
+      return Stream.make(result.value.value);
+    }
+    const { log, start, until } = yield* output(ref);
+    if (start > 0 && until > 0)
+      return yield* invalid("Output expired. Cannot replay from byte zero");
+    return log.stream(ref.until);
+  });
+
+  return { ...supervisor, spawn, output, source };
+});
+
+export type Host = Effect.Success<ReturnType<typeof makeHost>>;
+
+export const makeSession = Effect.fn("makeSession")(function* (limits?: Limits) {
+  const host = yield* makeHost(limits);
+  const bash = processBindings(processTools(host));
 
   function evaluate(program: Program, extra?: Bindings) {
     const { memoryLimit } = program;
     function start(child: Program) {
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
-      return supervisor.start(child.code, quickjs(vm, bindings));
+      return host.start(child.code, quickjs(vm, bindings));
     }
-    const bindings: Bindings = { ...extra, ...executionBindings(supervisor, start) };
+    const bindings: Bindings = { ...extra, ...bash, ...executionBindings(host, start) };
     return start(program);
   }
-  return { ...supervisor, spawn, readImage, evaluate };
+  return { ...host, evaluate };
 });
 
 export type Session = Effect.Success<ReturnType<typeof makeSession>>;

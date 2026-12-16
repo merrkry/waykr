@@ -10,17 +10,26 @@ async function run(port: MessagePort, { wasm, program, names, slots }: WorkerInp
   async function* replies(): AsyncGenerator<Reply> {
     for await (const [reply] of messages) yield reply;
   }
+  // Only this worker can consume a slot. The supervisor never blocks on a write.
+  function reserve() {
+    while (Atomics.load(slots, 0) === 0) Atomics.wait(slots, 0, 0);
+    if (Atomics.sub(slots, 0, 1) < 0) throw new Error("Interrupted");
+  }
   try {
     const value = await runVm(wasm, program, {
       names,
       call: (request) => post({ type: "call", request }),
       replies: replies(),
       interrupted: () => Atomics.load(slots, 0) < 0,
-      output(text) {
-        // Only this worker can consume a slot. The supervisor never blocks on a write.
+      output(text, image) {
+        if (image) {
+          if (Buffer.byteLength(text) > 16384) throw new RangeError("Image reference is too large");
+          reserve();
+          post({ type: "image", source: JSON.parse(text) });
+          return;
+        }
         for (let i = 0; i < text.length;) {
-          while (Atomics.load(slots, 0) === 0) Atomics.wait(slots, 0, 0);
-          if (Atomics.sub(slots, 0, 1) < 0) throw new Error("Interrupted");
+          reserve();
           const buffer = new Uint8Array(Math.min(65536, 3 * (text.length - i)));
           const { read, written } = encoder.encodeInto(text.slice(i), buffer);
           i += read;

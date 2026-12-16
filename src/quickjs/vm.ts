@@ -30,7 +30,7 @@ interface Bridge {
   names: string[];
   call(request: Call): void;
   replies: AsyncIterator<Reply>;
-  output(text: string): void;
+  output(text: string, image: boolean): void;
   interrupted(): boolean;
 }
 
@@ -63,8 +63,8 @@ export async function runVm(
       pendingBytes += bytes;
       return promise.handle;
     });
-    const output = vm.newFunction("output", (value) => {
-      host.output(value!.toString());
+    const output = vm.newFunction("output", (value, image) => {
+      host.output(value!.toString(), image !== undefined);
       return vm.undefined;
     });
     return scope.escape(

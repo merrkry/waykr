@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import type { makeSupervisor } from "../execution/supervisor.js";
-import { WithBytes, type Bindings } from "./backend.js";
+import { WithBytes, binding, type Bindings } from "./backend.js";
 import type { Program } from "./vm.js";
 
 const Spawn = Schema.Struct({
@@ -14,14 +14,6 @@ const Observe = Schema.Struct({
   offset: Schema.optionalKey(Schema.Natural),
 });
 const IdArgs = Schema.Tuple([Schema.Natural]);
-
-function binding<A>(
-  schema: Schema.Decoder<A>,
-  handler: (args: A) => Effect.Effect<Schema.Json | WithBytes, Error>,
-) {
-  const decode = Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" });
-  return (args: Schema.Json[]) => Effect.flatMap(decode(args), handler);
-}
 
 type Supervisor = Effect.Success<ReturnType<typeof makeSupervisor>>;
 

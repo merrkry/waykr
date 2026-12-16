@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Effect, Stream } from "effect";
 import { platform } from "../../src/platform.js";
-import { processTools } from "../../src/codemode/process.js";
+import { processTools } from "../../src/quickjs/process.js";
 import { makeSession } from "../../src/session.js";
 import { bytes, json } from "../../src/execution/result.js";
 import { ExecutionExpired, ResultExpired } from "../../src/execution/supervisor.js";
@@ -24,19 +24,19 @@ const scenario = Effect.gen(function* () {
 
   const tiny = yield* makeSession({ historyBytes: 4, maxRecords: 2, resultBytes: 16 });
   const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
-  const image = yield* tiny.readImage(Stream.make(png));
+  const image = yield* tiny.evaluate({ code: "return new Uint8Array(input)", input: [...png] });
   assert.deepEqual(yield* tiny.result(image), { status: "succeeded", value: bytes(png) });
   const proc = yield* tiny.spawn({ executable: "printf", args: ["abcdef"] });
   yield* tiny.result(proc);
   assert.equal((yield* tiny.execution(proc)).kind, "process");
-  assert.equal((yield* tiny.execution(image)).kind, "image");
+  assert.equal((yield* tiny.execution(image)).kind, "quickjs");
   assert.ok((yield* Effect.flip(tiny.result(image))) instanceof ResultExpired);
   const third = yield* tiny.spawn({ executable: "cat" });
   assert.ok((yield* Effect.flip(tiny.execution(image))) instanceof ExecutionExpired);
   yield* tiny.result(third);
   assert.equal((yield* tiny.list()).length, 2);
 
-  const sh = yield* processTools(session);
+  const sh = processTools(session);
   const wait = Effect.fnUntraced(function* (id: number, ms?: number) {
     const result = yield* sh.wait(id, ms);
     assert.ok("stdout" in result && result.stdout);
@@ -86,7 +86,7 @@ const scenario = Effect.gen(function* () {
   assert.ok(long.preview && long.preview.length < 1200000);
   assert.equal((yield* run("wc -c", { stdin: long.stdout })).output?.trim(), "1200000");
 
-  const limited = yield* processTools(yield* makeSession({ historyBytes: 32768 }));
+  const limited = processTools(yield* makeSession({ historyBytes: 32768 }));
   const bigId = yield* limited.start("head -c 100000 /dev/zero");
   const big = yield* limited.wait(bigId, 3000);
   assert.ok("stdout" in big && big.stdout.start > 0);

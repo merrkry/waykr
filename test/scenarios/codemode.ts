@@ -1,130 +1,226 @@
 import assert from "node:assert/strict";
-import { Effect, FileSystem, Fiber, Scope, Exit } from "effect";
-import { makeCodemode } from "../../src/codemode/session.js";
+import { Effect, FileSystem } from "effect";
+import {
+  ExecutionExpired,
+  ExecutionRunning,
+  ResultExpired,
+} from "../../src/execution/supervisor.js";
+import { json } from "../../src/execution/result.js";
+import { renderImage } from "../../src/image.js";
 import { makeSession } from "../../src/session.js";
 import { platform } from "../../src/platform.js";
 
-const setup = Effect.flatMap(makeSession(), makeCodemode);
 const scenario = Effect.gen(function* () {
-  const scope = yield* Scope.fork(yield* Effect.scope);
-  const closed = yield* Scope.provide(scope)(setup);
-  const pending = yield* Effect.forkChild(closed.execute("while (true) {}", { timeoutMs: 1000 }), {
-    startImmediately: true,
-  });
-  yield* Scope.close(scope, Exit.void);
-  assert.equal((yield* Fiber.join(pending)).errorKind, "aborted");
-  assert.equal((yield* closed.execute("return 1")).errorKind, "aborted");
-
-  const { execute } = yield* setup;
+  const session = yield* makeSession();
   const run = Effect.fnUntraced(function* (code: string) {
-    const result = yield* execute(code, { waitMs: 3000 });
-    assert.ok(result.ok, JSON.stringify(result.content));
-    return result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
+    const outcome = yield* session.result(yield* session.evaluate({ code }));
+    assert.equal(outcome.status, "succeeded", JSON.stringify(outcome));
+    return outcome.value.value;
   });
 
-  const lost = yield* execute(`
+  const lost = yield* session.evaluate({
+    code: `
     const p = await bash("cat", {stdin: {type:"interactive"}, yieldMs: 0})
     if (p.status !== "running" || "output" in p) throw Error("expected pending")
     throw Error("lost ID")
-  `);
-  assert.equal(lost.ok, false);
-  assert.deepEqual(lost.content, [{ type: "text", text: "lost ID" }]);
+  `,
+  });
+  assert.deepEqual(yield* session.result(lost), {
+    status: "failed",
+    error: json({ name: "Error", message: "lost ID" }),
+  });
   assert.equal(
     yield* run(`
-    const [{id}] = await list()
+    const {id} = (await list()).find(x=>x.kind==="process")
     await write(id, "hello")
     await close(id)
     return (await wait(id)).output
   `),
     "hello",
   );
-
-  assert.equal(
+  assert.deepEqual(
     yield* run(`
-    const [{id}] = await list()
+    const {id} = (await list()).find(x=>x.kind==="process")
     const p = await poll(id)
     const q = await bash("cat", {stdin: await snapshot(p.stdout)})
     const r = await bash("cat", {stdin: q.stdout})
     return [p.output, q.output, r.output]
   `),
-    '["hello","hello","hello"]',
+    ["hello", "hello", "hello"],
   );
 
-  assert.equal(
+  assert.deepEqual(
     yield* run(`
     const p = await bash("printf a中b; printf err >&2; exit 9")
     const first = await read(p.stdout, {limit: 2})
     const rest = await read(p.stdout, {offset: first.next})
     const err = await read(p.stderr, {encoding:"base64"})
-    return [p.exitCode,first.text,rest.text,rest.eof,err.data]
+    return [p.exitCode,first.text,rest.text,rest.eof,err.data,await execution(p.id).result()]
   `),
-    '[9,"a","中b",true,"ZXJy"]',
+    [9, "a", "中b", true, "ZXJy", { exitCode: 9 }],
   );
 
-  const clipped = yield* execute(`
+  const large = yield* session.evaluate({
+    code: `
     const p = await bash("printf '%060000d' 0")
     text(p.output.length)
     return p.output
-  `);
-  assert.ok(clipped.ok);
-  assert.deepEqual(clipped.content[0], { type: "text", text: "60000" });
-  assert.equal(clipped.omittedChars, 20005);
+  `,
+  });
+  assert.deepEqual(yield* session.result(large), {
+    status: "succeeded",
+    value: json("0".repeat(60000)),
+  });
+  const clipped = yield* session.observe(large, { maxBytes: 3 });
+  assert.equal(new TextDecoder().decode(clipped.output?.data), "600");
+  assert.equal(clipped.output?.eof, false);
 
-  const invalid = yield* execute('await bash("false", { yieldMs: -1 })');
-  assert.equal(invalid.ok, false);
-  assert.equal(yield* run('return (await list()).some(p => p.label === "false")'), "false");
+  const invalid = yield* session.evaluate({ code: 'await bash("false", { yieldMs: -1 })' });
+  assert.equal((yield* session.result(invalid)).status, "failed");
+  assert.equal(yield* run('return (await list()).some(p => p.label === "false")'), false);
 
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
-  const file = dir + "/pixel";
-  const png =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-  yield* fs.writeFile(file, Buffer.from(png, "base64"));
-  const images = yield* execute(
-    `
-    const file = { type: "file", path: ${JSON.stringify(file)} }
-    const p = await bash("cat", {stdin:file})
-    image(await readImage(p.stdout))
-    const photo = await readImage(file.path, {yieldMs:0})
-    image(await wait(photo.id))
-  `,
-    { waitMs: 3000 },
+  const path = dir + "/pixel";
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
   );
-  assert.ok(images.ok, JSON.stringify(images.content));
+  yield* fs.writeFile(path, png);
+  assert.match(
+    String(
+      yield* run(`
+    const p = await bash("printf x")
+    try { image(p.stdout) } catch (error) { return error.message }
+  `),
+    ),
+    /snapshot/,
+  );
+  const count = (yield* session.list()).length;
+  const display = yield* session.evaluate({
+    input: path,
+    code: `
+    const p = await bash("cat", {stdin:file(input)})
+    text("before")
+    image(await snapshot(p.stdout))
+    image(file(input))
+    text("after")
+    return p.id
+  `,
+  });
+  const source = yield* session.result(display);
+  assert.equal(source.status, "succeeded");
+  const pid = source.value.value;
+  assert.ok(typeof pid === "number");
+  const page = Effect.fnUntraced(function* (offset: number) {
+    const { output } = yield* session.observe(display, { offset });
+    assert.ok(output);
+    return output;
+  });
+  const first = yield* page(0);
+  assert.equal(new TextDecoder().decode(first.data), "before");
+  const snapshot = yield* page(first.next);
+  const file = yield* page(snapshot.next);
+  const last = yield* page(file.next);
+  assert.equal(new TextDecoder().decode(last.data), "after");
+  assert.ok(last.eof);
+  assert.ok(snapshot.reference && file.reference);
+  assert.deepEqual(file.reference, { type: "image", source: { type: "file", path } });
+  assert.equal((yield* session.list()).length, count + 2);
   assert.deepEqual(
-    images.content,
-    Array(2).fill({ type: "image", mimeType: "image/png", data: png }),
-  );
-  assert.equal(
     yield* run(`
-    const photo = (await list()).at(-1)
-    return (await poll(photo.id)).mimeType
+    const job=execution(${display})
+    const {output}=await job.observe({offset:${snapshot.next}})
+    return output.reference
   `),
-    "image/png",
+    file.reference,
   );
-  assert.match(yield* run('return (await readImage("package.json")).error'), /Expected PNG/);
-  assert.match(yield* run('return (await readImage("/dev/zero")).error'), /exceeds 4 MiB/);
+  assert.deepEqual(yield* renderImage(session, snapshot.reference), {
+    type: "image",
+    mimeType: "image/png",
+    data: new Uint8Array(png),
+  });
+  assert.equal((yield* renderImage(session, file.reference)).mimeType, "image/png");
+  yield* session.release(pid);
+  assert.ok(
+    (yield* Effect.flip(renderImage(session, snapshot.reference))) instanceof ExecutionExpired,
+  );
+  yield* fs.writeFileString(path, "no longer an image");
+  assert.match(String(yield* Effect.flip(renderImage(session, file.reference))), /Expected PNG/);
+  assert.deepEqual(yield* session.result(display), source);
+  assert.match(
+    String(
+      yield* Effect.flip(
+        renderImage(session, { type: "image", source: { type: "file", path: "/dev/zero" } }),
+      ),
+    ),
+    /exceeds 4 MiB/,
+  );
 
-  const spin = yield* execute("while (true) {}", { timeoutMs: 300 });
-  assert.equal(spin.errorKind, "timeout");
-  const steered = yield* execute(
-    `
-    const p = await bash("echo $$; exec cat", {stdin: {type:"interactive"}})
-    return p.status
+  const largeFile = dir + "/large";
+  yield* fs.writeFile(largeFile, new Uint8Array(2 * 1024 * 1024));
+  const size = yield* session.evaluate({
+    input: largeFile,
+    code: `
+    const child = await spawn({runtime:"quickjs",input,code:"return file(input)"})
+    const link = await child.result()
+    return Number((await bash("wc -c",{stdin:link})).output)
   `,
-    { steer: AbortSignal.abort(), waitMs: 10000, timeoutMs: 2000 },
+  });
+  assert.deepEqual(yield* session.result(size), {
+    status: "succeeded",
+    value: json(2 * 1024 * 1024),
+  });
+
+  const fromResult = yield* session.evaluate({
+    input: [...png],
+    code: `
+    const child = await spawn({runtime:"quickjs",input,code:"return new Uint8Array(input)"})
+    const source = {type:"result", id:child.id}
+    const size = await bash("wc -c", {stdin:source})
+    image(source)
+    return Number(size.output)
+  `,
+  });
+  assert.deepEqual(yield* session.result(fromResult), {
+    status: "succeeded",
+    value: json(png.length),
+  });
+  const ref = (yield* session.observe(fromResult)).output?.reference;
+  assert.ok(ref);
+  assert.deepEqual((yield* renderImage(session, ref)).data, new Uint8Array(png));
+
+  const tiny = yield* makeSession({ resultBytes: png.length });
+  const producer = yield* tiny.evaluate({ input: [...png], code: "return new Uint8Array(input)" });
+  yield* tiny.result(producer);
+  const preview = yield* tiny.evaluate({
+    input: producer,
+    code: 'image({type:"result", id:input})',
+  });
+  yield* tiny.result(preview);
+  const retained = (yield* tiny.observe(preview)).output?.reference;
+  assert.ok(retained);
+  assert.ok((yield* Effect.flip(renderImage(tiny, retained))) instanceof ResultExpired);
+  const active = yield* tiny.spawn({ executable: "cat", stdin: "interactive" });
+  assert.ok(
+    (yield* Effect.flip(
+      renderImage(tiny, { type: "image", source: { type: "result", id: active } }),
+    )) instanceof ExecutionRunning,
   );
-  assert.deepEqual(steered.content, [{ type: "text", text: "running" }]);
-  const pid = Number(
-    yield* run(`
-    const {id} = (await list()).at(-1)
-    const p = await poll(id)
-    return (await bash("head -n 1", {stdin: p.stdout})).output
-  `),
-  );
-  assert.ok(pid > 0);
-  process.kill(pid, 0);
-  return pid;
+  yield* tiny.shutdown;
+
+  const live = yield* session.evaluate({
+    code: `
+    const p = await bash("echo $$; exec cat", {stdin: {type:"interactive"},yieldMs:0})
+    return Number((await bash("head -n 1", {stdin:p.stdout})).output)
+  `,
+  });
+  const result = yield* session.result(live);
+  assert.equal(result.status, "succeeded");
+  const childPid = result.value.value;
+  assert.ok(typeof childPid === "number" && childPid > 0);
+  process.kill(childPid, 0);
+  return childPid;
 });
 
 const pid = await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));

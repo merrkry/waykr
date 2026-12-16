@@ -53,6 +53,12 @@ export const bootstrap = `(async (code, input, names, call, output) => {
     globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
   }
 
+  globalThis.file = path => ({ type: "file", path })
+  globalThis.image = source => {
+    if (source?.type === "output" && source.until === undefined)
+      throw new TypeError("Use image(await snapshot(stream)) for process output")
+    output(encode(source), true)
+  }
   globalThis.text = value => output(typeof value === "string" ? value : encode(value))
   const AsyncFunction = (async () => {}).constructor
   const value = await new AsyncFunction("input", code)(parse(input))

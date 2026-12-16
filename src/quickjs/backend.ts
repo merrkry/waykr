@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
-import { Cause, Effect, Exit, Queue, type Schema } from "effect";
-import type { ByteReader } from "../execution/io.js";
+import { Cause, Effect, Exit, Queue, Schema } from "effect";
+import { ImageSource } from "../execution/source.js";
+import { asInputError, type History } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
 import type { Message, WorkerInput } from "./protocol.js";
@@ -8,7 +9,7 @@ import { loadWasm, type Call, type Program, type Reply } from "./vm.js";
 
 export interface QuickJSExecution {
   readonly kind: "quickjs";
-  readonly output: ByteReader;
+  readonly output: Pick<History, "info" | "readPage">;
 }
 
 // Keep binary data out of JSON. The guest receives it in the data field.
@@ -22,6 +23,14 @@ export class WithBytes {
 export type Bindings = Readonly<
   Record<string, (args: Schema.Json[]) => Effect.Effect<Schema.Json | WithBytes, Error>>
 >;
+
+export function binding<A>(
+  schema: Schema.Decoder<A>,
+  handler: (args: A) => Effect.Effect<Schema.Json | WithBytes, Error>,
+) {
+  const decode = Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" });
+  return (args: Schema.Json[]) => Effect.flatMap(decode(args), handler);
+}
 
 const invoke = Effect.fnUntraced(function* (
   bindings: Bindings,
@@ -99,8 +108,15 @@ export function quickjs(program: Program, bindings: Bindings = {}): Prepare<Quic
       for (;;) {
         const message = yield* Queue.take(inbox);
         switch (message.type) {
+          case "image":
           case "output":
-            output.append(message.data);
+            if (message.type === "image") {
+              const source = yield* Schema.decodeUnknownEffect(ImageSource)(message.source);
+              yield* Effect.try({
+                try: () => output.appendRecord({ type: "image", source }),
+                catch: asInputError,
+              });
+            } else output.append(message.data);
             Atomics.add(slots, 0, 1);
             Atomics.notify(slots, 0);
             break;
