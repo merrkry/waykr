@@ -3,11 +3,12 @@ import {
   createModels,
   fauxAssistantMessage as reply,
   fauxProvider,
+  fauxThinking,
   fauxToolCall,
   type TranscriptContext,
   type Message,
 } from "@earendil-works/pi-ai";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber, FileSystem } from "effect";
 import { json } from "../../src/execution/result.js";
 import { makeHarness } from "../../src/harness/agent.js";
 import { platform } from "../../src/platform.js";
@@ -32,6 +33,8 @@ function blocks(messages: Message[]) {
 
 const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const { faux, ...options } = provider();
+  const fs = yield* FileSystem.FileSystem;
+  const transcriptPath = (yield* fs.makeTempDirectoryScoped()) + "/run.jsonl";
   const reading = yield* Deferred.make<void>();
   const peerReady = yield* Deferred.make<void>();
   const issues = yield* Deferred.make<number[]>();
@@ -40,6 +43,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const allowReply = Promise.withResolvers<void>();
   const harness = yield* makeHarness({
     ...options,
+    transcriptPath,
     bindings: {
       issues: () => Effect.andThen(Deferred.succeed(reading, undefined), Deferred.await(issues)),
       peer: () => Effect.andThen(Deferred.succeed(peerReady, undefined), Deferred.await(peer)),
@@ -55,7 +59,9 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
       firstResponse = performance.now();
   });
   faux.setResponses([
-    calls(exec(join, 30000), exec("return peer()", 30000)),
+    reply([fauxThinking("test\nplan"), exec(join, 30000), exec("return peer()", 30000)], {
+      stopReason: "toolUse",
+    }),
     async (ctx) => {
       received.resolve(ctx);
       await allowReply.promise;
@@ -96,6 +102,26 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   yield* Fiber.join(run);
   assert.equal(faux.state.callCount, 2);
   assert.ok(firstResponse >= lastTool);
+  faux.setResponses([reply("done")]);
+  yield* Effect.promise(() => harness.prompt("finish"));
+  const transcript = (yield* fs.readFileString(transcriptPath))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const expected = JSON.parse(JSON.stringify(messages));
+  if (by === "notification") expected.at(-1).transient = true;
+  assert.deepEqual(transcript.slice(0, messages.length), expected);
+  assert.equal(messages[0]?.role, "system");
+  assert.ok(messages[0].content.length);
+  assert.equal(messages[0].toolsAdded?.[0]?.name, "exec");
+  assert.equal(transcript[2].content[0].thinking, "test\nplan");
+  assert.deepEqual(
+    transcript.slice(6).map((m) => m.role),
+    ["assistant", "user", "assistant"],
+  );
+  assert.equal(transcript[6].content[0].text, "received");
+  assert.ok(transcript[6].usage);
+  assert.equal(transcript[8].content[0].text, "done");
   assert.deepEqual(yield* harness.session.result(b.id), { status: "succeeded", value: json(42) });
 });
 
@@ -103,7 +129,11 @@ const scenario = Effect.gen(function* () {
   yield* interrupt("user");
   yield* interrupt("notification");
   const { faux, ...options } = provider();
-  const h = yield* makeHarness({ ...options, limits: { maxRunning: 2 } });
+  const h = yield* makeHarness({
+    ...options,
+    systemPrompt: "Custom prompt",
+    limits: { maxRunning: 2 },
+  });
   const requests: Message[][] = [];
   const capture = (ctx: TranscriptContext) => {
     requests.push(ctx.messages.slice());
@@ -117,6 +147,7 @@ const scenario = Effect.gen(function* () {
   faux.setResponses([capture, capture]);
   yield* prompt("next");
   yield* prompt("later");
+  assert.equal(requests[0]?.[0]?.content, "Custom prompt");
   assert.match(JSON.stringify(requests[0]), /idle message/);
   assert.doesNotMatch(JSON.stringify(requests[1]), /idle message/);
 

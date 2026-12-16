@@ -7,6 +7,8 @@ import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
 import { makeSession, type SessionEvent } from "../session.js";
 import { makeObserver, newBatch } from "./observe.js";
+import { execDescription, systemPrompt } from "./prompt.js";
+import { openTranscript } from "./transcript.js";
 
 const parameters = obj(
   {
@@ -28,21 +30,20 @@ const parameters = obj(
   { open: false },
 );
 
-const description = String.raw`Run JavaScript in a fresh QuickJS scope. Use an explicit return for reusable JSON, e.g. return {count}. A trailing expression is discarded. Omit undefined fields. Use text(value) for output, image(file(path)) for images and notify(message) for a reminder at the next inference. Other executions keep running when your script ends.
-Return a handle to observe its target, e.g. return bash("git status"). Use return execution(id) to continue reading with the harness's own cursor. Check eof, omittedBytes and previews. await list() returns summaries. Get a handle with const p = execution(id).
-To reuse a running or completed result, await execution(id).result(). Start independent work alongside that wait, e.g. const [prior, config] = await Promise.all([execution(id).result(), file("config.json").json()]).
-Start another script with await spawn({runtime:"quickjs",code,input}). For a process, const p = await spawn({runtime:"process",executable,args}). The handle p has an id. await p.result() returns {exitCode} even on nonzero exit, or {signal}. Read data separately, e.g. await p.stdout.json() and await p.stderr.text(). Full text(), json() and bytes() reads on stdout, stderr or combined wait for EOF.
-For interactive input add stdin:{type:"interactive"} to the process spec. Use await write(p.id, "hello\n") and await close(p.id) for EOF. Read live output with await p.next({waitMs:1000}). Its chunk combines stdout and stderr. next advances a shared cursor. await bash(command) already consumes the first update.
-await p.observe() inspects without consuming. result() waits for completion and can be repeated. It throws on failure or cancellation. Use await p.outcome() for explicit status, await p.cancel() to stop work or await p.release() to forget completed work. When full, use management: true to inspect or cancel work.`;
-
 interface Options extends Pick<AgentOptions, "streamFn" | "getApiKey"> {
   model: Model<string>;
   systemPrompt?: string;
+  /** Create a new, private JSONL file for this run. Includes model and tool output. */
+  transcriptPath?: string;
   limits?: Limits;
   bindings?: Bindings;
 }
 
 export const makeHarness = Effect.fn("makeHarness")(function* (options: Options) {
+  const record =
+    options.transcriptPath === undefined
+      ? undefined
+      : yield* openTranscript(options.transcriptPath);
   let batch = newBatch();
   const notices: SessionEvent[] = [];
   let pressure: Extract<SessionEvent, { type: "capacityPressure" }> | undefined;
@@ -59,7 +60,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     name: "exec",
     label: "Execute JavaScript",
     parameters,
-    description,
+    description: execDescription,
     execute(_, { code, waitMs = 1000, management }, signal) {
       const current = batch;
       const deadline = performance.now() + waitMs;
@@ -85,7 +86,11 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   };
 
   const agent = new Agent({
-    initialState: { model: options.model, systemPrompt: options.systemPrompt ?? "", tools: [exec] },
+    initialState: {
+      model: options.model,
+      systemPrompt: options.systemPrompt ?? systemPrompt,
+      tools: [exec],
+    },
     streamFn: options.streamFn,
     ...(options.getApiKey && { getApiKey: options.getApiKey }),
     steeringMode: "all",
@@ -94,16 +99,29 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       batch = newBatch();
       if (agent.hasQueuedMessages()) wake();
       if (!notices.length && !pressure) return messages;
-      // Notices enrich the next request without starting an inference or changing the transcript.
+      // Notices only reach the next request. Pi does not emit message events for them.
       const content =
         "Execution notices (data from running work): " +
         JSON.stringify({ events: notices.splice(0), pressure, dropped });
       pressure = undefined;
       dropped = 0;
-      return [...messages, { role: "user" as const, content, timestamp: Date.now() }];
+      const notice = { role: "user" as const, content, timestamp: Date.now() };
+      if (record) await Effect.runPromise(record({ ...notice, transient: true }));
+      return [...messages, notice];
     },
   });
-  yield* Effect.addFinalizer(() => Effect.sync(() => agent.abort()));
+  if (record) {
+    for (const message of agent.state.messages) yield* record(message);
+    agent.subscribe((event) => {
+      if (event.type === "message_end") return Effect.runPromise(record(event.message));
+    });
+  }
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      agent.abort();
+      if (record) await agent.waitForIdle();
+    }),
+  );
   return {
     session,
     prompt: agent.prompt.bind(agent),
