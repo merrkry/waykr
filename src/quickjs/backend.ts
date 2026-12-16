@@ -1,7 +1,8 @@
 import { Worker } from "node:worker_threads";
 import { Cause, Effect, Exit, Queue, Schema } from "effect";
 import { ImageSource } from "../execution/source.js";
-import { asInputError, type History } from "../execution/history.js";
+import type { Output } from "../execution/consumer.js";
+import { asInputError } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
 import type { Message, WorkerInput } from "./protocol.js";
@@ -9,7 +10,7 @@ import { loadWasm, type Call, type Program, type Reply } from "./vm.js";
 
 export interface QuickJSExecution {
   readonly kind: "quickjs";
-  readonly output: Pick<History, "info" | "readPage">;
+  readonly output: Output;
 }
 
 // Keep binary data out of JSON. The guest receives it in the data field.

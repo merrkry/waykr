@@ -63,8 +63,9 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
         bytes += n;
         i += n;
       }
-      Deferred.doneUnsafe(changed, Effect.void);
+      const previous = changed;
       changed = Deferred.makeUnsafe();
+      Deferred.doneUnsafe(previous, Effect.void);
     }
 
     // A record fits in one page so eviction can never leave a partial reference.
@@ -151,12 +152,16 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
       return page.data;
     }
 
+    const waitFor = Effect.fnUntraced(function* (offset: number) {
+      while (offset === bytes && !eof) yield* Deferred.await(changed);
+    });
+
     const stream = (until?: number) =>
       Stream.unfold(0, (offset) =>
         Effect.gen(function* () {
           if (until !== undefined && (!Number.isSafeInteger(until) || until < 0 || until > bytes))
             return yield* invalid("Invalid snapshot");
-          while (offset === bytes && !eof && offset !== until) yield* Deferred.await(changed);
+          if (offset !== until) yield* waitFor(offset);
           const length = Math.min(65536, (until ?? bytes) - offset);
           if (!length) return undefined;
           const data = yield* Effect.try({
@@ -172,7 +177,7 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
       while (pages.length) pages[0]!.evict();
     }
 
-    return { append, appendRecord, end, info, readPage, read, stream, dispose };
+    return { append, appendRecord, end, info, readPage, read, waitFor, stream, dispose };
   }
 
   return Object.assign(open, { allocatedBytes: () => allocated });

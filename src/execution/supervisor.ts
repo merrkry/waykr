@@ -1,4 +1,5 @@
-import { Cause, Data, Deferred, Effect, Exit, Scope, type Fiber } from "effect";
+import { Cause, Clock, Data, Deferred, Effect, Exit, Scope, type Fiber } from "effect";
+import { makeOutputConsumer, type Output, type NextOptions } from "./consumer.js";
 import { asInputError, makeHistory, type History } from "./history.js";
 import {
   storeResult,
@@ -22,7 +23,7 @@ export class CapacityExceeded extends Data.TaggedError("CapacityExceeded") {}
 
 export interface Execution {
   readonly kind: string;
-  readonly output?: Pick<History, "info" | "readPage">;
+  readonly output?: Output;
 }
 
 export interface Launch<B extends Execution> {
@@ -122,8 +123,13 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
     function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>) {
       if (entry.state.status !== "running") return;
       const { done } = entry.state;
-      for (const channel of entry.channels) channel.end();
+      // Closing a channel can immediately resume a waiting consumer. Publish
+      // the terminal state and result before waking it.
+      const closeChannels = () => {
+        for (const channel of entry.channels) channel.end();
+      };
       if (!entries.has(entry.id)) {
+        closeChannels();
         Deferred.doneUnsafe(done, Effect.fail(new SessionClosed()));
         return;
       }
@@ -131,6 +137,7 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       const stored = storeResult(exit, Math.min(limits.maxResultBytes, limits.resultBytes));
       if ("_tag" in stored) {
         entry.state = { status: Exit.isSuccess(exit) ? "succeeded" : "failed", error: stored };
+        closeChannels();
         Deferred.doneUnsafe(done, Effect.fail(stored));
         return;
       }
@@ -140,6 +147,7 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       }
       results.set(entry.id, stored);
       resultBytes += stored.size;
+      closeChannels();
       // Existing waiters receive this copy even if the registry evicts it before they resume.
       Deferred.doneUnsafe(done, Effect.succeed(stored));
     }
@@ -227,6 +235,54 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       return { ...summary(entry), output: { start, ...page, eof: eof && page.next === bytes } };
     });
 
+    function makeConsumer() {
+      const take = makeOutputConsumer();
+      const next = Effect.fnUntraced(function* (
+        id: number,
+        { waitMs = 1000, maxBytes = 4096 }: NextOptions = {},
+      ) {
+        if (
+          !Number.isSafeInteger(waitMs) ||
+          waitMs < 0 ||
+          !Number.isSafeInteger(maxBytes) ||
+          maxBytes < 1
+        )
+          return yield* new Cause.IllegalArgumentError("Invalid next budget");
+        const deadline = waitMs ? (yield* Clock.currentTimeMillis) + waitMs : 0;
+        while (true) {
+          const entry = yield* lookup(id);
+          const { output } = entry.execution;
+          const seen = output?.info().bytes ?? 0;
+          const item = yield* Effect.try({
+            try: () =>
+              output
+                ? take(output, maxBytes)
+                : { chunk: "", omittedBytes: 0, eof: entry.state.status !== "running" },
+            catch: asInputError,
+          });
+          const state = { ...summary(entry), ...item };
+          if (
+            !waitMs ||
+            item.chunk ||
+            item.reference ||
+            item.omittedBytes ||
+            item.eof ||
+            entry.state.status !== "running"
+          )
+            return state;
+          // A competing reader may win the wakeup, or a UTF-8 character may
+          // span multiple writes. Both cases share the original deadline.
+          const remaining = deadline - (yield* Clock.currentTimeMillis);
+          if (remaining <= 0) return state;
+          const ready = output
+            ? output.waitFor(seen)
+            : Effect.ignore(Deferred.await(entry.state.done));
+          yield* Effect.timeoutOption(ready, remaining);
+        }
+      });
+      return { next };
+    }
+
     const result = Effect.fnUntraced(function* (id: number) {
       const { state } = yield* lookup(id);
       if (state.status === "running") return (yield* Deferred.await(state.done)).read();
@@ -250,6 +306,8 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
     return {
       start,
       observe,
+      makeConsumer,
+      next: makeConsumer().next,
       result,
       cancel,
       release,
