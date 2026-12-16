@@ -1,12 +1,12 @@
 import { Effect, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import { ByteSource, OutputSource } from "../execution/source.js";
-import { binding, type Bindings } from "./backend.js";
+import { binding, WithBytes, type Bindings } from "./backend.js";
+import { Next } from "./executions.js";
 import type { processTools } from "./process.js";
 
-const Wait = Schema.Struct({ yieldMs: Schema.optionalKey(Schema.Natural) });
 const Bash = Schema.Struct({
-  ...Wait.fields,
+  yieldMs: Schema.optionalKey(Schema.Natural),
   cwd: Schema.optionalKey(Schema.String),
   stdin: Schema.optionalKey(
     Schema.Union([
@@ -23,14 +23,18 @@ const Read = Schema.Struct({
 });
 
 export function processBindings(sh: ReturnType<typeof processTools>): Bindings {
-  const wait = (id: number, yieldMs = 1000) => sh.wait(id, yieldMs);
   return {
     bash: binding(Schema.Tuple([Schema.String, Schema.optionalKey(Bash)]), ([command, options]) =>
-      Effect.flatMap(sh.start(command, options), (id) => wait(id, options?.yieldMs)),
+      Effect.flatMap(sh.start(command, options), (id) => sh.initial(id, options?.yieldMs)),
     ),
-    poll: binding(Schema.Tuple([Schema.Natural]), ([id]) => sh.wait(id)),
-    wait: binding(Schema.Tuple([Schema.Natural, Schema.optionalKey(Wait)]), ([id, options]) =>
-      wait(id, options?.yieldMs),
+    "execution.read": binding(
+      Schema.Tuple([OutputSource, Schema.Natural, Next]),
+      ([ref, offset, options]) =>
+        Effect.map(
+          sh.readNext(ref, offset, options),
+          ({ data, next, eof }) =>
+            new WithBytes({ next, status: data.length ? "data" : eof ? "eof" : "pending" }, data),
+        ),
     ),
     write: binding(Schema.Tuple([Schema.Natural, Schema.String]), ([id, text]) =>
       Effect.as(sh.write(id, text), null),

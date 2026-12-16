@@ -37,13 +37,8 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* tiny.list()).length, 2);
 
   const sh = processTools(session);
-  const wait = Effect.fnUntraced(function* (id: number, ms?: number) {
-    const result = yield* sh.wait(id, ms);
-    assert.ok("stdout" in result && result.stdout);
-    return result;
-  });
   const run = Effect.fnUntraced(function* (...args: Parameters<typeof sh.start>) {
-    return yield* wait(yield* sh.start(...args), 3000);
+    return yield* sh.initial(yield* sh.start(...args), 3000);
   });
   const stream = Effect.fnUntraced(function* (id: number) {
     const p = yield* session.execution(id);
@@ -61,7 +56,7 @@ const scenario = Effect.gen(function* () {
   assert.equal(missing.status, "failed");
 
   const id = yield* sh.start("printf ready; cat", { stdin: { type: "interactive" } });
-  const { stdout } = yield* wait(id);
+  const { stdout } = yield* sh.initial(id, 0);
   const ready = yield* stream(id);
   assert.equal(ready, "ready");
   const pending = yield* session.observe(id, { waitMs: 5, maxBytes: 2 });
@@ -75,7 +70,7 @@ const scenario = Effect.gen(function* () {
   yield* sh.write(id, "!");
   yield* sh.close(id);
   assert.match(String(yield* Effect.flip(sh.write(id, "?"))), /closed/);
-  assert.equal((yield* wait(follower, 3000)).output, "ready!");
+  assert.equal((yield* sh.initial(follower, 3000)).output, "ready!");
   assert.equal((yield* run("cat", { stdin: stdout })).output, "ready!");
   assert.equal((yield* run("cat", { stdin: frozen })).output, "ready");
 
@@ -88,14 +83,14 @@ const scenario = Effect.gen(function* () {
 
   const limited = processTools(yield* makeSession({ historyBytes: 32768 }));
   const bigId = yield* limited.start("head -c 100000 /dev/zero");
-  const big = yield* limited.wait(bigId, 3000);
+  const big = yield* limited.initial(bigId, 3000);
   assert.ok("stdout" in big && big.stdout.start > 0);
-  assert.match(String(yield* Effect.flip(limited.read(big.stdout))), /expired/);
+  assert.equal((yield* Effect.flip(limited.read(big.stdout))).name, "OutputExpired");
   assert.match(String(yield* Effect.flip(limited.start("cat", { stdin: big.stdout }))), /expired/);
 
   const stopped = yield* sh.start("cat", { stdin: { type: "interactive" } });
   yield* sh.cancel(stopped);
-  const stoppedResult = yield* wait(stopped, 3000);
+  const stoppedResult = yield* sh.initial(stopped, 3000);
   assert.equal(stoppedResult.status, "cancelled");
   assert.equal(stoppedResult.stdout.eof, true);
   assert.match(String(yield* Effect.flip(sh.write(stopped, "late"))), /closed/);
@@ -103,7 +98,7 @@ const scenario = Effect.gen(function* () {
   const active = yield* sh.start("echo $$; exec cat", { stdin: { type: "interactive" } });
   const pid = Number(yield* stream(active));
   yield* sh.cancel(active);
-  assert.equal((yield* wait(active, 3000)).status, "cancelled");
+  assert.equal((yield* sh.initial(active, 3000)).status, "cancelled");
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   assert.match(String(yield* Effect.flip(sh.write(active, "late"))), /closed/);
   const orphan = yield* sh.start("echo $$; exec cat", { stdin: { type: "interactive" } });

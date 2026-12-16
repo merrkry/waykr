@@ -34,19 +34,21 @@ const scenario = Effect.gen(function* () {
     const {id} = (await list()).find(x=>x.kind==="process")
     await write(id, "hello")
     await close(id)
-    return (await wait(id)).output
+    const job=execution(id)
+    await job.result()
+    return (await job.next()).chunk
   `),
     "hello",
   );
   assert.deepEqual(
     yield* run(`
     const {id} = (await list()).find(x=>x.kind==="process")
-    const p = await poll(id)
+    const p = execution(id)
     const q = await bash("cat", {stdin: await snapshot(p.stdout)})
     const r = await bash("cat", {stdin: q.stdout})
-    return [p.output, q.output, r.output]
+    return [(await p.next()).chunk, q.output, r.output]
   `),
-    ["hello", "hello", "hello"],
+    ["", "hello", "hello"],
   );
 
   assert.deepEqual(

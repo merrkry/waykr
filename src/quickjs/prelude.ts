@@ -21,12 +21,52 @@ export const bootstrap = `(async (code, input, names, call, output) => {
   }
 
   if (bindings.includes("execution.spawn")) {
+    class Reader {
+      #source
+      #offset
+      #pending = Promise.resolve()
+      constructor(source, offset) {
+        this.#source = source
+        this.#offset = offset
+      }
+      get cursor() { return this.#offset }
+      read(options = {}) {
+        const reading = this.#pending.then(async () => {
+          const { next, status, data } = await invoke("execution.read", this.#source, this.#offset, options)
+          this.#offset = next
+          return status === "data" ? { status, data } : { status }
+        })
+        this.#pending = reading.then(() => {}, () => {})
+        return reading
+      }
+      async *[Symbol.asyncIterator]() {
+        for (;;) {
+          const item = await this.read()
+          if (item.status === "eof") return
+          yield item.data
+        }
+      }
+    }
+    class Output {
+      constructor(ref) { Object.assign(this, ref); Object.freeze(this) }
+      reader({ cursor = 0 } = {}) { return new Reader(this, cursor) }
+    }
     class Execution {
-      constructor(id) {
+      constructor(id, initial) {
         if (!Number.isSafeInteger(id) || id < 1) throw new TypeError("Invalid execution ID")
         this.id = id
+        if (initial) {
+          const { stdout, stderr, ...fields } = initial
+          Object.assign(this, fields)
+          for (const ref of [stdout, stderr])
+            Object.defineProperty(this, ref.stream, { value: new Output(ref), enumerable: true })
+          Object.defineProperty(this, "chunk", { value: initial.output ?? initial.preview })
+        }
         Object.freeze(this)
       }
+      get stdout() { return new Output({ type: "output", id: this.id, stream: "stdout" }) }
+      get stderr() { return new Output({ type: "output", id: this.id, stream: "stderr" }) }
+      next(options = {}) { return invoke("execution.next", this.id, options) }
       async outcome() {
         const { status, data } = await invoke("execution.outcome", this.id)
         if (status === "succeeded") return { status, value: data }
@@ -50,6 +90,11 @@ export const bootstrap = `(async (code, input, names, call, output) => {
       release() { return invoke("execution.release", this.id) }
     }
     globalThis.execution = id => new Execution(id)
+    globalThis.bash = async (...args) => {
+      const initial = await invoke("bash", ...args)
+      return new Execution(initial.id, initial)
+    }
+    globalThis.snapshot = async ref => new Output(await invoke("snapshot", ref))
     globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
   }
 

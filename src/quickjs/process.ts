@@ -1,7 +1,10 @@
 import { Effect, Stream } from "effect";
 import { asInputError, invalid } from "../execution/history.js";
+import { OutputExpired } from "../execution/supervisor.js";
+import type { NextOptions } from "../execution/consumer.js";
 import type { ByteReader } from "../execution/io.js";
 import type { OutputSource as Output, ByteSource } from "../execution/source.js";
+import { nextUpdate } from "./executions.js";
 import type { Host } from "../session.js";
 
 interface BashOptions {
@@ -16,22 +19,6 @@ function describe(id: number, stream: Output["stream"], history: ByteReader) {
   return { type: "output" as const, id, stream, ...history.info() };
 }
 
-function excerpt(log: ByteReader, finished: boolean) {
-  const { bytes, start } = log.info();
-  if (finished && !start && bytes <= inlineBytes) {
-    try {
-      return { output: new TextDecoder("utf-8", { fatal: true }).decode(log.read(0, bytes)) };
-    } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
-    }
-  }
-  const offset = Math.max(start, bytes - 4096);
-  return {
-    preview: new TextDecoder().decode(log.read(offset, bytes - offset)),
-    omittedBytes: offset,
-  };
-}
-
 export function processTools(session: Host) {
   const snapshot = Effect.fnUntraced(function* (ref: Output) {
     const { until } = yield* session.output(ref);
@@ -43,7 +30,8 @@ export function processTools(session: Host) {
     offset: number = 0,
     limit: number = 65536,
   ) {
-    const { log, until } = yield* session.output(ref);
+    const { log, until, start } = yield* session.output(ref);
+    if (offset < start) return yield* new OutputExpired({ id: ref.id, offset, start });
     if (limit < 1 || limit > inlineBytes || offset > until)
       return yield* invalid("Invalid byte range");
     const data = yield* Effect.try({
@@ -52,6 +40,21 @@ export function processTools(session: Host) {
     });
     const next = offset + data.length;
     return { data, next, eof: next === until && (ref.until !== undefined || log.info().eof) };
+  });
+
+  const readNext = Effect.fnUntraced(function* (
+    ref: Output,
+    offset: number,
+    { waitMs, maxBytes = 65536 }: NextOptions,
+  ) {
+    if (maxBytes < 1 || maxBytes > inlineBytes) return yield* invalid("Invalid byte range");
+    const { log, until } = yield* session.output(ref);
+    if (offset === until && ref.until === undefined && waitMs !== 0) {
+      const ready = log.waitFor(offset);
+      if (waitMs === undefined) yield* ready;
+      else yield* Effect.timeoutOption(ready, waitMs);
+    }
+    return yield* read(ref, offset, maxBytes);
   });
 
   const start = Effect.fnUntraced(function* (command: string, options: BashOptions = {}) {
@@ -75,35 +78,37 @@ export function processTools(session: Host) {
     return execution.stdin;
   });
 
-  const wait = Effect.fnUntraced(function* (id: number, waitMs: number = 0) {
+  // Give short commands a chance to finish before consuming their first update.
+  const initial = Effect.fnUntraced(function* (id: number, waitMs = 1000) {
     const { status } = yield* session.observe(id, { waitMs, maxBytes: 0 });
     const execution = yield* session.execution(id);
     if (execution.kind !== "process") return yield* invalid("Expected a process execution");
-    const common = {
-      id,
-      status,
+    const { start, bytes } = execution.output.info();
+    const complete = status === "succeeded" && !start && bytes <= inlineBytes;
+    const { chunk, ...state } = yield* nextUpdate(session, id, {
+      waitMs: 0,
+      maxBytes: complete ? inlineBytes : 4096,
+    });
+    const excerpt =
+      complete &&
+      state.eof &&
+      !state.lossy &&
+      !state.omittedBytes &&
+      Buffer.byteLength(chunk) === bytes
+        ? { output: chunk }
+        : { preview: chunk };
+    return {
+      ...state,
       stdout: describe(id, "stdout", execution.stdout),
       stderr: describe(id, "stderr", execution.stderr),
-      ...excerpt(execution.output, status === "succeeded"),
+      ...excerpt,
     };
-    if (status === "running") return common;
-    const result = yield* session.result(id);
-    if (result.status === "failed") {
-      if (result.error.type !== "json") return yield* invalid("Expected a process error");
-      return { ...common, error: result.error.value };
-    }
-    if (result.status === "cancelled") return common;
-    const exit = result.value.value;
-    if (exit && typeof exit === "object") {
-      if ("exitCode" in exit) return { ...common, exitCode: exit.exitCode };
-      if ("signal" in exit) return { ...common, signal: exit.signal };
-    }
-    return yield* invalid("Unexpected execution result");
   });
 
   return {
     start,
-    wait,
+    initial,
+    readNext,
     cancel: session.cancel,
     read,
     snapshot,
