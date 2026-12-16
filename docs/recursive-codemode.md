@@ -45,6 +45,6 @@ In the example, the harness can stop observing execution 42 to handle the new re
 
 While an execution runs, **input** and **output** carry data. **Control signals** can change how the execution proceeds or ask it to stop.
 
-A completed execution can deliver a **result** that other executions can reuse, even if it failed. For example, a failed test run can return the list of failing tests. Limiting the output shown during observation leaves the result intact.
+A completed execution can deliver a **result** that other executions can reuse, even if it failed. Limiting the output shown during observation leaves the result intact.
 
 An execution can also have **external side effects**. If it writes a report and returns the path, the path is the result. The file belongs to the outside world and can change independently.
