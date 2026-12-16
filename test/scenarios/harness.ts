@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import {
+  createModels,
+  fauxAssistantMessage as reply,
+  fauxProvider,
+  fauxToolCall,
+  type TranscriptContext,
+  type Message,
+} from "@earendil-works/pi-ai";
+import { Deferred, Effect, Fiber } from "effect";
+import { json } from "../../src/execution/result.js";
+import { makeHarness } from "../../src/harness/agent.js";
+import { platform } from "../../src/platform.js";
+
+function provider() {
+  const faux = fauxProvider({ models: [{ id: "test", input: ["text", "image"] }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  return { faux, model: faux.getModel(), streamFn: models.streamSimple.bind(models) };
+}
+
+const exec = (code: string, waitMs = 3000, management = false) =>
+  fauxToolCall("exec", { code, waitMs, management });
+const calls = (...items: ReturnType<typeof exec>[]) => reply(items, { stopReason: "toolUse" });
+function blocks(messages: Message[]) {
+  return messages
+    .filter((m) => m.role === "toolResult")
+    .flatMap((m) => m.content)
+    .filter((b) => b.type === "text")
+    .map((b) => JSON.parse(b.text));
+}
+
+const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
+  const { faux, ...options } = provider();
+  const reading = yield* Deferred.make<void>();
+  const peerReady = yield* Deferred.make<void>();
+  const issues = yield* Deferred.make<number[]>();
+  const peer = yield* Deferred.make<number>();
+  const received = Promise.withResolvers<TranscriptContext>();
+  const allowReply = Promise.withResolvers<void>();
+  const harness = yield* makeHarness({
+    ...options,
+    bindings: {
+      issues: () => Effect.andThen(Deferred.succeed(reading, undefined), Deferred.await(issues)),
+      peer: () => Effect.andThen(Deferred.succeed(peerReady, undefined), Deferred.await(peer)),
+    },
+  });
+  const join =
+    'const commits=[7,9]; text("joining");return (await issues()).filter(id=>commits.includes(id))';
+  let firstResponse = 0;
+  let lastTool = 0;
+  harness.subscribe((event) => {
+    if (event.type === "tool_execution_end") lastTool = performance.now();
+    if (event.type === "message_start" && event.message.role === "assistant" && lastTool)
+      firstResponse = performance.now();
+  });
+  faux.setResponses([
+    calls(exec(join, 30000), exec("return peer()", 30000)),
+    async (ctx) => {
+      received.resolve(ctx);
+      await allowReply.promise;
+      return reply("received");
+    },
+  ]);
+  const run = yield* Effect.forkChild(Effect.promise(() => harness.prompt("join")));
+  yield* Deferred.await(reading);
+  yield* Deferred.await(peerReady);
+  const eventTime = performance.now();
+  if (by === "user") harness.steer("exclude fixed issues");
+  else {
+    const ci = yield* harness.session.evaluate({ code: 'notify("CI done");return 7' });
+    yield* harness.session.result(ci);
+  }
+  const { messages } = yield* Effect.promise(() => received.promise);
+  const [a, b] = blocks(messages);
+  assert.equal(a.status, "running");
+  assert.equal(a.chunk, "joining");
+  assert.equal(b.status, "running");
+  assert.deepEqual(
+    messages.slice(-3).map((m) => m.role),
+    ["toolResult", "toolResult", "user"],
+  );
+  assert.match(
+    JSON.stringify(messages.at(-1)?.content),
+    by === "user" ? /exclude fixed issues/ : /CI done/,
+  );
+  assert.ok(lastTool >= eventTime);
+  yield* Deferred.succeed(issues, [7, 9, 11]);
+  assert.deepEqual(yield* harness.session.result(a.id), {
+    status: "succeeded",
+    value: json([7, 9]),
+  });
+  assert.equal((yield* harness.session.observe(b.id)).status, "running");
+  yield* Deferred.succeed(peer, 42);
+  allowReply.resolve();
+  yield* Fiber.join(run);
+  assert.equal(faux.state.callCount, 2);
+  assert.ok(firstResponse >= lastTool);
+  assert.deepEqual(yield* harness.session.result(b.id), { status: "succeeded", value: json(42) });
+});
+
+const scenario = Effect.gen(function* () {
+  yield* interrupt("user");
+  yield* interrupt("notification");
+  const { faux, ...options } = provider();
+  const h = yield* makeHarness({ ...options, limits: { maxRunning: 2 } });
+  const requests: Message[][] = [];
+  const capture = (ctx: TranscriptContext) => {
+    requests.push(ctx.messages.slice());
+    return reply("ok");
+  };
+  const prompt = (s: string) => Effect.promise(() => h.prompt(s));
+
+  const note = yield* h.session.evaluate({ code: 'notify("idle message")' });
+  yield* h.session.result(note);
+  assert.equal(faux.state.callCount, 0);
+  faux.setResponses([capture, capture]);
+  yield* prompt("next");
+  yield* prompt("later");
+  assert.match(JSON.stringify(requests[0]), /idle message/);
+  assert.doesNotMatch(JSON.stringify(requests[1]), /idle message/);
+
+  faux.setResponses([
+    calls(exec('const job=await bash("printf abc; exit 7"); await job.next();return job')),
+    capture,
+  ]);
+  yield* prompt("run");
+  const [root, ref, target, exit] = blocks(requests.at(-1)!).slice(-4);
+  assert.equal(root.kind, "quickjs");
+  assert.equal(ref.result.executionId, target.id);
+  assert.equal(target.chunk, "abc");
+  assert.deepEqual(exit.result.value, { exitCode: 7 });
+  faux.setResponses([calls(exec(`return execution(${target.id})`)), capture]);
+  yield* prompt("resume");
+  const repeated = blocks(requests.at(-1)!).at(-2);
+  assert.equal(repeated.id, target.id);
+  assert.equal(repeated.chunk, undefined);
+  assert.equal(repeated.eof, true);
+
+  faux.setResponses([calls(exec('return "x".repeat(20000)')), capture]);
+  yield* prompt("large");
+  const large = blocks(requests.at(-1)!).at(-1);
+  assert.equal(large.result.preview.length, 8192);
+  assert.equal(large.result.value, undefined);
+  assert.deepEqual(yield* h.session.result(large.id), {
+    status: "succeeded",
+    value: json("x".repeat(20000)),
+  });
+
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const pixels = yield* h.session.evaluate({
+    code: "return new Uint8Array(input)",
+    input: [...Buffer.from(png, "base64")],
+  });
+  yield* h.session.result(pixels);
+  faux.setResponses([calls(exec(`image({type:"result", id:${pixels}})`)), capture]);
+  yield* prompt("image");
+  const shown = requests.at(-1)!.at(-1)!;
+  assert.equal(shown.role, "toolResult");
+  assert.deepEqual(
+    shown.content.find((b) => b.type === "image"),
+    { type: "image", mimeType: "image/png", data: png },
+  );
+
+  const noisy = () => exec('text("a".repeat(20000));return "b".repeat(20000)');
+  faux.setResponses([calls(noisy(), noisy()), capture]);
+  yield* prompt("parallel output");
+  const output = blocks(requests.at(-1)!.slice(-2));
+  assert.equal(
+    output.reduce((n, x) => n + (x.chunk?.length ?? 0) + (x.result?.preview?.length ?? 0), 0),
+    32768,
+  );
+  const clipped = output.find((x) => x.chunk);
+  assert.equal(clipped.eof, false);
+  faux.setResponses([calls(exec(`return execution(${clipped.id})`)), capture]);
+  yield* prompt("remaining output");
+  assert.equal(
+    blocks(requests.at(-1)!.slice(-1)).at(-2).chunk.length,
+    20000 - clipped.chunk.length,
+  );
+
+  faux.setResponses([
+    calls(exec("const me=(await list()).at(-1); return execution(me.id)")),
+    capture,
+  ]);
+  yield* prompt("cycle");
+  assert.match(blocks(requests.at(-1)!.slice(-1)).at(-1).error, /Cyclic/);
+
+  faux.setResponses([calls(exec("while(true){}", 10)), capture]);
+  yield* prompt("busy");
+  const busy = blocks(requests.at(-1)!).at(-1);
+  assert.equal(busy.status, "running");
+  const other = yield* h.session.evaluate({ code: "while(true){}" });
+  faux.setResponses([
+    calls(exec("return 1")),
+    calls(exec(`await execution(${busy.id}).cancel();return 5`, 3000, true)),
+    capture,
+  ]);
+  yield* prompt("recover");
+  assert.match(JSON.stringify(requests.at(-1)), /management: true/);
+  assert.equal(blocks(requests.at(-1)!.slice(-1)).at(-1).result.value, 5);
+  assert.deepEqual(yield* h.session.result(busy.id), { status: "cancelled" });
+  yield* h.session.cancel(other);
+});
+await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
+console.log(process.versions.bun ? "bun" : "node");
