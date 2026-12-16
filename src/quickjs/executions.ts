@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect";
 import type { NextOptions } from "../execution/consumer.js";
+import { collectBytes } from "../execution/io.js";
 import { ByteSource } from "../execution/source.js";
 import { invalid } from "../execution/history.js";
-import type { makeSupervisor } from "../execution/supervisor.js";
-import { WithBytes, binding, type Bindings } from "./backend.js";
+import type { Host } from "../session.js";
+import { WithBytes, binding, inlineBytes, type Bindings } from "./backend.js";
 import type { Program } from "./vm.js";
 
 export const ProcessOptions = Schema.Struct({
@@ -40,10 +41,8 @@ const Observe = Schema.Struct({
 });
 const IdArgs = Schema.Tuple([Schema.Natural]);
 
-type Supervisor = Effect.Success<ReturnType<typeof makeSupervisor>>;
-
 export const nextUpdate = Effect.fnUntraced(function* (
-  session: Pick<Supervisor, "next" | "result">,
+  session: Pick<Host, "next" | "result">,
   id: number,
   options: NextOptions,
 ) {
@@ -62,7 +61,7 @@ export const nextUpdate = Effect.fnUntraced(function* (
 });
 
 export function executionBindings(
-  supervisor: Pick<Supervisor, "result" | "list" | "cancel" | "release" | "observe" | "next">,
+  host: Host,
   start: (program: Program) => Effect.Effect<number, Error>,
   spawnProcess: (spec: ProcessSpec) => Effect.Effect<number, Error>,
 ): Bindings {
@@ -72,8 +71,20 @@ export function executionBindings(
         ? spawnProcess(spec)
         : start({ code: spec.code, input: spec.input ?? null }),
     ),
+    "execution.collect": binding(
+      Schema.Tuple([ByteSource, Schema.Literals(["bytes", "text"])]),
+      ([ref, format]) =>
+        Effect.gen(function* () {
+          const data = yield* collectBytes(yield* host.source(ref), inlineBytes, "Complete read");
+          if (format === "bytes") return new WithBytes({}, data);
+          return yield* Effect.try({
+            try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data),
+            catch: () => new TypeError("Invalid UTF-8"),
+          });
+        }),
+    ),
     "execution.outcome": binding(IdArgs, ([id]) =>
-      Effect.map(supervisor.result(id), (result) => {
+      Effect.map(host.result(id), (result) => {
         if (result.status === "cancelled") return result;
         const payload = result.status === "failed" ? result.error : result.value;
         const metadata = { status: result.status };
@@ -83,17 +94,17 @@ export function executionBindings(
       }),
     ),
     "execution.next": binding(Schema.Tuple([Schema.Natural, Next]), ([id, options]) =>
-      nextUpdate(supervisor, id, options),
+      nextUpdate(host, id, options),
     ),
     "execution.observe": binding(Schema.Tuple([Schema.Natural, Observe]), ([id, options]) =>
-      Effect.map(supervisor.observe(id, options), ({ output, ...summary }) => {
+      Effect.map(host.observe(id, options), ({ output, ...summary }) => {
         if (!output) return summary;
         const { data, ...range } = output;
         return new WithBytes({ ...summary, output: range }, data);
       }),
     ),
-    "execution.cancel": binding(IdArgs, ([id]) => Effect.as(supervisor.cancel(id), null)),
-    "execution.release": binding(IdArgs, ([id]) => Effect.as(supervisor.release(id), null)),
-    list: binding(Schema.Tuple([]), () => supervisor.list()),
+    "execution.cancel": binding(IdArgs, ([id]) => Effect.as(host.cancel(id), null)),
+    "execution.release": binding(IdArgs, ([id]) => Effect.as(host.release(id), null)),
+    list: binding(Schema.Tuple([]), () => host.list()),
   };
 }

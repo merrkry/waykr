@@ -165,8 +165,7 @@ const scenario = Effect.gen(function* () {
       code: `
         const job = execution(input)
         const {exitCode} = await job.result()
-        const {output} = await job.observe()
-        return [exitCode, JSON.parse(String.fromCharCode(...output.data))]
+        return [exitCode, await job.stdout.json()]
       `,
     });
     const parsed = yield* session.result(consumer);

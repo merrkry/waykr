@@ -158,12 +158,13 @@ const scenario = Effect.gen(function* () {
     const job=execution(input)
     const update=await job.next()
     const failure=await job.stdout.reader().read().catch(e=>e.name)
-    return [update.omittedBytes>0, failure]
+    const full=await job.stdout.text().catch(e=>e.name)
+    return [update.omittedBytes>0, failure, full]
   `,
   });
   assert.deepEqual(yield* tiny.result(check), {
     status: "succeeded",
-    value: json([true, "OutputExpired"]),
+    value: json([true, "OutputExpired", "OutputExpired"]),
   });
 });
 

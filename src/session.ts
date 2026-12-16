@@ -1,7 +1,7 @@
 import { Effect, FileSystem, Stream } from "effect";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { invalid } from "./execution/history.js";
-import { makeSupervisor, type Limits } from "./execution/supervisor.js";
+import { makeSupervisor, OutputExpired, type Limits } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
 import { processBindings } from "./quickjs/bash.js";
 import { makeProcessBackend, type Command, type ProcessExecution } from "./process/backend.js";
@@ -36,8 +36,7 @@ const makeHost = Effect.fnUntraced(function* (limits?: Limits) {
       return Stream.make(result.value.value);
     }
     const { log, start, until } = yield* output(ref);
-    if (start > 0 && until > 0)
-      return yield* invalid("Output expired. Cannot replay from byte zero");
+    if (start > 0 && until > 0) return yield* new OutputExpired({ id: ref.id, offset: 0, start });
     return log.stream(ref.until);
   });
 

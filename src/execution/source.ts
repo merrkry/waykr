@@ -5,7 +5,7 @@ export const OutputSource = Schema.Struct({
   id: Schema.Natural,
   stream: Schema.Literals(["stdout", "stderr", "combined"]),
   until: Schema.optionalKey(Schema.Natural),
-  bytes: Schema.optionalKey(Schema.Natural),
+  byteLength: Schema.optionalKey(Schema.Natural),
   start: Schema.optionalKey(Schema.Natural),
   eof: Schema.optionalKey(Schema.Boolean),
 });

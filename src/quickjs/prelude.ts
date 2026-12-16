@@ -20,6 +20,13 @@ export const bootstrap = `(async (code, input, names, call, output) => {
     if (!name.startsWith("execution.")) globalThis[name] = (...args) => invoke(name, ...args)
   }
 
+  class ByteSource {
+    constructor(ref) { Object.assign(this, ref); Object.freeze(this) }
+    async bytes() { return (await invoke("execution.collect", this, "bytes")).data }
+    text() { return invoke("execution.collect", this, "text") }
+    async json() { return parse(await this.text()) }
+  }
+  globalThis.file = path => new ByteSource({ type: "file", path })
   if (bindings.includes("execution.spawn")) {
     class Reader {
       #source
@@ -47,8 +54,7 @@ export const bootstrap = `(async (code, input, names, call, output) => {
         }
       }
     }
-    class Output {
-      constructor(ref) { Object.assign(this, ref); Object.freeze(this) }
+    class Output extends ByteSource {
       reader({ cursor = 0 } = {}) { return new Reader(this, cursor) }
     }
     class Execution {
@@ -90,6 +96,8 @@ export const bootstrap = `(async (code, input, names, call, output) => {
       cancel() { return invoke("execution.cancel", this.id) }
       release() { return invoke("execution.release", this.id) }
     }
+    // A reference passed through JSON needs its methods restored explicitly.
+    globalThis.byteSource = ref => ref.type === "output" ? new Output(ref) : new ByteSource(ref)
     globalThis.execution = id => new Execution(id)
     globalThis.bash = async (...args) => {
       const initial = await invoke("bash", ...args)
@@ -99,7 +107,6 @@ export const bootstrap = `(async (code, input, names, call, output) => {
     globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
   }
 
-  globalThis.file = path => ({ type: "file", path })
   globalThis.image = source => {
     if (source?.type === "output" && source.until === undefined)
       throw new TypeError("Use image(await snapshot(stream)) for process output")

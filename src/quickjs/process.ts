@@ -4,14 +4,15 @@ import { OutputExpired } from "../execution/supervisor.js";
 import type { NextOptions } from "../execution/consumer.js";
 import type { ByteReader } from "../execution/io.js";
 import type { OutputSource as Output } from "../execution/source.js";
+import { inlineBytes } from "./backend.js";
 import { nextUpdate, type ProcessSpec, type ProcessOptions } from "./executions.js";
 import type { Host } from "../session.js";
 
 const encoder = new TextEncoder();
-const inlineBytes = 1024 * 1024;
 
 function describe(id: number, stream: Output["stream"], history: ByteReader) {
-  return { type: "output" as const, id, stream, ...history.info() };
+  const { bytes, start, eof } = history.info();
+  return { type: "output" as const, id, stream, byteLength: bytes, start, eof };
 }
 
 export function processTools(session: Host) {

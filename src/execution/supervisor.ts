@@ -15,7 +15,11 @@ export class OutputExpired extends Data.TaggedError("OutputExpired")<{
   id: number;
   offset: number;
   start: number;
-}> {}
+}> {
+  override get message() {
+    return `Output expired at byte ${this.offset}. First available byte is ${this.start}`;
+  }
+}
 export class ResultExpired extends Data.TaggedError("ResultExpired")<{ id: number }> {}
 export class ExecutionRunning extends Data.TaggedError("ExecutionRunning")<{ id: number }> {}
 export class SessionClosed extends Data.TaggedError("SessionClosed") {}

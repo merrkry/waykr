@@ -8,6 +8,8 @@ import type { Prepare } from "../execution/supervisor.js";
 import type { Message, WorkerInput } from "./protocol.js";
 import { loadWasm, type Call, type Program, type Reply } from "./vm.js";
 
+export const inlineBytes = 1024 * 1024;
+
 export interface QuickJSExecution {
   readonly kind: "quickjs";
   readonly output: Output;

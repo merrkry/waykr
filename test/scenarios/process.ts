@@ -85,7 +85,7 @@ const scenario = Effect.gen(function* () {
   assert.ok(long.preview && long.preview.length < cap);
   assert.equal(long.omittedBytes, long.combined.start);
   for (const channel of [long.stdout, long.stderr, long.combined]) {
-    assert.ok(channel.bytes - channel.start <= cap);
+    assert.ok(channel.byteLength - channel.start <= cap);
     assert.ok(channel.start > 0);
     assert.equal((yield* Effect.flip(sh.read(channel))).name, "OutputExpired");
     assert.match(String(yield* Effect.flip(sh.start("cat", { stdin: channel }))), /expired/);
