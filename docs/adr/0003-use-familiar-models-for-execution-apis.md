@@ -3,33 +3,36 @@ status: accepted
 date: 2026-12-16
 ---
 
-# Use familiar mental models for execution APIs
+# Design execution APIs for familiarity and explicitness
 
 ## Context and problem statement
 
-In [Recursive Codemode](../recursive-codemode.md), an agent can start a computation, connect its output to another computation and come back later for the result. A program it writes can do the same things. How much can the agent infer about these operations from what it already knows about Unix and the language it is writing?
+In [Recursive Codemode](../recursive-codemode.md), an agent can connect the output of one execution to the input of another. Can it predict how to make that connection, when data will flow and what will happen if either end closes? The answer should carry over when the agent switches backends.
 
 ## Considered options
 
-- Give each backend its own vocabulary. This fits each runtime but requires the agent to learn how to perform the same operation several times.
-- Mirror Unix system calls. Familiar names bring precise expectations about process ownership, waiting and resource lifetimes that can break down across turns.
-- Reuse familiar concepts where the behavior matches. Make differences visible in the names and types the agent sees.
+- Expose each backend’s native API. This preserves its idioms but makes the agent learn a different way to compose each pair of backends.
+- Mirror Unix system calls throughout. This gives the agent a familiar process model but carries assumptions about ownership and lifetimes into operations with different semantics.
+- Build on familiar abstractions and make consequential choices explicit in the API. This takes more design work where familiar models disagree.
 
 ## Decision outcome
 
-Use the Unix process model as the starting point for execution management. An execution ID identifies work much like a PID. Streams carry data between executions. Signals request changes to running work. The target of an operation matters. Ending a wait lets the caller continue while the execution keeps running.
+### Familiarity
 
-Use the same vocabulary across backends for operations with the same behavior. Within a language binding, follow familiar language and library conventions. **Names should tell the agent when an operation can wait, change a resource’s lifetime or convert data.**
+Design around operations and relationships the agent already knows. Use the Unix process model for managing work. An ID identifies a computation across turns, streams connect computations, and signals let a caller intervene.
 
-| What the agent needs to predict | Example names | Expected behavior |
-| --- | --- | --- |
-| When can I continue? | `status` and `waitForCompletion` | Check the current state immediately or wait until the execution ends. |
-| What will stop? | `stdin.close` and `execution.cancel` | Closing stdin ends input. Requesting cancellation targets the execution. |
-| Which data will I get? | `snapshot` and `follow` | A snapshot fixes the range available now. Following a stream can include future output. |
-| Which bytes will I send? | `writeText` and `writeJson` | Writing the text `hello` sends five UTF-8 bytes. Writing the same string as JSON also sends the surrounding quotes. |
+For I/O, organize the API around what each endpoint supports. A reader can supply bytes to a writer whether those bytes come from a file or a running process. Closing the writer lets the receiving execution finish reading and continue computing. The same composition should work across backends without the caller having to copy data between them by hand.
 
-When a familiar name would imply the wrong behavior, choose a more descriptive one. For example, [`waitpid`](https://man7.org/linux/man-pages/man2/waitpid.2.html) collects a child’s termination status once. In Waykr, several executions can independently await the same retained result. A promise is a closer model for that dependency in JavaScript.
+Choose the familiar model that best predicts the behavior. For example, [`waitpid`](https://man7.org/linux/man-pages/man2/waitpid.2.html) collects a child’s termination status once. Several Waykr executions can independently await the same retained result. A JavaScript promise captures that relationship more closely.
+
+### Explicitness
+
+Make the properties of a resource and the effects of an operation apparent from the types, names and expressions the agent uses. When a familiar shorthand hides a choice that changes the outcome, expose that choice at the call site.
+
+- **Live and fixed data.** A live stream may produce more bytes. A snapshot fixes the range available now. Make taking a snapshot an explicit operation so the caller can tell whether future output is included.
+- **Waiting and control.** Distinguish checking the current state from waiting for completion. Make the target of cancellation clear so the caller can end a wait while leaving the execution running.
+- **Representation.** Distinguish JSON values from bytes. Let the caller choose between writing text and serializing JSON. For the string `hello`, that choice determines whether the bytes include quotation marks.
 
 ## Consequences
 
-An agent can apply what it learned from one backend when it uses another. Some calls take more words, and backend-specific capabilities still need their own names. A useful review question is whether replacing one backend with another would silently change what a call waits for, consumes or closes.
+Shared abstractions let the agent reuse a composition across backends. Explicit operations can take more words. Convenience methods are useful when they preserve the same choices, such as a text writer that handles UTF-8 encoding while still making the choice of text visible.
