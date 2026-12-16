@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { Effect, FileSystem, Fiber, Scope, Exit } from "effect";
 import { makeCodemode } from "../../src/codemode/session.js";
+import { makeSession } from "../../src/session.js";
 import { platform } from "../../src/platform.js";
 
+const setup = Effect.flatMap(makeSession(), makeCodemode);
 const scenario = Effect.gen(function* () {
   const scope = yield* Scope.fork(yield* Effect.scope);
-  const closed = yield* Scope.provide(scope)(makeCodemode());
+  const closed = yield* Scope.provide(scope)(setup);
   const pending = yield* Effect.forkChild(closed.execute("while (true) {}", { timeoutMs: 1000 }), {
     startImmediately: true,
   });
@@ -13,7 +15,7 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* Fiber.join(pending)).errorKind, "aborted");
   assert.equal((yield* closed.execute("return 1")).errorKind, "aborted");
 
-  const { execute } = yield* makeCodemode();
+  const { execute } = yield* setup;
   const run = Effect.fnUntraced(function* (code: string) {
     const result = yield* execute(code, { waitMs: 3000 });
     assert.ok(result.ok, JSON.stringify(result.content));

@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { bytes, json, ResultTooLarge, type Payload } from "./result.js";
+import { bytes, json, InvalidResult, ResultTooLarge, type Payload } from "./result.js";
 import {
   CapacityExceeded,
   ExecutionExpired,
@@ -157,9 +157,12 @@ it.effect("observes independent byte ranges, exposes gaps and retains the full r
     expect((yield* s.observe(id, { maxBytes: 2 })).output?.data).toEqual(Uint8Array.of(1, 2));
     yield* Deferred.succeed(more, undefined);
     expect(yield* s.result(id)).toEqual({ status: "succeeded", value: json([1, 2, 3, 4, 5]) });
-    expect(String(yield* Effect.flip(s.observe(id, { offset: first.output!.next })))).toMatch(
-      /expired/,
-    );
+    expect(yield* Effect.flip(s.observe(id, { offset: first.output!.next }))).toMatchObject({
+      _tag: "OutputExpired",
+      id,
+      offset: 1,
+      start: 4,
+    });
     expect((yield* s.observe(id)).output).toMatchObject({
       data: Uint8Array.of(5),
       start: 4,
@@ -181,6 +184,16 @@ it.effect("isolates producer and reader mutations for both JSON and bytes", () =
     original.values.push(2);
     if (first.status !== "succeeded") throw new Error("Missing result");
     expect(first.value).toEqual(json({ values: [1] }));
+    const reader = first.value.value;
+    if (
+      !reader ||
+      typeof reader !== "object" ||
+      !("values" in reader) ||
+      !Array.isArray(reader.values)
+    )
+      throw new Error("Missing JSON array");
+    reader.values.push(3);
+    expect(yield* s.result(id)).toEqual({ status: "succeeded", value: json({ values: [1] }) });
     const data = Buffer.from([1, 2]);
     const binary = yield* s.start("bytes", task(Effect.succeed(bytes(data))));
     const result = yield* s.result(binary);
@@ -296,5 +309,44 @@ it.effect("shuts down live work, releases records and rejects late submissions",
     expect(yield* Deferred.isDone(released)).toBe(true);
     expect(yield* s.list()).toEqual([]);
     expect(yield* Effect.flip(s.start("late", task(Effect.never)))).toBeInstanceOf(SessionClosed);
+  }),
+);
+
+it.effect("never evicts live work to admit concurrent submissions", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor({ maxRecords: 3, maxRunning: 4 });
+    const old = yield* s.start("old", task(Effect.succeed(json(null))));
+    yield* s.result(old);
+    const attempts = yield* Effect.forEach(
+      Array.from({ length: 64 }),
+      () =>
+        Effect.match(s.start("pending", task(Effect.never)), {
+          onSuccess: (id) => id,
+          onFailure: (error) => error._tag,
+        }),
+      { concurrency: "unbounded" },
+    );
+    expect(attempts.filter((x) => x === "CapacityExceeded")).toHaveLength(61);
+    expect((yield* s.list()).map((r) => r.id)).toEqual([2, 3, 4]);
+    expect(yield* s.usage()).toEqual({ records: 3, running: 3, resultBytes: 0, historyBytes: 0 });
+  }),
+);
+
+it.effect("finishes cleanup before delivery and rejects invalid JSON without storing null", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor();
+    const released = yield* Deferred.make<void>();
+    const id = yield* s.start(
+      "invalid",
+      task(
+        Effect.acquireRelease(Effect.succeed(json([Number.NaN])), () =>
+          Deferred.succeed(released, undefined),
+        ),
+      ),
+    );
+    expect(yield* Effect.flip(s.result(id))).toBeInstanceOf(InvalidResult);
+    expect(yield* Deferred.isDone(released)).toBe(true);
+    yield* s.cancel(id);
+    expect(yield* Effect.flip(s.result(id))).toBeInstanceOf(InvalidResult);
   }),
 );

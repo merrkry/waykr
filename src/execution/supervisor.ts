@@ -10,6 +10,11 @@ import {
 
 export class UnknownExecution extends Data.TaggedError("UnknownExecution")<{ id: number }> {}
 export class ExecutionExpired extends Data.TaggedError("ExecutionExpired")<{ id: number }> {}
+export class OutputExpired extends Data.TaggedError("OutputExpired")<{
+  id: number;
+  offset: number;
+  start: number;
+}> {}
 export class ResultExpired extends Data.TaggedError("ResultExpired")<{ id: number }> {}
 export class ExecutionRunning extends Data.TaggedError("ExecutionRunning")<{ id: number }> {}
 export class SessionClosed extends Data.TaggedError("SessionClosed") {}
@@ -26,6 +31,8 @@ export interface Launch<B extends Execution> {
   readonly onSettled?: () => void;
 }
 
+export type Prepare<B extends Execution> = (open: (limit?: number) => History) => Launch<B>;
+
 const defaults = {
   maxRunning: 32,
   maxRecords: 1024,
@@ -40,7 +47,7 @@ type State =
   | {
       status: "running";
       fiber: Fiber.Fiber<Payload, Error | Payload>;
-      done: Deferred.Deferred<StoredResult, DeliveryError>;
+      done: Deferred.Deferred<StoredResult, DeliveryError | SessionClosed>;
     }
   | { status: StoredResult["status"]; error?: DeliveryError };
 
@@ -52,7 +59,7 @@ interface Entry<B extends Execution> {
   state: State;
 }
 
-interface Observation {
+export interface Observation {
   waitMs?: number;
   offset?: number;
   maxBytes?: number;
@@ -85,7 +92,9 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
     }
 
     function forget(id: number) {
-      for (const channel of entries.get(id)!.channels) channel.dispose();
+      const entry = entries.get(id);
+      if (!entry) return;
+      for (const channel of entry.channels) channel.dispose();
       dropResult(id);
       completed.delete(id);
       entries.delete(id);
@@ -114,6 +123,10 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       if (entry.state.status !== "running") return;
       const { done } = entry.state;
       for (const channel of entry.channels) channel.end();
+      if (!entries.has(entry.id)) {
+        Deferred.doneUnsafe(done, Effect.fail(new SessionClosed()));
+        return;
+      }
       completed.add(entry.id);
       const stored = storeResult(exit, Math.min(limits.maxResultBytes, limits.resultBytes));
       if ("_tag" in stored) {
@@ -131,10 +144,7 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       Deferred.doneUnsafe(done, Effect.succeed(stored));
     }
 
-    const start = Effect.fnUntraced(function* (
-      label: string,
-      prepare: (open: (limit?: number) => History) => Launch<B>,
-    ) {
+    const start = Effect.fnUntraced(function* (label: string, prepare: Prepare<B>) {
       if (closed()) return yield* new SessionClosed();
       const running = entries.size - completed.size + launching;
       if (running >= Math.min(limits.maxRunning, limits.maxRecords))
@@ -151,22 +161,30 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       const fiber = yield* Effect.forkIn(Effect.scoped(run), workers);
       launching--;
       if (closed()) {
-        onSettled?.();
-        for (const channel of channels) channel.dispose();
+        fiber.addObserver(() => {
+          for (const channel of channels) channel.dispose();
+          onSettled?.();
+        });
         return yield* new SessionClosed();
       }
       if (entries.size >= limits.maxRecords) forget(completed.values().next().value!);
       const id = nextId++;
       const entry: Entry<B> = {
         id,
-        label: label.slice(0, 256),
+        // A substring can keep the entire source program alive.
+        label: Array.from(label.slice(0, 256)).join(""),
         execution,
         channels,
         state: { status: "running", fiber, done: Deferred.makeUnsafe() },
       };
       entries.set(id, entry);
       fiber.addObserver((exit) => {
-        onSettled?.();
+        try {
+          onSettled?.();
+        } catch (error) {
+          settle(entry, Exit.die(error));
+          return;
+        }
         settle(entry, exit);
       });
       return id;
@@ -195,14 +213,14 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       if (waitMs && entry.state.status === "running") {
         yield* Deferred.await(entry.state.done).pipe(Effect.ignore, Effect.timeoutOption(waitMs));
       }
+      if (!entries.has(id)) return yield* new ExecutionExpired({ id });
       const { output } = entry.execution;
       if (!output) return { ...summary(entry), output: undefined };
       const { start, bytes, eof } = output.info();
       const from = offset ?? start;
-      const data = yield* Effect.try({
-        try: () => output.read(from, maxBytes),
-        catch: (error) => new Cause.IllegalArgumentError(String(error)),
-      });
+      if (from < start) return yield* new OutputExpired({ id, offset: from, start });
+      if (from > bytes) return yield* new Cause.IllegalArgumentError("Offset exceeds output size");
+      const data = output.read(from, maxBytes);
       const next = from + data.length;
       return { ...summary(entry), output: { start, data, next, eof: eof && next === bytes } };
     });
@@ -245,5 +263,3 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
         })),
     };
   });
-
-export type Supervisor<B extends Execution> = Effect.Success<ReturnType<typeof makeSupervisor<B>>>;

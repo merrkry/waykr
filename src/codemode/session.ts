@@ -1,7 +1,8 @@
 import { CodemodeSandbox, type CodemodeTool } from "@earendil-works/pi-codemode";
 import { Effect, Schema } from "effect";
 import { Base64 } from "effect/encoding";
-import { makeProcesses } from "../process/session.js";
+import { processTools } from "./process.js";
+import type { Session } from "../session.js";
 import { render } from "./output.js";
 import { roundWait } from "./wait.js";
 
@@ -44,7 +45,7 @@ function global<A, E>(
   };
 }
 
-type Processes = Effect.Success<ReturnType<typeof makeProcesses>>;
+type Processes = Effect.Success<ReturnType<typeof processTools>>;
 
 interface Round {
   waitMs?: number;
@@ -75,14 +76,14 @@ function globals(sh: Processes, round: Round): CodemodeTool[] {
     global("list", Schema.Tuple([]), () => sh.list()),
     global("cancel", id, ([id]) => sh.cancel(id)),
     global("write", Schema.Tuple([Schema.Natural, Schema.String]), ([id, text]) =>
-      Effect.sync(() => sh.write(id, text)),
+      sh.write(id, text),
     ),
-    global("close", id, ([id]) => Effect.sync(() => sh.close(id))),
-    global("snapshot", Schema.Tuple([Output]), ([ref]) => Effect.sync(() => sh.snapshot(ref))),
+    global("close", id, ([id]) => sh.close(id)),
+    global("snapshot", Schema.Tuple([Output]), ([ref]) => sh.snapshot(ref)),
     global("read", Schema.Tuple([Output, Schema.optionalKey(Read)]), ([ref, options]) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const offset = options?.offset ?? 0;
-        const { data, next, eof } = sh.read(ref, offset, options?.limit);
+        const { data, next, eof } = yield* sh.read(ref, offset, options?.limit);
         if (options?.encoding === "base64") return { data: Base64.encode(data), next, eof };
         // Leave incomplete UTF-8 bytes for the next page, including a split
         // character at the end of a still-growing output.
@@ -99,8 +100,8 @@ function globals(sh: Processes, round: Round): CodemodeTool[] {
   ];
 }
 
-export const makeCodemode = Effect.fn("makeCodemode")(function* () {
-  const sh = yield* makeProcesses();
+export const makeCodemode = Effect.fn("makeCodemode")(function* (supervisor: Session) {
+  const sh = yield* processTools(supervisor);
   const session = new AbortController();
   const workers = new Set<Promise<void>>();
   yield* Effect.addFinalizer(() =>

@@ -69,6 +69,8 @@ export function storeResult(exit: Exit.Exit<Payload, Failure>, limit: number) {
     }
     const text = JSON.stringify(payload.value, (_, value) => {
       if (typeof value === "number" && !Number.isFinite(value)) throw new InvalidResult();
+      if (value === undefined || typeof value === "symbol" || typeof value === "function")
+        throw new InvalidResult();
       return value;
     });
     if (text.length > limit) return new ResultTooLarge({ limit });
