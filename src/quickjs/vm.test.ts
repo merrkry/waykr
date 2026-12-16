@@ -56,6 +56,7 @@ it.each([
   ["throw new Error('guest failure')", /guest failure/],
   ["return new Promise(()=>{})", /no pending host calls/],
   ["return {x:Infinity}", /JSON/],
+  ["return {x:new Uint8Array([42])}", /JSON/],
   ["return 1n", /[Bb]ig[Ii]nt/],
 ])("reports guest failure for %s", async (code, message) => {
   await expect(runVm(wasm, { code }, noCalls())).rejects.toThrow(message);

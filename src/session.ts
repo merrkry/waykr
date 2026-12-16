@@ -4,6 +4,7 @@ import type { ByteStream } from "./execution/io.js";
 import { captureImage, type ImageExecution } from "./image.js";
 import { makeProcessBackend, type Command, type ProcessExecution } from "./process/backend.js";
 import { quickjs, type QuickJSExecution, type Bindings } from "./quickjs/backend.js";
+import { executionBindings } from "./quickjs/executions.js";
 import type { Program } from "./quickjs/vm.js";
 
 export const makeSession = Effect.fn("makeSession")(function* (limits?: Limits) {
@@ -17,8 +18,15 @@ export const makeSession = Effect.fn("makeSession")(function* (limits?: Limits) 
   const readImage = (source: ByteStream, label = "readImage") =>
     supervisor.start(label, () => ({ execution: { kind: "image" }, run: captureImage(source) }));
 
-  const evaluate = (program: Program, bindings?: Bindings) =>
-    supervisor.start(program.code, quickjs(program, bindings));
+  function evaluate(program: Program, extra?: Bindings) {
+    const { memoryLimit } = program;
+    function start(child: Program) {
+      const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
+      return supervisor.start(child.code, quickjs(vm, bindings));
+    }
+    const bindings: Bindings = { ...extra, ...executionBindings(supervisor, start) };
+    return start(program);
+  }
   return { ...supervisor, spawn, readImage, evaluate };
 });
 

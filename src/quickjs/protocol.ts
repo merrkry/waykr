@@ -12,5 +12,5 @@ export interface WorkerInput {
 export type Message =
   | { type: "call"; request: Call }
   | { type: "output"; data: Uint8Array }
-  | { type: "complete"; value: Schema.Json }
+  | { type: "complete"; value: Schema.Json | Uint8Array }
   | { type: "failure"; name?: string; message: string };

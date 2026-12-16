@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Schema } from "effect";
 import { MAX_STACK_SIZE, QuickJS, type Deferred } from "quickjs-wasi";
+import { bootstrap } from "./prelude.js";
 
 let modulePromise: Promise<WebAssembly.Module> | undefined;
 export function loadWasm() {
@@ -21,7 +22,9 @@ export interface Call {
   args: Schema.Json[];
 }
 
-export type Reply = { id: number; value: Schema.Json } | { id: number; error: string };
+export type Reply =
+  | { id: number; value: Schema.Json; bytes?: Uint8Array }
+  | { id: number; error: string; name?: string; details?: Record<string, number> };
 
 interface Bridge {
   names: string[];
@@ -31,30 +34,11 @@ interface Bridge {
   interrupted(): boolean;
 }
 
-// Keep serialization in the guest. Host callbacks only receive strings, never
-// arbitrary guest objects whose getters could re-enter the VM.
-const bootstrap = `(async (code, input, names, call, output) => {
-  const {parse, stringify} = JSON
-  const encode = value => stringify(value, (_, v) => {
-    if (typeof v === "number" && !Number.isFinite(v) ||
-        typeof v === "undefined" || typeof v === "function" || typeof v === "symbol")
-      throw new TypeError("Expected a JSON value")
-    return v
-  })
-  for (const name of parse(names)) {
-    globalThis[name] = async (...args) => parse(await call(name, encode(args)))
-  }
-  globalThis.text = value => output(typeof value === "string" ? value : encode(value))
-  const AsyncFunction = (async () => {}).constructor
-  const value = await new AsyncFunction("input", code)(parse(input))
-  return value === undefined ? "null" : encode(value)
-})`;
-
 export async function runVm(
   wasm: WebAssembly.Module,
   program: Program,
   host: Bridge,
-): Promise<Schema.Json> {
+): Promise<Schema.Json | Uint8Array> {
   const pending = new Map<number, { promise: Deferred; bytes: number }>();
   let pendingBytes = 0;
   let nextId = 1;
@@ -110,8 +94,21 @@ export async function runVm(
     const { promise, bytes } = request;
     pendingBytes -= bytes;
     vm.withScope(() => {
-      if ("error" in reply) promise.reject(vm.newError(reply.error));
-      else promise.resolve(vm.newString(JSON.stringify(reply.value)));
+      if ("error" in reply) {
+        const error = vm.newError(reply.error);
+        if (reply.name) error.setProp("name", vm.newString(reply.name));
+        for (const [key, number] of Object.entries(reply.details ?? {})) {
+          error.setProp(key, vm.newNumber(number));
+        }
+        promise.reject(error);
+        return;
+      }
+      const metadata = vm.newString(JSON.stringify(reply.value));
+      if (!reply.bytes) return promise.resolve(metadata);
+      const result = vm.newObject();
+      result.setProp("metadata", metadata);
+      result.setProp("bytes", vm.newArrayBuffer(reply.bytes));
+      promise.resolve(result);
     });
   }
 
@@ -124,5 +121,5 @@ export async function runVm(
     throw failure;
   }
   using value = result.value;
-  return JSON.parse(value.toString());
+  return value.isArrayBuffer ? new Uint8Array(value.toArrayBuffer()) : JSON.parse(value.toString());
 }

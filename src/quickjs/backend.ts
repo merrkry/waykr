@@ -1,7 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { Cause, Effect, Exit, Queue, type Schema } from "effect";
 import type { ByteReader } from "../execution/io.js";
-import { json } from "../execution/result.js";
+import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
 import type { Message, WorkerInput } from "./protocol.js";
 import { loadWasm, type Call, type Program, type Reply } from "./vm.js";
@@ -11,8 +11,16 @@ export interface QuickJSExecution {
   readonly output: ByteReader;
 }
 
+// Keep binary data out of JSON. The guest receives it in the data field.
+export class WithBytes {
+  constructor(
+    readonly metadata: Schema.JsonObject,
+    readonly data: Uint8Array,
+  ) {}
+}
+
 export type Bindings = Readonly<
-  Record<string, (args: Schema.Json[]) => Effect.Effect<Schema.Json, Error>>
+  Record<string, (args: Schema.Json[]) => Effect.Effect<Schema.Json | WithBytes, Error>>
 >;
 
 const invoke = Effect.fnUntraced(function* (
@@ -22,12 +30,20 @@ const invoke = Effect.fnUntraced(function* (
   const binding = bindings[name];
   if (!binding || !Object.hasOwn(bindings, name)) return { id, error: "Unknown host function" };
   const exit = yield* Effect.exit(Effect.suspend(() => binding(args)));
-  if (Exit.isSuccess(exit)) return { id, value: exit.value };
+  if (Exit.isSuccess(exit)) {
+    const value = exit.value;
+    return value instanceof WithBytes
+      ? { id, value: value.metadata, bytes: value.data }
+      : { id, value };
+  }
   const error = Cause.squash(exit.cause);
-  return {
-    id,
-    error: error instanceof Error ? error.message || error.name : Cause.pretty(exit.cause),
-  };
+  if (!(error instanceof Error)) return { id, error: Cause.pretty(exit.cause) };
+  const details: Record<string, number> = {};
+  for (const key of ["id", "offset", "start", "limit"] as const) {
+    const value = Object.getOwnPropertyDescriptor(error, key)?.value;
+    if (typeof value === "number") details[key] = value;
+  }
+  return { id, name: error.name, error: error.message || error.name, details };
 });
 
 function launch(input: WorkerInput, inbox: Queue.Queue<Message>) {
@@ -82,7 +98,7 @@ export function quickjs(program: Program, bindings: Bindings = {}): Prepare<Quic
             Atomics.notify(slots, 0);
             break;
           case "complete":
-            return json(message.value);
+            return message.value instanceof Uint8Array ? bytes(message.value) : json(message.value);
           case "failure": {
             const error = new Error(message.message);
             if (message.name) error.name = message.name;
