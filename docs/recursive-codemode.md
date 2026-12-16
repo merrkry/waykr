@@ -33,16 +33,18 @@ The filter gets its own ID. A third program can use that ID to count the remaini
 
 An **execution** is a computation with a stable identity within a session. The harness supervises its lifetime across turns. The execution backend determines what runs and how it runs.
 
-**Initialize an execution** once. The supervisor assigns it an ID and starts it on the chosen backend. The backend keeps the computation alive as it waits for data.
+**Start an execution** once. The supervisor assigns it an ID and asks the chosen backend to run it.
 
-**Observe an execution** as often as needed. An observation reports the current state and available output within its own time and output budgets. When the budget runs out or a user message arrives, the harness can stop waiting while the execution continues.
+**Observe an execution** as often as needed. Each observation limits how long to wait and how much output to read. The harness can stop observing at any time while the execution continues.
+
+**Control an execution** through the operations its backend supports. The harness can supply input, route output to another execution or request cancellation.
 
 In the example, the harness can stop observing execution 42 to handle the new request. The filter can still wait for 42’s result. Once the matches and CI results arrive, the filter resumes without another round of inference.
 
 ## What an execution exposes
 
-An execution can accept **input**, produce **output** as it runs and respond to **control signals** such as a cancellation request. The backend determines which of these interactions it supports.
+While an execution runs, **input** and **output** carry data. **Control signals** can change how the execution proceeds or ask it to stop.
 
-A successful execution delivers a **result** that other executions can reuse. A short preview of the output leaves the full result intact.
+A completed execution can deliver a **result** that other executions can reuse, even if it failed. For example, a failed test run can return the list of failing tests. Limiting the output shown during observation leaves the result intact.
 
 An execution can also have **external side effects**. If it writes a report and returns the path, the path is the result. The file belongs to the outside world and can change independently.
