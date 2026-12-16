@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import { Deferred, Effect } from "effect";
+import { json } from "../../src/execution/result.js";
+import { makeSession, type SessionEvent } from "../../src/session.js";
+import { platform } from "../../src/platform.js";
+
+const scenario = Effect.gen(function* () {
+  const events: SessionEvent[] = [];
+  const pressure = yield* Deferred.make<void>();
+  const host = yield* makeSession(
+    { maxRunning: 2, maxRecords: 2, managementTimeoutMs: 500 },
+    (event) => {
+      events.push(event);
+      if (event.type === "capacityPressure") Deferred.doneUnsafe(pressure, Effect.void);
+    },
+  );
+  const blocker = yield* host.evaluate({ code: "while(true){}" });
+  const parent = yield* host.evaluate({
+    code: `
+    notify("starting")
+    const p = await bash("printf 42")
+    return p.output
+  `,
+  });
+  yield* Deferred.await(pressure);
+  assert.deepEqual(events, [
+    { type: "notification", id: parent, message: "starting" },
+    { type: "capacityPressure", limit: 2, waiting: [parent] },
+  ]);
+  const stuck = yield* host.manage('text("busy");while(true){}');
+  assert.equal((yield* Effect.flip(host.manage("return 1")))._tag, "ManagementBusy");
+  const expired = yield* host.result(stuck);
+  assert.partialDeepStrictEqual(expired, {
+    status: "failed",
+    error: { value: { name: "TimeoutError" } },
+  });
+  assert.equal((yield* host.next(stuck)).chunk, "busy");
+  const inspect = yield* host.manage("return [typeof spawn,typeof bash,(await list()).length]");
+  assert.deepEqual(yield* host.result(inspect), {
+    status: "succeeded",
+    value: json(["undefined", "undefined", 3]),
+  });
+  const cancel = yield* host.manage(`await execution(${blocker}).cancel()`);
+  yield* host.result(cancel);
+  assert.deepEqual(yield* host.result(parent), { status: "succeeded", value: json("42") });
+});
+
+await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
+console.log(process.versions.bun ? "bun" : "node");

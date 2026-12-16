@@ -12,6 +12,7 @@ for (const scenario of [
   "spawn",
   "sources",
   "python",
+  "management",
 ]) {
   it.live.each(["node", "bun"])(
     `%s runs the ${scenario} scenario`,

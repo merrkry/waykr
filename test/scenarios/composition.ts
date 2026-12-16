@@ -221,11 +221,17 @@ const scenario = Effect.gen(function* () {
   yield* Deferred.succeed(gate, 42);
   assert.equal(yield* run("return execution(input).result()", child.id), 42);
 
-  const tiny = yield* makeSession({ resultBytes: 64, historyBytes: 3, maxRunning: 1 });
+  const tiny = yield* makeSession({
+    resultBytes: 64,
+    historyBytes: 3,
+    maxRunning: 1,
+    maxQueued: 1,
+  });
   const constrained = yield* tiny.evaluate({
     code: `
     text("abcdef")
-    return spawn({runtime:"quickjs",code:"return 1"}).catch(e=>e.name)
+    const child = {runtime:"quickjs",code:"return 1"}
+    return Promise.race([spawn(child),spawn(child)]).catch(e=>e.name)
   `,
   });
   assert.deepEqual(yield* tiny.result(constrained), {

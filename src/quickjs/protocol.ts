@@ -12,6 +12,7 @@ export interface WorkerInput {
 export type Message =
   | { type: "call"; request: Call }
   | { type: "output"; data: Uint8Array }
+  | { type: "notify"; message: string }
   | { type: "image"; source: Schema.Json }
   | { type: "reference"; id: number }
   | { type: "complete"; value: Schema.Json | Uint8Array }

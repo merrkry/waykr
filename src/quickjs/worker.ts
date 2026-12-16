@@ -21,8 +21,15 @@ async function run(port: MessagePort, { wasm, program, names, slots }: WorkerInp
       call: (request) => post({ type: "call", request }),
       replies: replies(),
       interrupted: () => Atomics.load(slots, 0) < 0,
-      output(text, image) {
-        if (image) {
+      output(text, kind) {
+        if (kind === "notify") {
+          if (Buffer.byteLength(text) > 4096)
+            throw new RangeError("Notification exceeds 4096 bytes");
+          reserve();
+          post({ type: "notify", message: text });
+          return;
+        }
+        if (kind === "image") {
           if (Buffer.byteLength(text) > 16384) throw new RangeError("Image reference is too large");
           reserve();
           post({ type: "image", source: JSON.parse(text) });

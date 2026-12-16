@@ -94,8 +94,13 @@ function launch(input: WorkerInput, inbox: Queue.Queue<Message>) {
   };
 }
 
-export function quickjs(program: Program, bindings: Bindings = {}): Prepare<QuickJSExecution> {
-  return (open) => {
+export function quickjs(
+  program: Program,
+  bind: (id: number) => Bindings,
+  notify: (id: number, message: string) => void,
+): Prepare<QuickJSExecution> {
+  return (open, id) => {
+    const bindings = bind(id);
     const output = open();
     const run = Effect.gen(function* () {
       const wasm = yield* Effect.tryPromise(loadWasm);
@@ -111,9 +116,11 @@ export function quickjs(program: Program, bindings: Bindings = {}): Prepare<Quic
       for (;;) {
         const message = yield* Queue.take(inbox);
         switch (message.type) {
+          case "notify":
           case "image":
           case "output":
-            if (message.type === "image") {
+            if (message.type === "notify") notify(id, message.message);
+            else if (message.type === "image") {
               const source = yield* Schema.decodeUnknownEffect(ImageSource)(message.source);
               yield* Effect.try({
                 try: () => output.appendRecord({ type: "image", source }),

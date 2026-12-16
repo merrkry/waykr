@@ -15,7 +15,7 @@ function describe(id: number, stream: Output["stream"], history: ByteReader) {
   return { type: "output" as const, id, stream, byteLength: bytes, start, eof };
 }
 
-export function processTools(session: Host) {
+export function processTools(session: Host, parent?: number) {
   const snapshot = Effect.fnUntraced(function* (ref: Output) {
     const { until } = yield* session.output(ref);
     return { type: ref.type, id: ref.id, stream: ref.stream, until };
@@ -67,7 +67,7 @@ export function processTools(session: Host) {
       // The process can start before its input producer publishes a result.
       feed = Stream.unwrap(Effect.mapError(session.source(stdin), asInputError));
     } else if (stdin) feed = yield* session.source(stdin);
-    return yield* session.spawn({ executable, args, cwd, stdin: feed }, label);
+    return yield* session.spawn({ executable, args, cwd, stdin: feed }, label, parent);
   });
 
   const start = (command: string, options: typeof ProcessOptions.Type = {}) =>

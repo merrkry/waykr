@@ -1,4 +1,5 @@
 import { Cause, Clock, Data, Deferred, Effect, Exit, Scope, type Fiber } from "effect";
+import { makeAdmission, type Admission, type CapacityPressure } from "./admission.js";
 import { makeOutputConsumer, type Output, type NextOptions } from "./consumer.js";
 import { asInputError, makeHistory, type History } from "./history.js";
 import {
@@ -23,7 +24,7 @@ export class OutputExpired extends Data.TaggedError("OutputExpired")<{
 export class ResultExpired extends Data.TaggedError("ResultExpired")<{ id: number }> {}
 export class ExecutionRunning extends Data.TaggedError("ExecutionRunning")<{ id: number }> {}
 export class SessionClosed extends Data.TaggedError("SessionClosed") {}
-export class CapacityExceeded extends Data.TaggedError("CapacityExceeded") {}
+export { CapacityExceeded } from "./admission.js";
 
 export interface Execution {
   readonly kind: string;
@@ -36,10 +37,15 @@ export interface Launch<B extends Execution> {
   readonly onSettled?: () => void;
 }
 
-export type Prepare<B extends Execution> = (open: (limit?: number) => History) => Launch<B>;
+export type Prepare<B extends Execution> = (
+  open: (limit?: number) => History,
+  id: number,
+) => Launch<B>;
 
 const defaults = {
   maxRunning: 32,
+  maxQueued: 128,
+  managementTimeoutMs: 2000,
   maxRecords: 1024,
   maxResultBytes: 8 * 1024 * 1024,
   resultBytes: 64 * 1024 * 1024,
@@ -70,7 +76,10 @@ export interface Observation {
   maxBytes?: number;
 }
 
-export const makeSupervisor = <B extends Execution = Execution>(options: Limits = {}) =>
+export const makeSupervisor = <B extends Execution = Execution>(
+  options: Limits = {},
+  onPressure: (event: CapacityPressure) => void = () => {},
+) =>
   Effect.gen(function* () {
     const limits = { ...defaults, ...options };
     for (const [name, value] of Object.entries(limits)) {
@@ -85,7 +94,11 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
     const results = new Map<number, StoredResult>();
     let resultBytes = 0;
     let nextId = 1;
-    let launching = 0;
+    const slots = makeAdmission(
+      Math.min(limits.maxRunning, limits.maxRecords),
+      limits.maxQueued,
+      onPressure,
+    );
     const closed = () => session.state._tag === "Closed";
 
     function dropResult(id: number) {
@@ -124,12 +137,13 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       return yield* new UnknownExecution({ id });
     });
 
-    function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>) {
+    function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, mode: Admission) {
       if (entry.state.status !== "running") return;
       const { done } = entry.state;
       // Closing a channel can immediately resume a waiting consumer. Publish
       // the terminal state and result before waking it.
       const closeChannels = () => {
+        slots.release(mode);
         for (const channel of entry.channels) channel.end();
       };
       if (!entries.has(entry.id)) {
@@ -156,31 +170,50 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
       Deferred.doneUnsafe(done, Effect.succeed(stored));
     }
 
-    const start = Effect.fnUntraced(function* (label: string, prepare: Prepare<B>) {
+    const start = Effect.fnUntraced(function* (
+      label: string,
+      prepare: Prepare<B>,
+      mode: Admission = "normal",
+    ) {
       if (closed()) return yield* new SessionClosed();
-      const running = entries.size - completed.size + launching;
-      if (running >= Math.min(limits.maxRunning, limits.maxRecords))
-        return yield* new CapacityExceeded();
-
+      yield* slots.acquire(mode);
+      if (closed()) {
+        slots.release(mode);
+        return yield* new SessionClosed();
+      }
+      const id = nextId++;
       const channels: History[] = [];
-      const { execution, run, onSettled } = prepare((limit) => {
-        const channel = open(limit);
-        channels.push(channel);
-        return channel;
-      });
-      // Reserve capacity across the fork even if the submitting fiber yields.
-      launching++;
-      const fiber = yield* Effect.forkIn(Effect.scoped(run), workers);
-      launching--;
+      const prepared = yield* Effect.exit(
+        Effect.sync(() =>
+          prepare((limit) => {
+            const channel = open(limit);
+            channels.push(channel);
+            return channel;
+          }, id),
+        ),
+      );
+      if (Exit.isFailure(prepared)) {
+        for (const channel of channels) channel.dispose();
+        slots.release(mode);
+        return yield* Effect.failCause(prepared.cause);
+      }
+      const { execution, run, onSettled } = prepared.value;
+      const task = Effect.scoped(run);
+      const fiber = yield* Effect.forkIn(
+        mode === "management" ? Effect.timeout(task, limits.managementTimeoutMs) : task,
+        workers,
+      );
       if (closed()) {
         fiber.addObserver(() => {
           for (const channel of channels) channel.dispose();
+          slots.release(mode);
           onSettled?.();
         });
         return yield* new SessionClosed();
       }
-      if (entries.size >= limits.maxRecords) forget(completed.values().next().value!);
-      const id = nextId++;
+      // Reserve space for the management record even when all other records are live.
+      const records = limits.maxRecords + Number(slots.managing());
+      while (entries.size >= records) forget(completed.values().next().value!);
       const entry: Entry<B> = {
         id,
         // A substring can keep the entire source program alive.
@@ -194,10 +227,9 @@ export const makeSupervisor = <B extends Execution = Execution>(options: Limits 
         try {
           onSettled?.();
         } catch (error) {
-          settle(entry, Exit.die(error));
-          return;
+          exit = Exit.die(error);
         }
-        settle(entry, exit);
+        settle(entry, exit, mode);
       });
       return id;
     }, Effect.uninterruptible);

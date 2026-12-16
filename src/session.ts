@@ -1,4 +1,5 @@
 import { Effect, FileSystem, Stream } from "effect";
+import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { invalid } from "./execution/history.js";
 import { makeSupervisor, OutputExpired, type Limits } from "./execution/supervisor.js";
@@ -6,14 +7,25 @@ import { processTools } from "./quickjs/process.js";
 import { processBindings } from "./quickjs/bash.js";
 import { makeProcessBackend, type Command, type ProcessExecution } from "./process/backend.js";
 import { quickjs, type QuickJSExecution, type Bindings } from "./quickjs/backend.js";
-import { executionBindings } from "./quickjs/executions.js";
+import { executionBindings, managementBindings } from "./quickjs/executions.js";
 import type { Program } from "./quickjs/vm.js";
 
-const makeHost = Effect.fnUntraced(function* (limits?: Limits) {
-  const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(limits);
+export type SessionEvent = CapacityPressure | { type: "notification"; id: number; message: string };
+type Publish = (event: SessionEvent) => void;
+
+const makeHost = Effect.fnUntraced(function* (limits: Limits, publish: Publish) {
+  const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(limits, publish);
   const process = yield* makeProcessBackend();
-  const spawn = Effect.fnUntraced(function* (command: Command, label: string = command.executable) {
-    return yield* supervisor.start(label, yield* process(command));
+  const spawn = Effect.fnUntraced(function* (
+    command: Command,
+    label: string = command.executable,
+    parent?: number,
+  ) {
+    return yield* supervisor.start(
+      label,
+      yield* process(command),
+      parent === undefined ? "normal" : { parent },
+    );
   });
   const fs = yield* FileSystem.FileSystem;
   const output = Effect.fnUntraced(function* (ref: OutputSource) {
@@ -45,25 +57,42 @@ const makeHost = Effect.fnUntraced(function* (limits?: Limits) {
 
 export type Host = Effect.Success<ReturnType<typeof makeHost>>;
 
-export const makeSession = Effect.fn("makeSession")(function* (limits?: Limits) {
-  const host = yield* makeHost(limits);
-  const tools = processTools(host);
-  const processes = processBindings(tools);
+export const makeSession = Effect.fn("makeSession")(function* (
+  limits: Limits = {},
+  publish: Publish = () => {},
+) {
+  const host = yield* makeHost(limits, publish);
+
+  const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
   function evaluate(program: Program, extra?: Bindings) {
     const { memoryLimit } = program;
-    function start(child: Program) {
+    function start(child: Program, parent?: number): Effect.Effect<number, Error> {
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
-      return host.start(child.code, quickjs(vm, bindings));
+      const bind = (id: number) => {
+        const tools = processTools(host, id);
+        return {
+          ...extra,
+          ...processBindings(tools),
+          ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
+        };
+      };
+      return host.start(
+        child.code,
+        quickjs(vm, bind, notify),
+        parent === undefined ? "normal" : { parent },
+      );
     }
-    const bindings: Bindings = {
-      ...extra,
-      ...processes,
-      ...executionBindings(host, start, tools.spawn),
-    };
     return start(program);
   }
-  return { ...host, evaluate };
+
+  const manage = (code: string) =>
+    host.start(
+      code,
+      quickjs({ code }, () => managementBindings(host), notify),
+      "management",
+    );
+  return { ...host, evaluate, manage };
 });
 
 export type Session = Effect.Success<ReturnType<typeof makeSession>>;

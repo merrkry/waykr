@@ -114,7 +114,11 @@ export const bootstrap = `(async (code, input, names, call, output) => {
   globalThis.image = source => {
     if (source?.type === "output" && source.until === undefined)
       throw new TypeError("Use image(await snapshot(stream)) for process output")
-    output(encode(source), true)
+    output(encode(source), "image")
+  }
+  globalThis.notify = message => {
+    if (typeof message !== "string") throw new TypeError("Expected a notification string")
+    output(message, "notify")
   }
   globalThis.text = value => output(typeof value === "string" ? value : encode(value))
   const AsyncFunction = (async () => {}).constructor

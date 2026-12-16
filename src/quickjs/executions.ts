@@ -83,6 +83,12 @@ export function executionBindings(
           });
         }),
     ),
+    ...managementBindings(host),
+  };
+}
+
+export function managementBindings(host: Host): Bindings {
+  return {
     "execution.outcome": binding(IdArgs, ([id]) =>
       Effect.map(host.result(id), (result) => {
         if (result.status === "cancelled") return result;

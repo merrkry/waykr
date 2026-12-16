@@ -350,3 +350,35 @@ it.effect("finishes cleanup before delivery and rejects invalid JSON without sto
     expect(yield* Effect.flip(s.result(id))).toBeInstanceOf(InvalidResult);
   }),
 );
+
+it.effect(
+  "reports sustained contention once and admits queued children in order after cleanup",
+  () =>
+    Effect.gen(function* () {
+      const events: unknown[] = [];
+      const s = yield* makeSupervisor({ maxRunning: 1 }, (event) => events.push(event));
+      const a = yield* s.start("a", task(Effect.never));
+      const enqueue = (parent: number) =>
+        Effect.forkChild(s.start("child", task(Effect.never), { parent }), {
+          startImmediately: true,
+        });
+      const first = yield* enqueue(10);
+      const second = yield* enqueue(20);
+      yield* TestClock.adjust(999);
+      expect(events).toEqual([]);
+      yield* TestClock.adjust(5000);
+      expect(events).toEqual([{ type: "capacityPressure", limit: 1, waiting: [10, 20] }]);
+      yield* s.cancel(a);
+      const b = yield* Fiber.join(first);
+      expect((yield* s.list()).map((x) => x.status)).toEqual(["cancelled", "running"]);
+      yield* s.cancel(b);
+      const c = yield* Fiber.join(second);
+      const abandoned = yield* enqueue(30);
+      yield* Fiber.interrupt(abandoned);
+      yield* TestClock.adjust(2000);
+      expect(events).toHaveLength(1);
+      yield* s.cancel(c);
+      yield* s.result(c);
+      expect(yield* s.start("new", task(Effect.never))).toBe(c + 1);
+    }),
+);
