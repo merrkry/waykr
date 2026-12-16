@@ -20,7 +20,7 @@ const scenario = Effect.gen(function* () {
 
   const lost = yield* session.evaluate({
     code: `
-    const p = await bash("cat", {stdin: {type:"interactive"}, yieldMs: 0})
+    const p = await bash("cat", {stdin: {type:"interactive"}, waitMs: 0})
     if (p.status !== "running" || "output" in p) throw Error("expected pending")
     throw Error("lost ID")
   `,
@@ -77,7 +77,7 @@ const scenario = Effect.gen(function* () {
   assert.equal(new TextDecoder().decode(clipped.output?.data), "600");
   assert.equal(clipped.output?.eof, false);
 
-  const invalid = yield* session.evaluate({ code: 'await bash("false", { yieldMs: -1 })' });
+  const invalid = yield* session.evaluate({ code: 'await bash("false", { waitMs: -1 })' });
   assert.equal((yield* session.result(invalid)).status, "failed");
   assert.equal(yield* run('return (await list()).some(p => p.label === "false")'), false);
 
@@ -213,7 +213,7 @@ const scenario = Effect.gen(function* () {
 
   const live = yield* session.evaluate({
     code: `
-    const p = await bash("echo $$; exec cat", {stdin: {type:"interactive"},yieldMs:0})
+    const p = await bash("echo $$; exec cat", {stdin: {type:"interactive"},waitMs:0})
     return Number((await bash("head -n 1", {stdin:p.stdout})).output)
   `,
   });

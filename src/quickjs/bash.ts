@@ -6,7 +6,7 @@ import { Next, ProcessOptions } from "./executions.js";
 import type { processTools } from "./process.js";
 
 const Bash = Schema.Struct({
-  yieldMs: Schema.optionalKey(Schema.Natural),
+  waitMs: Schema.optionalKey(Schema.Natural),
   ...ProcessOptions.fields,
 });
 const Read = Schema.Struct({
@@ -18,7 +18,7 @@ const Read = Schema.Struct({
 export function processBindings(sh: ReturnType<typeof processTools>): Bindings {
   return {
     bash: binding(Schema.Tuple([Schema.String, Schema.optionalKey(Bash)]), ([command, options]) =>
-      Effect.flatMap(sh.start(command, options), (id) => sh.initial(id, options?.yieldMs)),
+      Effect.flatMap(sh.start(command, options), (id) => sh.initial(id, options?.waitMs)),
     ),
     "execution.read": binding(
       Schema.Tuple([OutputSource, Schema.Natural, Next]),

@@ -35,7 +35,7 @@ const scenario = Effect.gen(function* () {
   // otherwise have no guaranteed ordering relative to one another.
   const mixed = yield* run(`
     const p = await bash("printf out; exec 1>&-; read -r line; printf err >&2; exec 2>&-; read -r line", {
-      stdin: { type: "interactive" }, yieldMs: 0
+      stdin: { type: "interactive" }, waitMs: 0
     })
     const reader = p.combined.reader()
     const first = await reader.read()
@@ -66,7 +66,7 @@ const scenario = Effect.gen(function* () {
   );
 
   const server = yield* run(`
-    const p = await bash("printf ready; cat; exit 9", {stdin:{type:"interactive"},yieldMs:0})
+    const p = await bash("printf ready; cat; exit 9", {stdin:{type:"interactive"},waitMs:0})
     const startup = p.chunk || (await p.next()).chunk
     if (startup !== "ready") throw Error(startup)
     return p.id
