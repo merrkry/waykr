@@ -141,7 +141,11 @@ export const bootstrap = `(async (code, input, names, call, output) => {
     if (typeof message !== "string") throw new TypeError("Expected a notification string")
     output(message, "notify")
   }
-  globalThis.text = value => output(typeof value === "string" ? value : encode(value))
+  globalThis.text = value => {
+    if (value === undefined)
+      throw new TypeError("text() received undefined. If a command is still running, use return await list() to find its process ID, then return execution(id) to see its output.")
+    output(typeof value === "string" ? value : encode(value))
+  }
   const AsyncFunction = (async () => {}).constructor
   const value = await new AsyncFunction("input", code)(parse(input))
   if (handles.has(value)) return value.id

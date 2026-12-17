@@ -7,11 +7,23 @@ const guide = String.raw`## Recursive Codemode
 
 An execution is a running or completed computation with an ID in this session. Each exec starts one by running your code as the body of an async function in a fresh QuickJS environment. Each script or process it starts gets its own ID. A later script can use any of them, even while they run.
 
-## Run a command and see its output
+## Run a command
+
+To see output and exit status, return the process handle directly. This works for quick commands and long builds.
 
     return bash("git status --short")
 
-Return the handle directly to see output and status. If the reply says running, use its continueWith code in another exec to see more output without restarting the work. Here is how to continue ID 42.
+To use the full output in JavaScript, wait for the stream to close.
+
+    const p = await bash("make test")
+    const output = await p.combined.text()
+    return {status: await p.result(), tail: output.slice(-2000)}
+
+await bash(command) waits only for the initial update. If the command is still running or the output is truncated, p.output is undefined. Use return p to display the command in either case.
+
+## Continue running work
+
+If a reply says running, copy its continueWith code into another exec. This reads more output without restarting the work. For ID 42, run this code.
 
     return execution(42)
 
@@ -38,10 +50,7 @@ Use execution(id).result() to wait for a value in code, even when the previous c
 
 ## Work with a process
 
-With const p = await bash(command), p.chunk holds the initial output. p.output exists only when that output is complete. For later updates, return await p.next() directly to keep optional fields omitted. To process all stdout, wait for EOF.
-
-    const p = await bash("git status --short")
-    return (await p.stdout.text()).split("\n").filter(Boolean)
+For incremental reads in code, bash gives you the first chunk as p.chunk. For later updates use return await p.next() directly. The update only includes exitCode after a normal process exit.
 
 spawn returns a handle as soon as the job starts. For a process, await p.result() gives {exitCode} or {signal}. A nonzero exit code is a normal result. Read retained output by process ID with await execution(id).stdout.text() or .json() up to 1 MiB.
 

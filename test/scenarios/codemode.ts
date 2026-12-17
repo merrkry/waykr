@@ -22,13 +22,12 @@ const scenario = Effect.gen(function* () {
     code: `
     const p = await bash("cat", {stdin: {type:"interactive"}, waitMs: 0})
     if (p.status !== "running" || "output" in p) throw Error("expected pending")
-    throw Error("lost ID")
+    text(p.output)
   `,
   });
-  assert.deepEqual(yield* session.result(lost), {
-    status: "failed",
-    error: json({ name: "Error", message: "lost ID" }),
-  });
+  const failure = yield* session.result(lost);
+  assert.equal(failure.status, "failed");
+  assert.match(JSON.stringify(failure.error), /text\(\).*undefined.*list\(\).*execution\(id\)/);
   assert.equal(
     yield* run(`
     const {id} = (await list()).find(x=>x.kind==="process")
