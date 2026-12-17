@@ -19,7 +19,7 @@ To use the full output in JavaScript, wait for the stream to close.
     const output = await p.combined.text()
     return {status: await p.result(), tail: output.slice(-2000)}
 
-await bash(command) waits only for the initial update. If the command is still running or the output is truncated, p.output is undefined. Use return p to display the command in either case.
+await bash(command) waits up to one second by default. Its initial fields stay frozen, even after the command finishes. Return the handle itself to follow a running command.
 
 ## Continue running work
 

@@ -58,11 +58,10 @@ Both default to 4096 bytes. next waits up to 1000 ms for output by default. obse
     declarations: `// The child script receives input as a local variable.
 declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
 // bash waitMs controls only the initial wait inside the script (default 1000 ms).
-// bash consumes the first combined update. chunk holds output (complete) or
-// preview (partial). Returning a handle uses a separate cursor.
+// bash consumes the first combined chunk. Return the handle to display the command.
 type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
 declare function bash(command: string, options?: Options & {waitMs?: number}):
-  Promise<ProcessJob & Update & ({output: string} | {preview: string})>
+  Promise<ProcessJob & Update>
 declare function spawn(spec: Options & {runtime: "process", executable: string, args?: string[]}): Promise<ProcessJob>
 declare function write(id: number, text: string): Promise<null>
 declare function close(id: number): Promise<null>
@@ -75,6 +74,12 @@ interface ProcessJob extends Job<{exitCode: number} | {signal: string}> {
     details: String.raw`spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
 For a process, stdin defaults to closed. A string or Source sends data then EOF. With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id).
 Use await p.stdout.json() for complete JSON. p.next() reads combined output. For bash, check p.chunk before calling next() since bash already consumed it.`,
+  },
+  {
+    names: "bash preview BashInitialUpdate",
+    lookupOnly: true,
+    declarations: `type BashInitialUpdate = ProcessJob & Update & ({output: string} | {preview: string})`,
+    details: `The handle from await bash(command) includes this initial update. Only a complete, lossless inline result has output. Otherwise preview holds the first chunk. Both are snapshots. Use await p.combined.text() to read the full command output after EOF.`,
   },
   {
     names: "file Source Output reader read cursor snapshot bytes json text FileSource",

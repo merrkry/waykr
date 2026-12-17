@@ -18,6 +18,12 @@ const scenario = Effect.gen(function* () {
     return outcome.value.value;
   });
 
+  assert.match(
+    String(yield* run('return api("bash")')),
+    /\{output: string\} \| \{preview: string\}/,
+  );
+  assert.match(String(yield* run('return api("Output")')), /interface Output/);
+
   const lost = yield* session.evaluate({
     code: `
     const p = await bash("cat", {stdin: {type:"interactive"}, waitMs: 0})
