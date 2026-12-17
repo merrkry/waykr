@@ -149,7 +149,7 @@ const scenario = Effect.gen(function* () {
     ["one", false, { type: "image", source: { type: "file", path: "pixel" } }, "two", true, 3],
   );
 
-  const tiny = yield* makeSession({ historyBytes: 32768 });
+  const tiny = yield* makeSession({ historyBytes: 32_768 });
   const noisy = yield* tiny.spawn({ executable: "bash", args: ["-c", "head -c 100000 /dev/zero"] });
   yield* tiny.result(noisy);
   const check = yield* tiny.evaluate({

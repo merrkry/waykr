@@ -1,7 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { bytes, json, InvalidResult, ResultTooLarge, type Payload } from "./result.js";
+import { bytes, json, InvalidResult, ResultTooLarge } from "./result.js";
+import type { Payload } from "./result.js";
 import {
   CapacityExceeded,
   ExecutionExpired,
@@ -10,9 +11,8 @@ import {
   ResultExpired,
   SessionClosed,
   UnknownExecution,
-  type Launch,
-  type Execution,
 } from "./supervisor.js";
+import type { Launch, Execution } from "./supervisor.js";
 
 const task = (run: Launch<Execution>["run"]) => () => ({ execution: { kind: "task" }, run });
 
@@ -44,7 +44,9 @@ it.effect("discovers work after its launcher fails and an observation is interru
     const launcher = yield* Effect.forkChild(Effect.scoped(launch));
     expect(yield* Effect.flip(Fiber.join(launcher))).toBe("lost id");
     const [report] = yield* s.list();
-    if (!report) throw new Error("Missing execution");
+    if (!report) {
+      throw new Error("Missing execution");
+    }
     expect(report).toMatchObject({ label: "report", kind: "task", status: "running" });
     const waiter = yield* Effect.scoped(
       Effect.forkScoped(s.observe(report.id, { waitMs: 1000 }), { startImmediately: true }),
@@ -182,7 +184,9 @@ it.effect("isolates producer and reader mutations for both JSON and bytes", () =
     const id = yield* s.start("json", task(Effect.succeed(json(original))));
     const first = yield* s.result(id);
     original.values.push(2);
-    if (first.status !== "succeeded") throw new Error("Missing result");
+    if (first.status !== "succeeded") {
+      throw new Error("Missing result");
+    }
     expect(first.value).toEqual(json({ values: [1] }));
     const reader = first.value.value;
     if (
@@ -190,16 +194,18 @@ it.effect("isolates producer and reader mutations for both JSON and bytes", () =
       typeof reader !== "object" ||
       !("values" in reader) ||
       !Array.isArray(reader.values)
-    )
+    ) {
       throw new Error("Missing JSON array");
+    }
     reader.values.push(3);
     expect(yield* s.result(id)).toEqual({ status: "succeeded", value: json({ values: [1] }) });
     const data = Buffer.from([1, 2]);
     const binary = yield* s.start("bytes", task(Effect.succeed(bytes(data))));
     const result = yield* s.result(binary);
     data[0] = 3;
-    if (result.status !== "succeeded" || result.value.type !== "bytes")
+    if (result.status !== "succeeded" || result.value.type !== "bytes") {
       throw new Error("Missing bytes");
+    }
     expect(result.value.value[0]).toBe(1);
     result.value.value[1] = 4;
     expect(yield* s.result(binary)).toEqual({
@@ -372,7 +378,7 @@ it.effect(
   "reports sustained contention once and admits queued children in order after cleanup",
   () =>
     Effect.gen(function* () {
-      const events: unknown[] = [];
+      const events: Array<unknown> = [];
       const s = yield* makeSupervisor({ maxRunning: 1 }, (event) => events.push(event));
       const a = yield* s.start("a", task(Effect.never));
       const enqueue = (parent: number) =>

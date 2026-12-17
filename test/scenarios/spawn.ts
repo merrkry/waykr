@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { Deferred, Effect, FileSystem, type Schema } from "effect";
+import { Deferred, Effect, FileSystem } from "effect";
+import type { Schema } from "effect";
 import { json } from "../../src/execution/result.js";
 import { platform } from "../../src/platform.js";
 import { makeSession } from "../../src/session.js";

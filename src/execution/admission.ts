@@ -6,7 +6,7 @@ export class ManagementBusy extends Data.TaggedError("ManagementBusy") {}
 export interface CapacityPressure {
   type: "capacityPressure";
   limit: number;
-  waiting: number[];
+  waiting: Array<number>;
 }
 
 export type Admission = "normal" | "management" | { parent: number };
@@ -19,15 +19,20 @@ export function makeAdmission(limit: number, onPressure: (event: CapacityPressur
 
   function wake() {
     const first = waiting.keys().next().value;
-    if (!first) reported = false;
-    else if (running < limit) Deferred.doneUnsafe(first, Effect.void);
+    if (!first) {
+      reported = false;
+    } else if (running < limit) {
+      Deferred.doneUnsafe(first, Effect.void);
+    }
   }
 
   // The head keeps its place until it takes the slot or is interrupted.
   // Normal submissions cannot jump ahead of children already in the queue.
   const acquire = Effect.fnUntraced(function* (mode: Admission) {
     if (mode === "management") {
-      if (managing) return yield* new ManagementBusy();
+      if (managing) {
+        return yield* new ManagementBusy();
+      }
       managing = true;
       return;
     }
@@ -35,7 +40,9 @@ export function makeAdmission(limit: number, onPressure: (event: CapacityPressur
       running++;
       return;
     }
-    if (mode === "normal") return yield* new CapacityExceeded();
+    if (mode === "normal") {
+      return yield* new CapacityExceeded();
+    }
     const ready = Deferred.makeUnsafe<void>();
     waiting.set(ready, mode.parent);
     yield* Effect.gen(function* () {
@@ -59,8 +66,9 @@ export function makeAdmission(limit: number, onPressure: (event: CapacityPressur
   });
 
   function release(mode: Admission) {
-    if (mode === "management") managing = false;
-    else {
+    if (mode === "management") {
+      managing = false;
+    } else {
       running--;
       wake();
     }

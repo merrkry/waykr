@@ -1,4 +1,6 @@
-import { Cause, Data, Exit, Option, type Schema } from "effect";
+import { Cause, Data, Exit, Option } from "effect";
+import type { Schema } from "effect";
+import { parseJson } from "../json.js";
 
 export type Payload =
   | { readonly type: "execution"; readonly value: number }
@@ -36,6 +38,20 @@ function failure(cause: Cause.Cause<Failure>): Payload {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+function restore(type: Payload["type"], data: Uint8Array): Payload {
+  if (type === "bytes") {
+    return bytes(data.slice());
+  }
+  const value = parseJson(decoder.decode(data));
+  if (type === "json") {
+    return json(value);
+  }
+  if (typeof value !== "number") {
+    throw new InvalidResult();
+  }
+  return { type, value };
+}
+
 // Keep a private copy. Neither the producer nor a reader owns the retained bytes.
 function store(
   status: "succeeded" | "failed",
@@ -46,8 +62,7 @@ function store(
     status,
     size: data.byteLength,
     read() {
-      const payload: Payload =
-        type === "bytes" ? bytes(data.slice()) : { type, value: JSON.parse(decoder.decode(data)) };
+      const payload = restore(type, data);
       return status === "succeeded" ? { status, value: payload } : { status, error: payload };
     },
   };
@@ -64,21 +79,34 @@ export function storeResult(exit: Exit.Exit<Payload, Failure>, limit: number) {
   try {
     const payload = Exit.isSuccess(exit) ? exit.value : failure(exit.cause);
     const status = Exit.isSuccess(exit) ? "succeeded" : "failed";
-    if (payload.type === "execution" && (!Number.isSafeInteger(payload.value) || payload.value < 1))
+    if (
+      payload.type === "execution" &&
+      (!Number.isSafeInteger(payload.value) || payload.value < 1)
+    ) {
       return new InvalidResult();
+    }
     if (payload.type === "bytes") {
-      if (payload.value.byteLength > limit) return new ResultTooLarge({ limit });
+      if (payload.value.byteLength > limit) {
+        return new ResultTooLarge({ limit });
+      }
       return store(status, payload.type, new Uint8Array(payload.value));
     }
-    const text = JSON.stringify(payload.value, (_, value) => {
-      if (typeof value === "number" && !Number.isFinite(value)) throw new InvalidResult();
-      if (value === undefined || typeof value === "symbol" || typeof value === "function")
+    const text = JSON.stringify(payload.value, (_, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) {
         throw new InvalidResult();
+      }
+      if (value === undefined || typeof value === "symbol" || typeof value === "function") {
+        throw new InvalidResult();
+      }
       return value;
     });
-    if (text.length > limit) return new ResultTooLarge({ limit });
+    if (text.length > limit) {
+      return new ResultTooLarge({ limit });
+    }
     const data = encoder.encode(text);
-    if (data.length > limit) return new ResultTooLarge({ limit });
+    if (data.length > limit) {
+      return new ResultTooLarge({ limit });
+    }
     return store(status, payload.type, data);
   } catch {
     return new InvalidResult();

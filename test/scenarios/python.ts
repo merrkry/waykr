@@ -31,7 +31,7 @@ const scenario = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
   yield* fs.copyFile("test/scenarios/correlate.py", dir + "/correlate.py");
-  const git = (...args: string[]) =>
+  const git = (...args: Array<string>) =>
     execFileSync("git", args, {
       cwd: dir,
       env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },

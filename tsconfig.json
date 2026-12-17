@@ -13,5 +13,5 @@
     "outDir": "dist",
     "declaration": true
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "oxlint.config.ts"]
 }

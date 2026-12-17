@@ -76,7 +76,7 @@ const scenario = Effect.gen(function* () {
   });
   assert.deepEqual(yield* session.result(large), {
     status: "succeeded",
-    value: json("0".repeat(60000)),
+    value: json("0".repeat(60_000)),
   });
   const clipped = yield* session.observe(large, { maxBytes: 3 });
   assert.equal(new TextDecoder().decode(clipped.output?.data), "600");

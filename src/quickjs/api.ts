@@ -134,8 +134,7 @@ declare function notify(message: string): void               // note for the nex
 ];
 
 export const declarations = topics
-  .filter((topic) => !topic.lookupOnly)
-  .map((topic) => topic.declarations)
+  .flatMap((topic) => (topic.lookupOnly ? [] : [topic.declarations]))
   .join("\n\n");
 const names = [...new Set(topics.flatMap((topic) => topic.names.split(" ")))].sort();
 const index = names.join(", ");
@@ -143,8 +142,9 @@ const help = new Map(
   names.map((name) => [
     name.toLowerCase(),
     topics
-      .filter((topic) => topic.names.split(" ").includes(name))
-      .map((topic) => topic.declarations + "\n\n" + topic.details)
+      .flatMap((topic) =>
+        topic.names.split(" ").includes(name) ? [topic.declarations + "\n\n" + topic.details] : [],
+      )
       .join("\n\n"),
   ]),
 );
@@ -163,10 +163,16 @@ export function apiBinding(executionId: number, record?: RecordQuery) {
   return binding(
     Schema.Tuple([Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256)))]),
     ([query = ""]) => {
-      const name = query.trim().replace(/\(\)$/, "").split(".").at(-1)!.toLowerCase();
-      const match = query.trim() ? help.get(name) : index;
+      const key = query.trim();
+      const name = key
+        .slice(key.lastIndexOf(".") + 1)
+        .replace(/\(\)$/, "")
+        .toLowerCase();
+      const match = key ? help.get(name) : index;
       const answer = match ?? "No matching built-in. Try one of these names.\n" + index;
-      if (!record) return Effect.succeed(answer);
+      if (!record) {
+        return Effect.succeed(answer);
+      }
       return Effect.as(
         record({
           type: "apiQuery",

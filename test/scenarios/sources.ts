@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { Effect, FileSystem, type Schema } from "effect";
+import { Effect, FileSystem } from "effect";
+import type { Schema } from "effect";
 import { platform } from "../../src/platform.js";
 import { makeSession } from "../../src/session.js";
 
@@ -45,7 +46,7 @@ const scenario = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
   const path = dir + "/data.json";
-  const json = JSON.stringify({ message: "文".repeat(22000) });
+  const json = JSON.stringify({ message: "文".repeat(22_000) });
   yield* fs.writeFileString(path, json);
   assert.deepEqual(
     yield* run(
@@ -58,7 +59,7 @@ const scenario = Effect.gen(function* () {
   `,
       path,
     ),
-    [22000, true, Buffer.byteLength(json)],
+    [22_000, true, Buffer.byteLength(json)],
   );
 
   assert.deepEqual(

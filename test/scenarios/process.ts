@@ -16,7 +16,7 @@ const scenario = Effect.gen(function* () {
   const first = yield* session.observe(raw, { maxBytes: 5 });
   assert.equal(new TextDecoder().decode(first.output?.data), "$HOME");
   assert.equal(first.output?.eof, false);
-  const rest = yield* session.observe(raw, { offset: first.output!.next });
+  const rest = yield* session.observe(raw, { offset: first.output.next });
   assert.equal(new TextDecoder().decode(rest.output?.data), "; echo literal");
   assert.equal(rest.output?.eof, true);
   yield* session.release(raw);
@@ -63,7 +63,7 @@ const scenario = Effect.gen(function* () {
   assert.equal(pending.status, "running");
   assert.equal(new TextDecoder().decode(pending.output?.data), "re");
   assert.equal((yield* session.list()).find((item) => item.id === id)?.status, "running");
-  assert.match(String(yield* Effect.flip(sh.write(id, "a".repeat(65537)))), /65536/);
+  assert.match(String(yield* Effect.flip(sh.write(id, "a".repeat(65_537)))), /65536/);
   const frozen = yield* sh.snapshot(stdout);
   assert.equal((yield* run("cat", { stdin: frozen })).output, "ready");
   const follower = yield* sh.start("cat", { stdin: stdout });
@@ -91,7 +91,7 @@ const scenario = Effect.gen(function* () {
     assert.match(String(yield* Effect.flip(sh.start("cat", { stdin: channel }))), /expired/);
   }
 
-  const limited = processTools(yield* makeSession({ historyBytes: 32768 }));
+  const limited = processTools(yield* makeSession({ historyBytes: 32_768 }));
   const bigId = yield* limited.start("head -c 100000 /dev/zero");
   const big = yield* limited.initial(bigId, 3000);
   assert.ok("stdout" in big && big.stdout.start > 0);

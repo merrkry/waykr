@@ -1,14 +1,13 @@
-import { Cause, Clock, Data, Deferred, Effect, Exit, Scope, type Fiber } from "effect";
-import { makeAdmission, type Admission, type CapacityPressure } from "./admission.js";
-import { makeOutputConsumer, type Output, type NextOptions } from "./consumer.js";
-import { asInputError, makeHistory, type History } from "./history.js";
-import {
-  storeResult,
-  type InvalidResult,
-  type Payload,
-  type ResultTooLarge,
-  type StoredResult,
-} from "./result.js";
+import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope } from "effect";
+import type { Fiber } from "effect";
+import { makeAdmission } from "./admission.js";
+import type { Admission, CapacityPressure } from "./admission.js";
+import { makeOutputConsumer } from "./consumer.js";
+import type { Output, NextOptions } from "./consumer.js";
+import { asInputError, makeHistory } from "./history.js";
+import type { History } from "./history.js";
+import { storeResult } from "./result.js";
+import type { InvalidResult, Payload, ResultTooLarge, StoredResult } from "./result.js";
 
 export class UnknownExecution extends Data.TaggedError("UnknownExecution")<{ id: number }> {}
 export class ExecutionExpired extends Data.TaggedError("ExecutionExpired")<{ id: number }> {}
@@ -65,7 +64,7 @@ interface Entry<B extends Execution> {
   id: number;
   label: string;
   execution: B;
-  channels: History[];
+  channels: Array<History>;
   state: State;
 }
 
@@ -82,7 +81,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
   Effect.gen(function* () {
     const limits = { ...defaults, ...options };
     for (const [name, value] of Object.entries(limits)) {
-      if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`Invalid ${name}`);
+      if (!Number.isSafeInteger(value) || value <= 0) {
+        throw new RangeError(`Invalid ${name}`);
+      }
     }
 
     const session = yield* Scope.fork(yield* Effect.scope);
@@ -106,8 +107,12 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     function forget(id: number) {
       const entry = entries.get(id);
-      if (!entry) return;
-      for (const channel of entry.channels) channel.dispose();
+      if (!entry) {
+        return;
+      }
+      for (const channel of entry.channels) {
+        channel.dispose();
+      }
       dropResult(id);
       completed.delete(id);
       entries.delete(id);
@@ -117,29 +122,40 @@ export const makeSupervisor = <B extends Execution = Execution>(
     yield* Scope.addFinalizer(
       session,
       Effect.sync(() => {
-        for (const id of entries.keys()) forget(id);
+        for (const id of entries.keys()) {
+          forget(id);
+        }
       }),
     );
     const workers = yield* Scope.fork(session, "parallel");
     const shutdown = Scope.close(session, Exit.void);
 
     const lookup = Effect.fnUntraced(function* (id: number) {
-      if (closed()) return yield* new SessionClosed();
+      if (closed()) {
+        return yield* new SessionClosed();
+      }
       const entry = entries.get(id);
-      if (entry) return entry;
-      if (Number.isSafeInteger(id) && id > 0 && id < nextId)
+      if (entry) {
+        return entry;
+      }
+      if (Number.isSafeInteger(id) && id > 0 && id < nextId) {
         return yield* new ExecutionExpired({ id });
+      }
       return yield* new UnknownExecution({ id });
     });
 
     function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, mode: Admission) {
-      if (entry.state.status !== "running") return;
+      if (entry.state.status !== "running") {
+        return;
+      }
       const { done } = entry.state;
       // Closing a channel can immediately resume a waiting consumer. Publish
       // the terminal state and result before waking it.
       const closeChannels = () => {
         slots.release(mode);
-        for (const channel of entry.channels) channel.end();
+        for (const channel of entry.channels) {
+          channel.end();
+        }
       };
       if (!entries.has(entry.id)) {
         closeChannels();
@@ -156,7 +172,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
       entry.state = { status: stored.status };
       while (resultBytes + stored.size > limits.resultBytes) {
-        dropResult(results.keys().next().value!);
+        dropResult(Iterable.headUnsafe(results.keys()));
       }
       results.set(entry.id, stored);
       resultBytes += stored.size;
@@ -170,14 +186,16 @@ export const makeSupervisor = <B extends Execution = Execution>(
       prepare: Prepare<B>,
       mode: Admission = "normal",
     ) {
-      if (closed()) return yield* new SessionClosed();
+      if (closed()) {
+        return yield* new SessionClosed();
+      }
       yield* slots.acquire(mode);
       if (closed()) {
         slots.release(mode);
         return yield* new SessionClosed();
       }
       const id = nextId++;
-      const channels: History[] = [];
+      const channels: Array<History> = [];
       const prepared = yield* Effect.exit(
         Effect.sync(() =>
           prepare((limit) => {
@@ -188,7 +206,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
         ),
       );
       if (Exit.isFailure(prepared)) {
-        for (const channel of channels) channel.dispose();
+        for (const channel of channels) {
+          channel.dispose();
+        }
         slots.release(mode);
         return yield* Effect.failCause(prepared.cause);
       }
@@ -200,7 +220,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       );
       if (closed()) {
         fiber.addObserver(() => {
-          for (const channel of channels) channel.dispose();
+          for (const channel of channels) {
+            channel.dispose();
+          }
           slots.release(mode);
           onSettled?.();
         });
@@ -208,7 +230,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
       // Reserve space for the management record even when all other records are live.
       const records = limits.maxRecords + Number(slots.managing());
-      while (entries.size >= records) forget(completed.values().next().value!);
+      while (entries.size >= records) {
+        forget(Iterable.headUnsafe(completed));
+      }
       const entry: Entry<B> = {
         id,
         // A substring can keep the entire source program alive.
@@ -252,13 +276,21 @@ export const makeSupervisor = <B extends Execution = Execution>(
       if (waitMs && entry.state.status === "running") {
         yield* Deferred.await(entry.state.done).pipe(Effect.ignore, Effect.timeoutOption(waitMs));
       }
-      if (!entries.has(id)) return yield* new ExecutionExpired({ id });
+      if (!entries.has(id)) {
+        return yield* new ExecutionExpired({ id });
+      }
       const { output } = entry.execution;
-      if (!output) return { ...summary(entry), output: undefined };
+      if (!output) {
+        return { ...summary(entry), output: undefined };
+      }
       const { start, bytes, eof } = output.info();
       const from = offset ?? start;
-      if (from < start) return yield* new OutputExpired({ id, offset: from, start });
-      if (from > bytes) return yield* new Cause.IllegalArgumentError("Offset exceeds output size");
+      if (from < start) {
+        return yield* new OutputExpired({ id, offset: from, start });
+      }
+      if (from > bytes) {
+        return yield* new Cause.IllegalArgumentError("Offset exceeds output size");
+      }
       const page = yield* Effect.try({
         try: () => output.readPage(from, maxBytes),
         catch: asInputError,
@@ -277,8 +309,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
           waitMs < 0 ||
           !Number.isSafeInteger(maxBytes) ||
           maxBytes < 1
-        )
+        ) {
           return yield* new Cause.IllegalArgumentError("Invalid next budget");
+        }
         const deadline = waitMs ? (yield* Clock.currentTimeMillis) + waitMs : 0;
         while (true) {
           const entry = yield* lookup(id);
@@ -299,12 +332,15 @@ export const makeSupervisor = <B extends Execution = Execution>(
             item.omittedBytes ||
             item.eof ||
             entry.state.status !== "running"
-          )
+          ) {
             return state;
+          }
           // A competing reader may win the wakeup, or a UTF-8 character may
           // span multiple writes. Both cases share the original deadline.
           const remaining = deadline - (yield* Clock.currentTimeMillis);
-          if (remaining <= 0) return state;
+          if (remaining <= 0) {
+            return state;
+          }
           const ready = output
             ? output.waitFor(seen)
             : Effect.ignore(Deferred.await(entry.state.done));
@@ -316,21 +352,31 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     const result = Effect.fnUntraced(function* (id: number) {
       const { state } = yield* lookup(id);
-      if (state.status === "running") return (yield* Deferred.await(state.done)).read();
-      if (state.error) return yield* state.error;
+      if (state.status === "running") {
+        return (yield* Deferred.await(state.done)).read();
+      }
+      if (state.error) {
+        return yield* state.error;
+      }
       const stored = results.get(id);
-      if (!stored) return yield* new ResultExpired({ id });
+      if (!stored) {
+        return yield* new ResultExpired({ id });
+      }
       return stored.read();
     });
 
     const cancel = Effect.fnUntraced(function* (id: number) {
       const { state } = yield* lookup(id);
-      if (state.status === "running") state.fiber.interruptUnsafe(yield* Effect.fiberId);
+      if (state.status === "running") {
+        state.fiber.interruptUnsafe(yield* Effect.fiberId);
+      }
     });
 
     const release = Effect.fnUntraced(function* (id: number) {
       const entry = yield* lookup(id);
-      if (entry.state.status === "running") return yield* new ExecutionRunning({ id });
+      if (entry.state.status === "running") {
+        return yield* new ExecutionRunning({ id });
+      }
       forget(id);
     });
 

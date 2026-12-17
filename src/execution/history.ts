@@ -1,11 +1,13 @@
-import { Deferred, Effect, PlatformError, Stream, type Schema } from "effect";
+import { Array as Arr, Deferred, Effect, Iterable, PlatformError, Stream } from "effect";
+import type { Schema } from "effect";
+import { parseJson } from "../json.js";
 
 interface Page {
   readonly data: Uint8Array;
   readonly offset: number;
   used: number;
   // Absolute offsets and encoded sizes of indivisible JSON records.
-  records?: { offset: number; size: number }[];
+  records?: Array<{ offset: number; size: number }>;
   evict(): void;
 }
 
@@ -20,22 +22,29 @@ export function asInputError(error: unknown) {
 // Charge allocated pages, including partially filled ones, to a single session.
 // A reader never pins a page. An overrun is an error, never a successful short read.
 export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
-  if (!Number.isSafeInteger(sessionBytes) || sessionBytes <= 0)
+  if (!Number.isSafeInteger(sessionBytes) || sessionBytes <= 0) {
     throw new RangeError("Invalid session capacity");
+  }
   const oldest = new Set<Page>();
   let allocated = 0;
 
   function open(limit = 8 * 1024 * 1024) {
-    const pages: Page[] = [];
-    const size = Math.min(16384, sessionBytes, limit);
-    if (!Number.isSafeInteger(limit) || limit <= 0) throw new RangeError("Invalid history size");
+    const pages: Array<Page> = [];
+    const size = Math.min(16_384, sessionBytes, limit);
+    if (!Number.isSafeInteger(limit) || limit <= 0) {
+      throw new RangeError("Invalid history size");
+    }
     let bytes = 0;
     let eof = false;
     let changed = Deferred.makeUnsafe<void>();
 
     function allocate() {
-      if ((pages.length + 1) * size > limit) pages[0]!.evict();
-      while (allocated + size > sessionBytes) oldest.values().next().value!.evict();
+      if ((pages.length + 1) * size > limit) {
+        Arr.getUnsafe(pages, 0).evict();
+      }
+      while (allocated + size > sessionBytes) {
+        Iterable.headUnsafe(oldest).evict();
+      }
       const page: Page = {
         data: new Uint8Array(size),
         offset: bytes,
@@ -53,7 +62,9 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
     }
 
     function append(chunk: Uint8Array) {
-      if (eof) throw new Error("Output already closed");
+      if (eof) {
+        throw new Error("Output already closed");
+      }
       for (let i = 0; i < chunk.length;) {
         const last = pages.at(-1);
         const page = last && last.used < size ? last : allocate();
@@ -70,9 +81,13 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
 
     // A record fits in one page so eviction can never leave a partial reference.
     function appendRecord(record: Schema.JsonObject) {
-      if (eof) throw new Error("Output already closed");
+      if (eof) {
+        throw new Error("Output already closed");
+      }
       const data = new TextEncoder().encode(JSON.stringify(record));
-      if (data.length > size) throw invalid("Output reference exceeds history page size");
+      if (data.length > size) {
+        throw invalid("Output reference exceeds history page size");
+      }
       const last = pages.at(-1);
       const page = last && last.used + data.length <= size ? last : allocate();
       (page.records ??= []).push({ offset: bytes, size: data.length });
@@ -95,47 +110,61 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
       reference?: Schema.JsonObject;
     } {
       const { start } = info();
-      if (offset < start)
+      if (offset < start) {
         throw invalid(`Output expired at byte ${offset}. First available byte is ${start}`);
+      }
       if (
         !Number.isSafeInteger(offset) ||
         !Number.isSafeInteger(length) ||
         offset > bytes ||
         length < 0
-      )
+      ) {
         throw invalid("Invalid output range");
+      }
 
       // Short pages can occur before a record. Find the first page containing offset.
       let lo = 0,
         hi = pages.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        const page = pages[mid]!;
-        if (page.offset + page.used <= offset) lo = mid + 1;
-        else hi = mid;
+        const page = Arr.getUnsafe(pages, mid);
+        if (page.offset + page.used <= offset) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
       }
       const end = Math.min(bytes, offset + length);
       let next = offset;
-      const chunks: Uint8Array[] = [];
+      const chunks: Array<Uint8Array> = [];
       for (let i = lo; next < end; i++) {
-        const page = pages[i]!;
+        const page = Arr.getUnsafe(pages, i);
         const record = page.records?.find((r) => r.offset + r.size > next);
-        if (record && record.offset < next) throw invalid("Offset inside an output reference");
+        if (record && record.offset < next) {
+          throw invalid("Offset inside an output reference");
+        }
         if (record?.offset === offset) {
-          if (length < record.size)
+          if (length < record.size) {
             throw invalid(`Increase maxBytes to at least ${record.size} for this reference`);
+          }
           const from = offset - page.offset;
           const encoded = page.data.subarray(from, from + record.size);
+          const reference = parseJson(new TextDecoder().decode(encoded));
+          if (!reference || typeof reference !== "object" || Array.isArray(reference)) {
+            throw invalid("Invalid output reference");
+          }
           return {
             data: new Uint8Array(),
             next: offset + record.size,
-            reference: JSON.parse(new TextDecoder().decode(encoded)),
+            reference,
           };
         }
         const until = Math.min(end, record?.offset ?? page.offset + page.used);
         chunks.push(page.data.subarray(next - page.offset, until - page.offset));
         next = until;
-        if (record) break;
+        if (record) {
+          break;
+        }
       }
       const data = new Uint8Array(next - offset);
       let cursor = 0;
@@ -148,22 +177,31 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
 
     function read(offset: number, length: number) {
       const page = readPage(offset, length);
-      if (page.reference) throw invalid("Cannot read an output reference as bytes");
+      if (page.reference) {
+        throw invalid("Cannot read an output reference as bytes");
+      }
       return page.data;
     }
 
     const waitFor = Effect.fnUntraced(function* (offset: number) {
-      while (offset === bytes && !eof) yield* Deferred.await(changed);
+      while (offset === bytes && !eof) {
+        yield* Deferred.await(changed);
+      }
     });
 
     const stream = (until?: number) =>
       Stream.unfold(0, (offset) =>
         Effect.gen(function* () {
-          if (until !== undefined && (!Number.isSafeInteger(until) || until < 0 || until > bytes))
+          if (until !== undefined && (!Number.isSafeInteger(until) || until < 0 || until > bytes)) {
             return yield* invalid("Invalid snapshot");
-          if (offset !== until) yield* waitFor(offset);
-          const length = Math.min(65536, (until ?? bytes) - offset);
-          if (!length) return undefined;
+          }
+          if (offset !== until) {
+            yield* waitFor(offset);
+          }
+          const length = Math.min(65_536, (until ?? bytes) - offset);
+          if (!length) {
+            return undefined;
+          }
           const data = yield* Effect.try({
             try: () => read(offset, length),
             catch: asInputError,
@@ -174,7 +212,9 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
 
     function dispose() {
       end();
-      while (pages.length) pages[0]!.evict();
+      while (pages.length) {
+        Arr.getUnsafe(pages, 0).evict();
+      }
     }
 
     return { append, appendRecord, end, info, readPage, read, waitFor, stream, dispose };

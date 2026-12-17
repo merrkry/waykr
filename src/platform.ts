@@ -1,8 +1,6 @@
-import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
-import * as NodeFileSystem from "@effect/platform-node-shared/NodeFileSystem";
-import * as NodePath from "@effect/platform-node-shared/NodePath";
+import { layer as childProcess } from "@effect/platform-node-shared/NodeChildProcessSpawner";
+import { layer as fileSystem } from "@effect/platform-node-shared/NodeFileSystem";
+import { layer as path } from "@effect/platform-node-shared/NodePath";
 import { Layer } from "effect";
 
-export const platform = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
-);
+export const platform = childProcess.pipe(Layer.provideMerge(Layer.merge(fileSystem, path)));

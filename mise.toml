@@ -14,7 +14,7 @@ description = "Check formatting, Markdown, lint and types"
 run = [
   "oxfmt --check .",
   "rumdl check .",
-  "pnpm exec oxlint --deny-warnings src test",
+  "pnpm exec oxlint --deny-warnings .",
   "pnpm exec tsc --noEmit",
 ]
 
