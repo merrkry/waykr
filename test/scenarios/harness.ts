@@ -5,9 +5,8 @@ import {
   fauxProvider,
   fauxThinking,
   fauxToolCall,
-  type TranscriptContext,
-  type Message,
 } from "@earendil-works/pi-ai";
+import type { TranscriptContext, Message } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Fiber, FileSystem } from "effect";
 import { json } from "../../src/execution/result.js";
 import { makeHarness } from "../../src/harness/agent.js";
@@ -22,13 +21,12 @@ function provider() {
 
 const exec = (code: string, waitMs = 3000, management = false) =>
   fauxToolCall("exec", { code, waitMs, management });
-const calls = (...items: ReturnType<typeof exec>[]) => reply(items, { stopReason: "toolUse" });
-function blocks(messages: Message[]) {
+const calls = (...items: Array<ReturnType<typeof exec>>) => reply(items, { stopReason: "toolUse" });
+function blocks(messages: Array<Message>) {
   return messages
     .filter((m) => m.role === "toolResult")
     .flatMap((m) => m.content)
-    .filter((b) => b.type === "text")
-    .map((b) => JSON.parse(b.text));
+    .flatMap((b) => (b.type === "text" ? [JSON.parse(b.text)] : []));
 }
 
 const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
@@ -37,7 +35,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const transcriptPath = (yield* fs.makeTempDirectoryScoped()) + "/run.jsonl";
   const reading = yield* Deferred.make<void>();
   const peerReady = yield* Deferred.make<void>();
-  const issues = yield* Deferred.make<number[]>();
+  const issues = yield* Deferred.make<Array<number>>();
   const peer = yield* Deferred.make<number>();
   const received = Promise.withResolvers<TranscriptContext>();
   const allowReply = Promise.withResolvers<void>();
@@ -54,12 +52,15 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   let firstResponse = 0;
   let lastTool = 0;
   harness.subscribe((event) => {
-    if (event.type === "tool_execution_end") lastTool = performance.now();
-    if (event.type === "message_start" && event.message.role === "assistant" && lastTool)
+    if (event.type === "tool_execution_end") {
+      lastTool = performance.now();
+    }
+    if (event.type === "message_start" && event.message.role === "assistant" && lastTool) {
       firstResponse = performance.now();
+    }
   });
   faux.setResponses([
-    reply([fauxThinking("test\nplan"), exec(join, 30000), exec("return peer()", 30000)], {
+    reply([fauxThinking("test\nplan"), exec(join, 30_000), exec("return peer()", 30_000)], {
       stopReason: "toolUse",
     }),
     async (ctx) => {
@@ -72,8 +73,9 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   yield* Deferred.await(reading);
   yield* Deferred.await(peerReady);
   const eventTime = performance.now();
-  if (by === "user") harness.steer("exclude fixed issues");
-  else {
+  if (by === "user") {
+    harness.steer("exclude fixed issues");
+  } else {
     const ci = yield* harness.session.evaluate({ code: 'notify("CI done");return 7' });
     yield* harness.session.result(ci);
   }
@@ -109,9 +111,11 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line));
-  const expected = JSON.parse(JSON.stringify(messages));
-  if (by === "notification") expected.at(-1).transient = true;
-  assert.deepEqual(transcript.slice(0, messages.length), expected);
+  const expected = messages.map((message, i) =>
+    by === "notification" && i === messages.length - 1 ? { ...message, transient: true } : message,
+  );
+  const serialized = JSON.stringify(expected);
+  assert.deepEqual(transcript.slice(0, messages.length), JSON.parse(serialized));
   assert.equal(messages[0]?.role, "system");
   assert.ok(messages[0].content.length);
   assert.deepEqual(
@@ -128,7 +132,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   assert.equal(transcript[8].content[0].text, "done");
   assert.deepEqual(yield* harness.session.result(b.id), { status: "succeeded", value: json(42) });
 
-  let resumed: Message[] = [];
+  let resumed: Array<Message> = [];
   faux.setResponses([
     calls(exec(a.continueWith)),
     ({ messages }) => {
@@ -151,7 +155,7 @@ const lookup = Effect.fnUntraced(function* () {
   const code = `const child = await spawn({runtime: "quickjs", code: 'return api("Job.next()")'})
     const [index, miss, help] = await Promise.all([api(), api("missing"), child.result()])
     return {child: child.id, index, miss, help}`;
-  let context: Message[] = [];
+  let context: Array<Message> = [];
   faux.setResponses([
     calls(exec(code)),
     ({ messages }) => {
@@ -195,7 +199,7 @@ const scenario = Effect.gen(function* () {
     systemPrompt: "Custom prompt",
     limits: { maxRunning: 2 },
   });
-  const requests: Message[][] = [];
+  const requests: Array<Array<Message>> = [];
   const capture = (ctx: TranscriptContext) => {
     requests.push(ctx.messages.slice());
     return reply("ok");
@@ -254,7 +258,7 @@ const scenario = Effect.gen(function* () {
   assert.equal(large.result.value, undefined);
   assert.deepEqual(yield* h.session.result(large.id), {
     status: "succeeded",
-    value: json("x".repeat(20000)),
+    value: json("x".repeat(20_000)),
   });
 
   const png =
@@ -279,7 +283,7 @@ const scenario = Effect.gen(function* () {
   const output = blocks(requests.at(-1)!.slice(-2));
   assert.equal(
     output.reduce((n, x) => n + (x.chunk?.length ?? 0) + (x.result?.preview?.length ?? 0), 0),
-    32768,
+    32_768,
   );
   const clipped = output.find((x) => x.chunk);
   assert.equal(clipped.eof, false);
@@ -287,7 +291,7 @@ const scenario = Effect.gen(function* () {
   yield* prompt("remaining output");
   assert.equal(
     blocks(requests.at(-1)!.slice(-1)).at(-2).chunk.length,
-    20000 - clipped.chunk.length,
+    20_000 - clipped.chunk.length,
   );
 
   faux.setResponses([

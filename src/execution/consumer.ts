@@ -1,5 +1,6 @@
 import type { Schema } from "effect";
-import { invalid, type History } from "./history.js";
+import { invalid } from "./history.js";
+import type { History } from "./history.js";
 
 export type Output = Pick<History, "info" | "readPage" | "waitFor">;
 
@@ -39,8 +40,9 @@ function update(output: Output, offset: number, maxBytes: number) {
     return { item, next };
   }
   const consumed = Buffer.byteLength(item.chunk);
-  if (!consumed && data.length === maxBytes)
+  if (!consumed && data.length === maxBytes) {
     throw invalid("Increase maxBytes to fit a UTF-8 character");
+  }
   return { item, next: from + consumed };
 }
 

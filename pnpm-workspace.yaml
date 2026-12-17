@@ -1,4 +1,6 @@
 minimumReleaseAgeExclude:
+  - "@cloudflare/oxlint-config@0.3.0"
+  - "@nkzw/oxlint-config@4.2.1"
   - "@earendil-works/pi-*"
   - "effect"
   - "@effect/*"

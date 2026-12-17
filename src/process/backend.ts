@@ -1,4 +1,5 @@
-import { Cause, Effect, Queue, Stream } from "effect";
+import type { Cause } from "effect";
+import { Effect, Queue, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { invalid } from "../execution/history.js";
 import type { ByteReader, ByteStream, ByteWriter } from "../execution/io.js";
@@ -18,7 +19,7 @@ export interface ProcessExecution {
 
 export interface Command {
   readonly executable: string;
-  readonly args?: readonly string[];
+  readonly args?: ReadonlyArray<string>;
   readonly cwd?: string | undefined;
   readonly stdin?: ByteStream | "interactive" | undefined;
 }
@@ -26,11 +27,17 @@ export interface Command {
 function writer(input: Queue.Queue<Uint8Array, Cause.Done>): ByteWriter {
   return {
     write(data) {
-      if (data.length > 65536) throw invalid("stdin writes are limited to 65536 bytes");
-      if (!Queue.offerUnsafe(input, new Uint8Array(data))) throw invalid("stdin is closed or full");
+      if (data.length > 65_536) {
+        throw invalid("stdin writes are limited to 65536 bytes");
+      }
+      if (!Queue.offerUnsafe(input, new Uint8Array(data))) {
+        throw invalid("stdin is closed or full");
+      }
     },
     close() {
-      if (!Queue.endUnsafe(input)) throw invalid("stdin is closed");
+      if (!Queue.endUnsafe(input)) {
+        throw invalid("stdin is closed");
+      }
     },
   };
 }
@@ -85,7 +92,9 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* () {
         },
         run,
         onSettled() {
-          if (input) Queue.shutdownUnsafe(input);
+          if (input) {
+            Queue.shutdownUnsafe(input);
+          }
         },
       };
     };

@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import { OutputSource } from "../execution/source.js";
-import { binding, WithBytes, type Bindings } from "./backend.js";
+import { binding, WithBytes } from "./backend.js";
+import type { Bindings } from "./backend.js";
 import { Next, ProcessOptions } from "./executions.js";
 import type { processTools } from "./process.js";
 
@@ -38,7 +39,9 @@ export function processBindings(sh: ReturnType<typeof processTools>): Bindings {
       Effect.gen(function* () {
         const offset = options?.offset ?? 0;
         const { data, next, eof } = yield* sh.read(ref, offset, options?.limit);
-        if (options?.encoding === "base64") return { data: Base64.encode(data), next, eof };
+        if (options?.encoding === "base64") {
+          return { data: Base64.encode(data), next, eof };
+        }
         // Leave incomplete UTF-8 bytes for the next page, including a split
         // character at the end of a still-growing output.
         const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data, {

@@ -4,7 +4,7 @@ import type { Call, Program } from "./vm.js";
 export interface WorkerInput {
   wasm: WebAssembly.Module;
   program: Program;
-  names: string[];
+  names: Array<string>;
   // Available output slots. A negative count asks the VM to stop.
   slots: Int32Array<SharedArrayBuffer>;
 }

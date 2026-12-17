@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect } from "effect";
 import { json } from "../../src/execution/result.js";
-import { makeSession, type SessionEvent } from "../../src/session.js";
+import { makeSession } from "../../src/session.js";
+import type { SessionEvent } from "../../src/session.js";
 import { platform } from "../../src/platform.js";
 
 const scenario = Effect.gen(function* () {
-  const events: SessionEvent[] = [];
+  const events: Array<SessionEvent> = [];
   const pressure = yield* Deferred.make<void>();
   const host = yield* makeSession(
     { maxRunning: 2, maxRecords: 2, managementTimeoutMs: 500 },
     (event) => {
       events.push(event);
-      if (event.type === "capacityPressure") Deferred.doneUnsafe(pressure, Effect.void);
+      if (event.type === "capacityPressure") {
+        Deferred.doneUnsafe(pressure, Effect.void);
+      }
     },
   );
   const blocker = yield* host.evaluate({ code: "while(true){}" });

@@ -1,4 +1,5 @@
-import { applyHunks, parsePatch, type PatchOperation } from "@deepseek-ai/dsh-fs-patch";
+import { applyHunks, parsePatch } from "@deepseek-ai/dsh-fs-patch";
+import type { PatchOperation } from "@deepseek-ai/dsh-fs-patch";
 import { Effect, FileSystem, Path, Schema, Semaphore } from "effect";
 import { asInputError, invalid } from "../execution/history.js";
 import { collectBytes } from "../execution/io.js";
@@ -10,7 +11,9 @@ function edit(bytes: Uint8Array, op: Update) {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    if (text.includes("\0")) throw new Error();
+    if (text.includes("\0")) {
+      throw new Error();
+    }
   } catch {
     throw new Error(`${op.path} is not a UTF-8 text file`);
   }
@@ -33,19 +36,24 @@ export const makePatchBinding = Effect.fnUntraced(function* () {
   const lock = yield* Semaphore.make(1);
 
   const apply = Effect.fnUntraced(function* (patch: string) {
-    if (patch.includes("\0")) return yield* invalid("Patch text cannot contain NUL bytes");
+    if (patch.includes("\0")) {
+      return yield* invalid("Patch text cannot contain NUL bytes");
+    }
     const ops = yield* Effect.try({ try: () => parsePatch(patch), catch: asInputError });
-    if (!ops.length) return yield* invalid("Empty patch");
+    if (!ops.length) {
+      return yield* invalid("Empty patch");
+    }
     const paths = new Set<string>();
-    const changes: string[] = [];
-    const commits: Effect.Effect<void, Error>[] = [];
+    const changes: Array<string> = [];
+    const commits: Array<Effect.Effect<void, Error>> = [];
     for (const op of ops) {
       const move = op.kind === "update" ? op.moveTo : undefined;
       const target = move ?? op.path;
       for (const name of move === undefined ? [op.path] : [op.path, move]) {
         const key = path.resolve(name);
-        if (paths.has(key))
+        if (paths.has(key)) {
           return yield* invalid(`Repeated patch path ${name}. Use one section per file.`);
+        }
         paths.add(key);
       }
       const create = op.kind === "add" || move !== undefined;
@@ -57,7 +65,9 @@ export const makePatchBinding = Effect.fnUntraced(function* () {
             () => Effect.succeed(false),
           ),
         );
-        if (exists) return yield* invalid(`${target} already exists. Use Update File to edit it.`);
+        if (exists) {
+          return yield* invalid(`${target} already exists. Use Update File to edit it.`);
+        }
       }
 
       let content: string;
@@ -66,7 +76,9 @@ export const makePatchBinding = Effect.fnUntraced(function* () {
         content = op.content;
       } else {
         const info = yield* fs.lstat(op.path);
-        if (info.type !== "File") return yield* invalid(`${op.path} is not a regular file`);
+        if (info.type !== "File") {
+          return yield* invalid(`${op.path} is not a regular file`);
+        }
         if (op.kind === "delete") {
           commits.push(fs.remove(op.path));
           changes.push(`D ${op.path}`);
@@ -80,13 +92,19 @@ export const makePatchBinding = Effect.fnUntraced(function* () {
       // Stage on the destination filesystem. A stale hunk in a later file must
       // leave all original files intact. Installing each file is atomic.
       const directory = path.dirname(target);
-      if (create) yield* fs.makeDirectory(directory, { recursive: true });
+      if (create) {
+        yield* fs.makeDirectory(directory, { recursive: true });
+      }
       const stage = yield* fs.makeTempDirectoryScoped({ directory, prefix: ".waykr-" });
       const temp = path.join(stage, "file");
       yield* fs.writeFileString(temp, content);
-      if (mode !== undefined) yield* fs.chmod(temp, mode);
+      if (mode !== undefined) {
+        yield* fs.chmod(temp, mode);
+      }
       commits.push(create ? fs.link(temp, target) : fs.rename(temp, target));
-      if (move !== undefined) commits.push(fs.remove(op.path));
+      if (move !== undefined) {
+        commits.push(fs.remove(op.path));
+      }
       changes.push(
         move !== undefined ? `R ${op.path} -> ${move}` : `${create ? "A" : "M"} ${target}`,
       );

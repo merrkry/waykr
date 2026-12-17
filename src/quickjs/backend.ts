@@ -1,12 +1,13 @@
 import { Worker } from "node:worker_threads";
-import { Cause, Effect, Exit, Queue, Schema } from "effect";
+import { Cause, Effect, Exit, Predicate, Queue, Schema } from "effect";
 import { ImageSource } from "../execution/source.js";
 import type { Output } from "../execution/consumer.js";
 import { asInputError } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
 import type { Message, WorkerInput } from "./protocol.js";
-import { loadWasm, type Call, type Program, type Reply } from "./vm.js";
+import { loadWasm } from "./vm.js";
+import type { Call, Program, Reply } from "./vm.js";
 
 export const inlineBytes = 1024 * 1024;
 
@@ -24,7 +25,7 @@ export class WithBytes {
 }
 
 export type Bindings = Readonly<
-  Record<string, (args: Schema.Json[]) => Effect.Effect<Schema.Json | WithBytes, Error>>
+  Record<string, (args: Array<Schema.Json>) => Effect.Effect<Schema.Json | WithBytes, Error>>
 >;
 
 export function binding<A>(
@@ -32,7 +33,7 @@ export function binding<A>(
   handler: (args: A) => Effect.Effect<Schema.Json | WithBytes, Error>,
 ) {
   const decode = Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" });
-  return (args: Schema.Json[]) => Effect.flatMap(decode(args), handler);
+  return (args: Array<Schema.Json>) => Effect.flatMap(decode(args), handler);
 }
 
 const invoke = Effect.fnUntraced(function* (
@@ -40,20 +41,27 @@ const invoke = Effect.fnUntraced(function* (
   { id, name, args }: Call,
 ): Effect.fn.Return<Reply> {
   const binding = bindings[name];
-  if (!binding || !Object.hasOwn(bindings, name)) return { id, error: "Unknown host function" };
+  if (!binding || !Object.hasOwn(bindings, name)) {
+    return { id, error: "Unknown host function" };
+  }
   const exit = yield* Effect.exit(Effect.suspend(() => binding(args)));
   if (Exit.isSuccess(exit)) {
     const value = exit.value;
+    // oxlint-disable-next-line @nkzw/no-instanceof -- Plain JSON objects can have the same fields.
     return value instanceof WithBytes
       ? { id, value: value.metadata, bytes: value.data }
       : { id, value };
   }
   const error = Cause.squash(exit.cause);
-  if (!(error instanceof Error)) return { id, error: Cause.pretty(exit.cause) };
+  if (!(error instanceof Error)) {
+    return { id, error: Cause.pretty(exit.cause) };
+  }
   const details: Record<string, number> = {};
   for (const key of ["id", "offset", "start", "limit"] as const) {
-    const value = Object.getOwnPropertyDescriptor(error, key)?.value;
-    if (typeof value === "number") details[key] = value;
+    const value: unknown = Object.getOwnPropertyDescriptor(error, key)?.value;
+    if (typeof value === "number") {
+      details[key] = value;
+    }
   }
   return { id, name: error.name, error: error.message || error.name, details };
 });
@@ -70,14 +78,14 @@ function launch(input: WorkerInput, inbox: Queue.Queue<Message>) {
   const receive = (message: Message) => Queue.offerUnsafe(inbox, message);
   worker.on("message", receive);
   worker.once("error", (error) => receive({ type: "failure", message: String(error) }));
-  const exited = new Promise<void>((resolve) =>
+  const exited = new Promise<void>((resolve) => {
     worker.once("exit", (code) => {
       receive({ type: "failure", message: `QuickJS worker exited before completion (${code})` });
       resolve();
-    }),
-  );
+    });
+  });
   return {
-    reply(reply: Reply) {
+    reply: (reply: Reply) => {
       try {
         worker.postMessage(reply);
       } catch (error) {
@@ -119,24 +127,31 @@ export function quickjs(
           case "notify":
           case "image":
           case "output":
-            if (message.type === "notify") notify(id, message.message);
-            else if (message.type === "image") {
+            if (message.type === "notify") {
+              notify(id, message.message);
+            } else if (message.type === "image") {
               const source = yield* Schema.decodeUnknownEffect(ImageSource)(message.source);
               yield* Effect.try({
                 try: () => output.appendRecord({ type: "image", source }),
                 catch: asInputError,
               });
-            } else output.append(message.data);
+            } else {
+              output.append(message.data);
+            }
             Atomics.add(slots, 0, 1);
             Atomics.notify(slots, 0);
             break;
           case "reference":
             return { type: "execution" as const, value: message.id };
           case "complete":
-            return message.value instanceof Uint8Array ? bytes(message.value) : json(message.value);
+            return Predicate.isUint8Array(message.value)
+              ? bytes(message.value)
+              : json(message.value);
           case "failure": {
             const error = new Error(message.message);
-            if (message.name) error.name = message.name;
+            if (message.name) {
+              error.name = message.name;
+            }
             return yield* Effect.fail(error);
           }
           case "call":

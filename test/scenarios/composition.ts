@@ -24,7 +24,7 @@ const countCode = `
 const composition = Effect.fnUntraced(function* (recursive: boolean) {
   const session = yield* makeSession({ maxRunning: recursive ? 3 : 2 });
   const reading = yield* Deferred.make<void>();
-  const issues = yield* Deferred.make<number[]>();
+  const issues = yield* Deferred.make<Array<number>>();
   let queries = 0;
   const join = yield* session.evaluate(
     { code: joinCode, input: { commits: [7, 9] } },

@@ -4,7 +4,8 @@ import { collectBytes } from "../execution/io.js";
 import { ByteSource } from "../execution/source.js";
 import { invalid } from "../execution/history.js";
 import type { Host } from "../session.js";
-import { WithBytes, binding, inlineBytes, type Bindings } from "./backend.js";
+import { WithBytes, binding, inlineBytes } from "./backend.js";
+import type { Bindings } from "./backend.js";
 import type { Program } from "./vm.js";
 
 export const ProcessOptions = Schema.Struct({
@@ -47,15 +48,24 @@ export const nextUpdate = Effect.fnUntraced(function* (
   options: NextOptions,
 ) {
   const update = yield* session.next(id, options);
-  if (update.kind !== "process" || !update.resultAvailable) return update;
+  if (update.kind !== "process" || !update.resultAvailable) {
+    return update;
+  }
   const result = yield* session.result(id);
-  if (result.status === "failed" && result.error.type === "json")
+  if (result.status === "failed" && result.error.type === "json") {
     return { ...update, error: result.error.value };
-  if (result.status !== "succeeded") return update;
+  }
+  if (result.status !== "succeeded") {
+    return update;
+  }
   const exit = result.value.value;
   if (exit && typeof exit === "object") {
-    if ("exitCode" in exit) return { ...update, exitCode: exit.exitCode };
-    if ("signal" in exit) return { ...update, signal: exit.signal };
+    if ("exitCode" in exit) {
+      return { ...update, exitCode: exit.exitCode };
+    }
+    if ("signal" in exit) {
+      return { ...update, signal: exit.signal };
+    }
   }
   return yield* invalid("Unexpected process result");
 });
@@ -76,7 +86,9 @@ export function executionBindings(
       ([ref, format]) =>
         Effect.gen(function* () {
           const data = yield* collectBytes(yield* host.source(ref), inlineBytes, "Complete read");
-          if (format === "bytes") return new WithBytes({}, data);
+          if (format === "bytes") {
+            return new WithBytes({}, data);
+          }
           return yield* Effect.try({
             try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data),
             catch: () => new TypeError("Invalid UTF-8"),
@@ -91,10 +103,14 @@ export function managementBindings(host: Host): Bindings {
   return {
     "execution.outcome": binding(IdArgs, ([id]) =>
       Effect.map(host.result(id), (result) => {
-        if (result.status === "cancelled") return result;
+        if (result.status === "cancelled") {
+          return result;
+        }
         const payload = result.status === "failed" ? result.error : result.value;
         const metadata = { status: result.status };
-        if (payload.type === "execution") return { ...metadata, executionId: payload.value };
+        if (payload.type === "execution") {
+          return { ...metadata, executionId: payload.value };
+        }
         return payload.type === "bytes"
           ? new WithBytes(metadata, payload.value)
           : { ...metadata, data: payload.value };
@@ -105,7 +121,9 @@ export function managementBindings(host: Host): Bindings {
     ),
     "execution.observe": binding(Schema.Tuple([Schema.Natural, Observe]), ([id, options]) =>
       Effect.map(host.observe(id, options), ({ output, ...summary }) => {
-        if (!output) return summary;
+        if (!output) {
+          return summary;
+        }
         const { data, ...range } = output;
         return new WithBytes({ ...summary, output: range }, data);
       }),

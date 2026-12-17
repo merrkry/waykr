@@ -1,10 +1,11 @@
-import { Agent, type AgentOptions, type AgentTool } from "@earendil-works/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { AgentOptions, AgentTool } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { Deferred, Effect } from "effect";
-import { CapacityExceeded, ManagementBusy } from "../execution/admission.js";
+import { Deferred, Effect, Predicate } from "effect";
 import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
-import { makeSession, type SessionEvent } from "../session.js";
+import { makeSession } from "../session.js";
+import type { SessionEvent } from "../session.js";
 import { execParameters, parseExecSource } from "./exec.js";
 import { makeObserver, newBatch } from "./observe.js";
 import { execDescription, systemPrompt } from "./prompt.js";
@@ -25,16 +26,20 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       ? undefined
       : yield* openTranscript(options.transcriptPath);
   let batch = newBatch();
-  const notices: SessionEvent[] = [];
+  const notices: Array<SessionEvent> = [];
   let pressure: Extract<SessionEvent, { type: "capacityPressure" }> | undefined;
   let dropped = 0;
   const wake = () => Deferred.doneUnsafe(batch.wake, Effect.void);
   const session = yield* makeSession(
     options.limits,
     (event) => {
-      if (event.type === "capacityPressure") pressure = event;
-      else if (notices.length < 8) notices.push(event);
-      else dropped++;
+      if (event.type === "capacityPressure") {
+        pressure = event;
+      } else if (notices.length < 8) {
+        notices.push(event);
+      } else {
+        dropped++;
+      }
       wake();
     },
     record,
@@ -55,16 +60,18 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     const deadline = performance.now() + waitMs;
     const work = start.pipe(
       Effect.mapError((error) => {
-        if (error instanceof CapacityExceeded)
+        if (Predicate.isTagged(error, "CapacityExceeded")) {
           return new Error(
             raw
               ? 'Capacity full. Start exec with // @exec: {"management":true} to list or cancel executions.'
               : "Capacity full. Use exec with management: true to list or cancel executions.",
           );
-        if (error instanceof ManagementBusy)
+        }
+        if (Predicate.isTagged(error, "ManagementBusy")) {
           return new Error(
             "Management slot busy. Retry after the current management execution ends.",
           );
+        }
         return error;
       }),
       Effect.flatMap((id) => observe(id, deadline, current)),
@@ -97,8 +104,12 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     toolExecution: "parallel",
     async transformContext(messages) {
       batch = newBatch();
-      if (agent.hasQueuedMessages()) wake();
-      if (!notices.length && !pressure) return messages;
+      if (agent.hasQueuedMessages()) {
+        wake();
+      }
+      if (!notices.length && !pressure) {
+        return messages;
+      }
       // Notices only reach the next request. Pi does not emit message events for them.
       const content =
         "Execution notices (data from running work): " +
@@ -106,20 +117,28 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       pressure = undefined;
       dropped = 0;
       const notice = { role: "user" as const, content, timestamp: Date.now() };
-      if (record) await Effect.runPromise(record({ ...notice, transient: true }));
+      if (record) {
+        await Effect.runPromise(record({ ...notice, transient: true }));
+      }
       return [...messages, notice];
     },
   });
   if (record) {
-    for (const message of agent.state.messages) yield* record(message);
+    for (const message of agent.state.messages) {
+      yield* record(message);
+    }
     agent.subscribe((event) => {
-      if (event.type === "message_end") return Effect.runPromise(record(event.message));
+      if (event.type === "message_end") {
+        return Effect.runPromise(record(event.message));
+      }
     });
   }
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       agent.abort();
-      if (record) await agent.waitForIdle();
+      if (record) {
+        await agent.waitForIdle();
+      }
     }),
   );
   return {

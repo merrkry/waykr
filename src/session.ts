@@ -2,13 +2,17 @@ import { Effect, FileSystem, Stream } from "effect";
 import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { invalid } from "./execution/history.js";
-import { makeSupervisor, OutputExpired, type Limits } from "./execution/supervisor.js";
+import { makeSupervisor, OutputExpired } from "./execution/supervisor.js";
+import type { Limits } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
 import { makePatchBinding } from "./quickjs/patch.js";
-import { apiBinding, type RecordQuery } from "./quickjs/api.js";
+import { apiBinding } from "./quickjs/api.js";
+import type { RecordQuery } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
-import { makeProcessBackend, type Command, type ProcessExecution } from "./process/backend.js";
-import { quickjs, type QuickJSExecution, type Bindings } from "./quickjs/backend.js";
+import { makeProcessBackend } from "./process/backend.js";
+import type { Command, ProcessExecution } from "./process/backend.js";
+import { quickjs } from "./quickjs/backend.js";
+import type { QuickJSExecution, Bindings } from "./quickjs/backend.js";
 import { executionBindings, managementBindings } from "./quickjs/executions.js";
 import type { Program } from "./quickjs/vm.js";
 
@@ -32,28 +36,35 @@ const makeHost = Effect.fnUntraced(function* (limits: Limits, publish: Publish) 
   const fs = yield* FileSystem.FileSystem;
   const output = Effect.fnUntraced(function* (ref: OutputSource) {
     const execution = yield* supervisor.execution(ref.id);
-    if (execution.kind !== "process")
+    if (execution.kind !== "process") {
       return yield* invalid(
         `QuickJS execution ${ref.id} has no ${ref.stream}. Use execution(${ref.id}).result() for its return value or return execution(${ref.id}) to see output and status.`,
       );
+    }
     const log = execution[ref.stream];
     const { bytes, start } = log.info();
     const until = ref.until ?? bytes;
-    if (!Number.isSafeInteger(until) || until < 0 || until > bytes)
+    if (!Number.isSafeInteger(until) || until < 0 || until > bytes) {
       return yield* invalid("Invalid snapshot");
+    }
     return { log, until, start };
   });
 
   const source = Effect.fnUntraced(function* (ref: ByteSource) {
-    if (ref.type === "file") return fs.stream(ref.path);
+    if (ref.type === "file") {
+      return fs.stream(ref.path);
+    }
     if (ref.type === "result") {
       const result = yield* supervisor.result(ref.id);
-      if (result.status !== "succeeded" || result.value.type !== "bytes")
+      if (result.status !== "succeeded" || result.value.type !== "bytes") {
         return yield* invalid("Expected a byte result");
+      }
       return Stream.make(result.value.value);
     }
     const { log, start, until } = yield* output(ref);
-    if (start > 0 && until > 0) return yield* new OutputExpired({ id: ref.id, offset: 0, start });
+    if (start > 0 && until > 0) {
+      return yield* new OutputExpired({ id: ref.id, offset: 0, start });
+    }
     return log.stream(ref.until);
   });
 

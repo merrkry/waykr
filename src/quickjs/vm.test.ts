@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { loadWasm, runVm, type Call, type Reply } from "./vm.js";
+import { loadWasm, runVm } from "./vm.js";
+import type { Call, Reply } from "./vm.js";
 
 const wasm = await loadWasm();
 const noCalls = () => ({
@@ -17,8 +18,8 @@ const noCalls = () => ({
 });
 
 it("resumes a closure across out-of-order replies and a subsequent call", async () => {
-  const calls: Call[] = [];
-  const output: string[] = [];
+  const calls: Array<Call> = [];
+  const output: Array<string> = [];
   async function* replies(): AsyncGenerator<Reply> {
     expect(calls.map((c) => c.args)).toEqual([[7], [9]]);
     expect(output).toEqual(["start"]);
@@ -109,7 +110,7 @@ it("limits unresolved calls before dispatching more work", async () => {
 });
 
 it("bounds all pending argument data together and restores capacity after replies", async () => {
-  const requests: number[] = [];
+  const requests: Array<number> = [];
   async function* replies(): AsyncGenerator<Reply> {
     yield { id: requests[0]!, value: 1 };
     yield { id: requests[1]!, value: 2 };

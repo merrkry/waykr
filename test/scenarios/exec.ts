@@ -6,7 +6,7 @@ import { makeHarness } from "../../src/harness/agent.js";
 import { platform } from "../../src/platform.js";
 
 function response(input?: string) {
-  const events: object[] = [];
+  const events: Array<object> = [];
   if (input) {
     const item = { type: "custom_tool_call", name: "exec", call_id: "call_1", id: "ctc_1" };
     events.push(
@@ -28,10 +28,10 @@ const scenario = Effect.gen(function* () {
   const model = models.getModel("openai", "gpt-5.2")!;
   const source =
     '// @exec: {"management":true,"waitMs":3000}\r\nreturn `patch is ${typeof apply_patch}`';
-  const requests: {
-    tools: { name: string; type: string; format: { syntax: string } }[];
-    input: { type: string; input?: string; output?: string }[];
-  }[] = [];
+  const requests: Array<{
+    tools: Array<{ name: string; type: string; format: { syntax: string } }>;
+    input: Array<{ type: string; input?: string; output?: string }>;
+  }> = [];
   const h = yield* makeHarness({
     model,
     getApiKey: () => "test",

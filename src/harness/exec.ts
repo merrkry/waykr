@@ -4,7 +4,7 @@ const options = {
   waitMs: opt(
     int({
       minimum: 0,
-      maximum: 30000,
+      maximum: 30_000,
       description: "Maximum observation time in ms, default 1000. Waiting never cancels work.",
     }),
   ),
@@ -26,10 +26,12 @@ const pragma = compile(obj(options, { open: false }));
 // Leave the comment in the source so QuickJS line numbers match the submitted code.
 export function parseExecSource(code: string) {
   const match = /^[ \t]*\/\/[ \t]*@exec:[ \t]*([^\r\n]*)/.exec(code);
-  if (!match) return { code };
+  if (match?.[1] === undefined) {
+    return { code };
+  }
   let value: unknown;
   try {
-    value = JSON.parse(match[1]!);
+    value = JSON.parse(match[1]);
   } catch {
     throw new Error('Expected JSON on the first line, e.g. // @exec: {"waitMs": 3000}');
   }
