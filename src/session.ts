@@ -4,6 +4,7 @@ import type { ByteSource, OutputSource } from "./execution/source.js";
 import { invalid } from "./execution/history.js";
 import { makeSupervisor, OutputExpired, type Limits } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
+import { makePatchBinding } from "./quickjs/patch.js";
 import { apiBinding, type RecordQuery } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
 import { makeProcessBackend, type Command, type ProcessExecution } from "./process/backend.js";
@@ -67,6 +68,7 @@ export const makeSession = Effect.fn("makeSession")(function* (
   recordQuery?: RecordQuery,
 ) {
   const host = yield* makeHost(limits, publish);
+  const patch = yield* makePatchBinding();
 
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
@@ -78,6 +80,7 @@ export const makeSession = Effect.fn("makeSession")(function* (
         const tools = processTools(host, id);
         return {
           ...extra,
+          apply_patch: patch,
           api: apiBinding(id, recordQuery),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),

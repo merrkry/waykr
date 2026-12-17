@@ -3,6 +3,12 @@ import { binding } from "./backend.js";
 
 const topics = [
   {
+    names: "apply_patch",
+    lookupOnly: true,
+    declarations: `declare function apply_patch(patch: string): Promise<string[]>`,
+    details: `Apply a computed patch and return one change summary per file. For literal edits use the apply_patch tool directly. It accepts the same patch format.`,
+  },
+  {
     names: "api list execution",
     declarations: `declare function api(name?: string): Promise<string>
 // Find and control work. list() gives summaries. execution(id) gives a handle.

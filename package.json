@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@deepseek-ai/dsh-fs-patch": "0.2.2-alpha.3",
     "@earendil-works/pi-agent-core": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",

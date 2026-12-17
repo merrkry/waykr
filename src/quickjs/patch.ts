@@ -1,0 +1,107 @@
+import { applyHunks, parsePatch, type PatchOperation } from "@deepseek-ai/dsh-fs-patch";
+import { Effect, FileSystem, Path, Schema, Semaphore } from "effect";
+import { asInputError, invalid } from "../execution/history.js";
+import { collectBytes } from "../execution/io.js";
+import { binding, inlineBytes } from "./backend.js";
+
+type Update = Extract<PatchOperation, { kind: "update" }>;
+
+function edit(bytes: Uint8Array, op: Update) {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (text.includes("\0")) throw new Error();
+  } catch {
+    throw new Error(`${op.path} is not a UTF-8 text file`);
+  }
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const crlf = text.includes("\r\n");
+  const result = applyHunks(text.slice(bom.length).replaceAll("\r\n", "\n"), op.hunks);
+  if (!result.ok) {
+    const { hunkLineNumber, pattern } = result.failure;
+    const context = pattern.join("\n").slice(0, 300);
+    throw new Error(
+      `${op.path} did not match patch line ${hunkLineNumber}. Re-read the file and retry with matching context:\n${context}`,
+    );
+  }
+  return bom + (crlf ? result.after.replaceAll("\n", "\r\n") : result.after);
+}
+
+export const makePatchBinding = Effect.fnUntraced(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const lock = yield* Semaphore.make(1);
+
+  const apply = Effect.fnUntraced(function* (patch: string) {
+    if (patch.includes("\0")) return yield* invalid("Patch text cannot contain NUL bytes");
+    const ops = yield* Effect.try({ try: () => parsePatch(patch), catch: asInputError });
+    if (!ops.length) return yield* invalid("Empty patch");
+    const paths = new Set<string>();
+    const changes: string[] = [];
+    const commits: Effect.Effect<void, Error>[] = [];
+    for (const op of ops) {
+      const move = op.kind === "update" ? op.moveTo : undefined;
+      const target = move ?? op.path;
+      for (const name of move === undefined ? [op.path] : [op.path, move]) {
+        const key = path.resolve(name);
+        if (paths.has(key))
+          return yield* invalid(`Repeated patch path ${name}. Use one section per file.`);
+        paths.add(key);
+      }
+      const create = op.kind === "add" || move !== undefined;
+      if (create) {
+        const exists = yield* fs.lstat(target).pipe(
+          Effect.as(true),
+          Effect.catchIf(
+            (e) => e.reason._tag === "NotFound",
+            () => Effect.succeed(false),
+          ),
+        );
+        if (exists) return yield* invalid(`${target} already exists. Use Update File to edit it.`);
+      }
+
+      let content: string;
+      let mode: number | undefined;
+      if (op.kind === "add") {
+        content = op.content;
+      } else {
+        const info = yield* fs.lstat(op.path);
+        if (info.type !== "File") return yield* invalid(`${op.path} is not a regular file`);
+        if (op.kind === "delete") {
+          commits.push(fs.remove(op.path));
+          changes.push(`D ${op.path}`);
+          continue;
+        }
+        mode = info.mode & 0o777;
+        const bytes = yield* collectBytes(fs.stream(op.path), inlineBytes, op.path);
+        content = yield* Effect.try({ try: () => edit(bytes, op), catch: asInputError });
+      }
+
+      // Stage on the destination filesystem. A stale hunk in a later file must
+      // leave all original files intact. Installing each file is atomic.
+      const directory = path.dirname(target);
+      if (create) yield* fs.makeDirectory(directory, { recursive: true });
+      const stage = yield* fs.makeTempDirectoryScoped({ directory, prefix: ".waykr-" });
+      const temp = path.join(stage, "file");
+      yield* fs.writeFileString(temp, content);
+      if (mode !== undefined) yield* fs.chmod(temp, mode);
+      commits.push(create ? fs.link(temp, target) : fs.rename(temp, target));
+      if (move !== undefined) commits.push(fs.remove(op.path));
+      changes.push(
+        move !== undefined ? `R ${op.path} -> ${move}` : `${create ? "A" : "M"} ${target}`,
+      );
+    }
+
+    yield* Effect.all(commits, { discard: true }).pipe(
+      Effect.uninterruptible,
+      Effect.mapError(
+        (e) => new Error(`Patch may be partially applied. Check the files. ${e.message}`),
+      ),
+    );
+    return changes;
+  });
+
+  return binding(Schema.Tuple([Schema.String]), ([patch]) =>
+    lock.withPermits(1)(Effect.scoped(apply(patch))),
+  );
+});

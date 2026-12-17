@@ -1,7 +1,7 @@
 import { declarations } from "../quickjs/api.js";
 
 export const systemPrompt = `You are Waykr, a coding agent working in the user's workspace.
-Use exec to inspect files, make changes and verify your work.`;
+Use exec to inspect files and verify your work. Prefer the apply_patch tool for text edits.`;
 
 const guide = String.raw`## Recursive Codemode
 
@@ -78,3 +78,20 @@ export const execDescription = [
   declarations,
   "```",
 ].join("\n");
+
+export const patchDescription = `Edit UTF-8 files. Updates read up to 1 MiB per file. Pass patch text directly, without JavaScript, shell commands or Markdown fences. Use paths relative to the working directory or absolute paths.
+
+*** Begin Patch
+*** Update File: src/greet.py
+@@
+ def greet(name):
+-    return name
++    return "Hello " + name
+*** Add File: greeting.txt
++Hello
+*** Delete File: old.txt
+*** End Patch
+
+Use one section per file. Each update hunk starts with @@. Prefix unchanged context with a space, removals with - and additions with +. Include enough context to identify the location. Use multiple hunks in file order. To rename while editing, put *** Move to: new/path immediately after the Update File line. Add and move destinations must be new.
+
+Check the result before verifying. If running, use continueWith in exec. On a context mismatch, read the current file and retry.`;

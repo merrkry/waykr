@@ -7,10 +7,10 @@ import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
 import { makeSession, type SessionEvent } from "../session.js";
 import { makeObserver, newBatch } from "./observe.js";
-import { execDescription, systemPrompt } from "./prompt.js";
+import { execDescription, patchDescription, systemPrompt } from "./prompt.js";
 import { openTranscript } from "./transcript.js";
 
-const parameters = obj(
+const execParameters = obj(
   {
     code: str({ description: "JavaScript async function body." }),
     waitMs: opt(
@@ -26,6 +26,15 @@ const parameters = obj(
           "If normal slots are full, set true to use a reserved, time-limited slot. It can inspect, cancel or release existing work but cannot launch new work.",
       }),
     ),
+  },
+  { open: false },
+);
+
+const patchParameters = obj(
+  {
+    patch: str({
+      description: "Complete patch text, including the Begin and End Patch markers.",
+    }),
   },
   { open: false },
 );
@@ -60,32 +69,54 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     record,
   );
   const observe = makeObserver(session, options.model.input.includes("image"));
-  const exec: AgentTool<typeof parameters> = {
+  function submit(
+    start: ReturnType<typeof session.evaluate>,
+    waitMs: number,
+    signal?: AbortSignal,
+  ) {
+    const current = batch;
+    const deadline = performance.now() + waitMs;
+    const work = start.pipe(
+      Effect.mapError((error) => {
+        if (error instanceof CapacityExceeded)
+          return new Error(
+            "Capacity full. Use exec with management: true to list or cancel executions.",
+          );
+        if (error instanceof ManagementBusy)
+          return new Error(
+            "Management slot busy. Retry after the current management execution ends.",
+          );
+        return error;
+      }),
+      Effect.flatMap((id) => observe(id, deadline, current)),
+    );
+    return Effect.runPromise(work, signal ? { signal } : {});
+  }
+  const exec: AgentTool<typeof execParameters> = {
     name: "exec",
     label: "Execute JavaScript",
-    parameters,
+    parameters: execParameters,
     description: execDescription,
     execute(_, { code, waitMs = 1000, management }, signal) {
-      const current = batch;
-      const deadline = performance.now() + waitMs;
       const start = management
         ? session.manage(code)
         : session.evaluate({ code }, options.bindings);
-      const work = start.pipe(
-        Effect.mapError((error) => {
-          if (error instanceof CapacityExceeded)
-            return new Error(
-              "Capacity full. Use exec with management: true to list or cancel executions.",
-            );
-          if (error instanceof ManagementBusy)
-            return new Error(
-              "Management slot busy. Retry after the current management execution ends.",
-            );
-          return error;
-        }),
-        Effect.flatMap((id) => observe(id, deadline, current)),
+      return submit(start, waitMs, signal);
+    },
+  };
+  const patch: AgentTool<typeof patchParameters> = {
+    name: "apply_patch",
+    label: "Apply patch",
+    description: patchDescription,
+    parameters: patchParameters,
+    executionMode: "sequential",
+    execute(_, { patch }, signal) {
+      // Pass source text as data so quotes and template literals survive verbatim.
+      return submit(
+        session.evaluate({ code: "return apply_patch(input)", input: patch }),
+        1000,
+        signal,
       );
-      return Effect.runPromise(work, signal ? { signal } : {});
     },
   };
 
@@ -93,7 +124,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     initialState: {
       model: options.model,
       systemPrompt: options.systemPrompt ?? systemPrompt,
-      tools: [exec],
+      tools: [exec, patch],
     },
     streamFn: options.streamFn,
     ...(options.getApiKey && { getApiKey: options.getApiKey }),

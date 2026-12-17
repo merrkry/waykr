@@ -209,6 +209,26 @@ const scenario = Effect.gen(function* () {
   assert.match(JSON.stringify(requests[0]), /idle message/);
   assert.doesNotMatch(JSON.stringify(requests[1]), /idle message/);
 
+  const fs = yield* FileSystem.FileSystem;
+  const file = (yield* fs.makeTempDirectoryScoped()) + "/hello.js";
+  const line = "const greet = name => `Hello, ${name}!`";
+  const patch = `*** Begin Patch\n*** Add File: ${file}\n+${line}\n*** End Patch`;
+  faux.setResponses([
+    calls(
+      fauxToolCall("apply_patch", { patch }),
+      exec(`return file(${JSON.stringify(file)}).text()`),
+    ),
+    capture,
+  ]);
+  yield* prompt("write and read a template literal");
+  const [created, summary, , read] = blocks(requests.at(-1)!.slice(-2));
+  assert.deepEqual(summary.result.value, [`A ${file}`]);
+  assert.equal(read.result.value, line + "\n");
+  assert.deepEqual(yield* h.session.result(created.id), {
+    status: "succeeded",
+    value: json([`A ${file}`]),
+  });
+
   faux.setResponses([
     calls(exec('const job=await bash("printf abc; exit 7"); await job.next();return job')),
     capture,
