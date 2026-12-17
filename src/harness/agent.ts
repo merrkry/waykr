@@ -1,37 +1,17 @@
 import { Agent, type AgentOptions, type AgentTool } from "@earendil-works/pi-agent-core";
-import type { Model } from "@earendil-works/pi-ai";
-import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { Deferred, Effect } from "effect";
 import { CapacityExceeded, ManagementBusy } from "../execution/admission.js";
 import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
 import { makeSession, type SessionEvent } from "../session.js";
+import { execParameters, parseExecSource } from "./exec.js";
 import { makeObserver, newBatch } from "./observe.js";
 import { execDescription, systemPrompt } from "./prompt.js";
 import { openTranscript } from "./transcript.js";
 
-const execParameters = obj(
-  {
-    code: str({ description: "JavaScript async function body." }),
-    waitMs: opt(
-      int({
-        minimum: 0,
-        maximum: 30000,
-        description: "Maximum observation time in ms, default 1000. Waiting never cancels work.",
-      }),
-    ),
-    management: opt(
-      bool({
-        description:
-          "If normal slots are full, set true to use a reserved, time-limited slot. It can inspect, cancel or release existing work but cannot launch new work.",
-      }),
-    ),
-  },
-  { open: false },
-);
-
 interface Options extends Pick<AgentOptions, "streamFn" | "getApiKey"> {
-  model: Model<string>;
+  model: Model<Api>;
   systemPrompt?: string;
   /** Create a new, private JSONL file for this run. Includes model and tool output. */
   transcriptPath?: string;
@@ -60,6 +40,12 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     record,
   );
   const observe = makeObserver(session, options.model.input.includes("image"));
+  const compat = options.model.compat;
+  const raw = !!(
+    compat &&
+    "supportsOpenAIGrammarTools" in compat &&
+    compat.supportsOpenAIGrammarTools
+  );
   function submit(
     start: ReturnType<typeof session.evaluate>,
     waitMs: number,
@@ -71,7 +57,9 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       Effect.mapError((error) => {
         if (error instanceof CapacityExceeded)
           return new Error(
-            "Capacity full. Use exec with management: true to list or cancel executions.",
+            raw
+              ? 'Capacity full. Start exec with // @exec: {"management":true} to list or cancel executions.'
+              : "Capacity full. Use exec with management: true to list or cancel executions.",
           );
         if (error instanceof ManagementBusy)
           return new Error(
@@ -87,8 +75,10 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     name: "exec",
     label: "Execute JavaScript",
     parameters: execParameters,
-    description: execDescription,
-    execute(_, { code, waitMs = 1000, management }, signal) {
+    description: execDescription(raw),
+    constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
+    execute(_, args, signal) {
+      const { code, waitMs = 1000, management } = raw ? parseExecSource(args.code) : args;
       const start = management
         ? session.manage(code)
         : session.evaluate({ code }, options.bindings);

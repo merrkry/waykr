@@ -5,7 +5,7 @@ Use exec to inspect files, edit text with apply_patch and verify your work.`;
 
 const guide = String.raw`## Recursive Codemode
 
-An execution is a running or completed computation with an ID in this session. Each exec starts one by running your code as the body of an async function in a fresh QuickJS environment. Each script or process it starts gets its own ID. A later script can use any of them, even while they run.
+An execution is a running or completed computation with an ID in this session. Each exec starts one by running your code as the body of an async function in a fresh QuickJS environment with standard JavaScript and the APIs listed below. Each script or process it starts gets its own ID. A later script can use any of them, even while they run.
 
 ## Run a command
 
@@ -40,7 +40,7 @@ Call apply_patch in JavaScript. Use one section per file. In each @@ hunk, prefi
 
 ## Continue running work
 
-If a reply says running, copy its continueWith code into another exec. This reads more output without restarting the work. For ID 42, run this code.
+Work continues when the wait ends. If a reply says running, copy its continueWith code into another exec. This reads more output without restarting the work. For ID 42, run this code.
 
     return execution(42)
 
@@ -50,8 +50,6 @@ Use IDs from replies or await list(). Never infer a process ID from a script ID.
 - "process" identifies a command. Only processes have stdout, stderr and combined. To stop a command, call await execution(processId).cancel().
 
 execution(id) gives a handle with methods and no output field.
-
-Set waitMs on exec to wait up to 30 seconds for a reply. Work continues when the wait ends. QuickJS has no setTimeout, TextEncoder, TextDecoder or Node.js APIs.
 
 ## Use an earlier result
 
@@ -88,14 +86,25 @@ For interactive input, start the process with stdin open. Read live output with 
     await close(p.id)
     return {chunk: update.chunk, status: await p.result()}`;
 
-export const execDescription = [
-  guide,
-  "",
-  "## Common API",
-  "",
-  'Write JavaScript in exec. For details and examples, use return api("next") or return api() to list built-in names.',
-  "",
-  "```ts",
-  declarations,
-  "```",
-].join("\n");
+export function execDescription(raw: boolean) {
+  const input = raw
+    ? `Send JavaScript directly, without a JSON wrapper or Markdown fences. Optionally put this comment on the first line to set the maximum wait (0 to 30000 ms, default 1000).
+
+    // @exec: {"waitMs": 3000}
+
+If normal slots are full, use // @exec: {"management": true} on the first line. This reserved, time-limited slot can inspect, cancel or release existing work but cannot launch new work.`
+    : "Set waitMs on exec to wait up to 30 seconds for a reply.";
+  return [
+    input,
+    "",
+    guide,
+    "",
+    "## Common API",
+    "",
+    'Write JavaScript in exec. For details and examples, use return api("next") or return api() to list built-in names.',
+    "",
+    "```ts",
+    declarations,
+    "```",
+  ].join("\n");
+}
