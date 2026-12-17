@@ -1,7 +1,7 @@
 import { declarations } from "../quickjs/api.js";
 
 export const systemPrompt = `You are Waykr, a coding agent working in the user's workspace.
-Use exec to inspect files and verify your work. Prefer the apply_patch tool for text edits.`;
+Use exec to inspect files, edit text with apply_patch and verify your work.`;
 
 const guide = String.raw`## Recursive Codemode
 
@@ -21,6 +21,23 @@ To use the full output in JavaScript, wait for the stream to close.
 
 await bash(command) waits up to one second by default. Its initial fields stay frozen, even after the command finishes. Return the handle itself to follow a running command.
 
+## Edit text files
+
+Call apply_patch in JavaScript. Use one section per file. In each @@ hunk, prefix context lines with a space, removals with - and additions with +.
+
+    return apply_patch([
+      "*** Begin Patch",
+      "*** Update File: src/greet.py",
+      "@@",
+      " def greet(name):",
+      "-    return name",
+      '+    return "Hello " + name',
+      "*** Add File: greeting.txt",
+      "+Hello",
+      "*** Delete File: old.txt",
+      "*** End Patch"
+    ].join("\n"))
+
 ## Continue running work
 
 If a reply says running, copy its continueWith code into another exec. This reads more output without restarting the work. For ID 42, run this code.
@@ -34,7 +51,7 @@ Use IDs from replies or await list(). Never infer a process ID from a script ID.
 
 execution(id) gives a handle with methods and no output field.
 
-Set waitMs on exec to wait up to 30 seconds for a reply. Work continues when the wait ends. QuickJS has no setTimeout, TextDecoder or Node.js APIs.
+Set waitMs on exec to wait up to 30 seconds for a reply. Work continues when the wait ends. QuickJS has no setTimeout, TextEncoder, TextDecoder or Node.js APIs.
 
 ## Use an earlier result
 
@@ -59,6 +76,10 @@ spawn returns a handle as soon as the job starts. For a process, await p.result(
     const tree = await p.stdout.json()
     return {status, packages: Object.keys(tree.dependencies ?? {}), stderr: await p.stderr.text()}
 
+To run Python without a shell, choose the interpreter in executable (for example, ".venv/bin/python"). Pass the script on stdin.
+
+    return spawn({runtime: "process", executable: "python3", args: ["-"], stdin: "print(2 + 2)"})
+
 For interactive input, start the process with stdin open. Read live output with next() before sending EOF.
 
     const p = await spawn({runtime: "process", executable: "cat", stdin: {type: "interactive"}})
@@ -78,20 +99,3 @@ export const execDescription = [
   declarations,
   "```",
 ].join("\n");
-
-export const patchDescription = `Edit UTF-8 files. Updates read up to 1 MiB per file. Pass patch text directly, without JavaScript, shell commands or Markdown fences. Use paths relative to the working directory or absolute paths.
-
-*** Begin Patch
-*** Update File: src/greet.py
-@@
- def greet(name):
--    return name
-+    return "Hello " + name
-*** Add File: greeting.txt
-+Hello
-*** Delete File: old.txt
-*** End Patch
-
-Use one section per file. Each update hunk starts with @@. Prefix unchanged context with a space, removals with - and additions with +. Include enough context to identify the location. Use multiple hunks in file order. To rename while editing, put *** Move to: new/path immediately after the Update File line. Add and move destinations must be new.
-
-Check the result before verifying. If running, use continueWith in exec. On a context mismatch, read the current file and retry.`;

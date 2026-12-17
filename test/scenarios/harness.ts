@@ -114,7 +114,10 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   assert.deepEqual(transcript.slice(0, messages.length), expected);
   assert.equal(messages[0]?.role, "system");
   assert.ok(messages[0].content.length);
-  assert.equal(messages[0].toolsAdded?.[0]?.name, "exec");
+  assert.deepEqual(
+    messages[0].toolsAdded?.map((t) => t.name),
+    ["exec"],
+  );
   assert.equal(transcript[2].content[0].thinking, "test\nplan");
   assert.deepEqual(
     transcript.slice(6).map((m) => m.role),
@@ -214,14 +217,12 @@ const scenario = Effect.gen(function* () {
   const line = "const greet = name => `Hello, ${name}!`";
   const patch = `*** Begin Patch\n*** Add File: ${file}\n+${line}\n*** End Patch`;
   faux.setResponses([
-    calls(
-      fauxToolCall("apply_patch", { patch }),
-      exec(`return file(${JSON.stringify(file)}).text()`),
-    ),
+    calls(exec(`return apply_patch(${JSON.stringify(patch)})`)),
+    calls(exec(`return file(${JSON.stringify(file)}).text()`)),
     capture,
   ]);
   yield* prompt("write and read a template literal");
-  const [created, summary, , read] = blocks(requests.at(-1)!.slice(-2));
+  const [created, summary, , read] = blocks(requests.at(-1)!.slice(-3));
   assert.deepEqual(summary.result.value, [`A ${file}`]);
   assert.equal(read.result.value, line + "\n");
   assert.deepEqual(yield* h.session.result(created.id), {

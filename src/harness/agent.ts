@@ -7,7 +7,7 @@ import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
 import { makeSession, type SessionEvent } from "../session.js";
 import { makeObserver, newBatch } from "./observe.js";
-import { execDescription, patchDescription, systemPrompt } from "./prompt.js";
+import { execDescription, systemPrompt } from "./prompt.js";
 import { openTranscript } from "./transcript.js";
 
 const execParameters = obj(
@@ -26,15 +26,6 @@ const execParameters = obj(
           "If normal slots are full, set true to use a reserved, time-limited slot. It can inspect, cancel or release existing work but cannot launch new work.",
       }),
     ),
-  },
-  { open: false },
-);
-
-const patchParameters = obj(
-  {
-    patch: str({
-      description: "Complete patch text, including the Begin and End Patch markers.",
-    }),
   },
   { open: false },
 );
@@ -104,27 +95,11 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       return submit(start, waitMs, signal);
     },
   };
-  const patch: AgentTool<typeof patchParameters> = {
-    name: "apply_patch",
-    label: "Apply patch",
-    description: patchDescription,
-    parameters: patchParameters,
-    executionMode: "sequential",
-    execute(_, { patch }, signal) {
-      // Pass source text as data so quotes and template literals survive verbatim.
-      return submit(
-        session.evaluate({ code: "return apply_patch(input)", input: patch }),
-        1000,
-        signal,
-      );
-    },
-  };
-
   const agent = new Agent({
     initialState: {
       model: options.model,
       systemPrompt: options.systemPrompt ?? systemPrompt,
-      tools: [exec, patch],
+      tools: [exec],
     },
     streamFn: options.streamFn,
     ...(options.getApiKey && { getApiKey: options.getApiKey }),

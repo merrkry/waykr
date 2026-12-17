@@ -4,9 +4,11 @@ import { binding } from "./backend.js";
 const topics = [
   {
     names: "apply_patch",
-    lookupOnly: true,
     declarations: `declare function apply_patch(patch: string): Promise<string[]>`,
-    details: `Apply a computed patch and return one change summary per file. For literal edits use the apply_patch tool directly. It accepts the same patch format.`,
+    details: `Edit UTF-8 files and return one change summary per file. Updates read up to 1 MiB per file.
+Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with one or more @@ hunks in file order.
+To rename, put *** Move to: new/path immediately after the Update File line. Add and move destinations must be new.
+If context does not match, read the current file before retrying.`,
   },
   {
     names: "api list execution",
