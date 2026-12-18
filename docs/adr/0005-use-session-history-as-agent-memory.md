@@ -9,6 +9,8 @@ date: 2026-12-18
 
 An agent may need the exact wording of a user correction long after the conversation has outgrown the model's context. It may also continue the task in a different workspace after the original computations have ended. What should the agent be able to recover?
 
+Hatchery's [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory) explores how agents can search their own event logs once they know what information they need.
+
 ## Considered options
 
 - Keep only the current context and summaries. This bounds storage but loses details whose importance becomes clear later.

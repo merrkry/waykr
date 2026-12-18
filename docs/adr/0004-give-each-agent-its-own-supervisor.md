@@ -16,9 +16,9 @@ One agent starts a development server. Another runs tests against it. Both need 
 
 ## Decision outcome
 
-Each active agent has its own supervisor. It manages every execution the agent starts, including those launched recursively by other executions. Execution IDs, admission limits, output consumers and result retention belong to that supervisor.
+The harness gives each active agent its own execution supervisor. The supervisor manages every execution the agent starts, including those launched recursively by other executions. It controls admission, tracks output consumption and retains results.
 
-The agent loop decides when to invoke the model. The supervisor keeps work running between inferences. Finishing a turn or losing a client connection does not by itself end the supervisor. The host manages its lifetime.
+Within the harness, the agent loop decides when to invoke the model. The supervisor keeps work running even while the loop is idle. The harness manages the supervisor's lifetime independently of individual turns and client connections.
 
 A **backend** determines how a computation runs. An **environment** provides the external state and capabilities it can access. For example, a process backend can run Git in a local checkout or on a remote machine. File reads, edits and commands targeting the same environment see the same filesystem.
 
@@ -28,4 +28,4 @@ An agent can use multiple environments. Agents can share an environment while re
 
 One agent cannot consume another's execution slots or drain its output through Waykr. Agents sharing a machine can still compete for CPU, modify the same files or interfere with each other through the OS. The environment determines the extent of that isolation.
 
-An execution ID in [session history](0005-use-session-history-as-agent-memory.md) identifies work in the original supervisor. A new supervisor must never resolve a historical reference to unrelated work.
+An execution's identity is local to the supervisor that started it. An agent that inherits [session history](0005-use-session-history-as-agent-memory.md) can read past observations of that execution without gaining control of it.
