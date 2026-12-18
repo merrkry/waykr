@@ -23,11 +23,15 @@ A **session** is a persistent, append-only history of the agent's interactions. 
 
 Record user input, model responses, tool calls and the observations and notifications delivered to the model. If a program counts lines in a Git log and returns only the count, history contains the submitted program and the count. The log itself enters history only if the model sees it. The same boundary applies to experiments that analyze session history.
 
-Let the agent query the original history with read-only SQL. This lets it combine filters, follow relationships and aggregate events without a dedicated operation for each question. Applications can query the same records. The initial search scope includes all sessions in the store. Summarizing the model's context leaves the original events available for retrieval.
+Record changes to [model context](0006-compact-context-without-rewriting-history.md) in the same sequence. A summary becomes part of history when the harness uses it. The user can still ask for the original wording, and the agent can look it up by session and sequence number.
+
+Let the agent query the original history with read-only SQL. This lets it combine filters, follow relationships and aggregate events without a dedicated operation for each question. Applications can query the same records. The initial search scope includes all sessions in the store.
+
+A **fork** creates an independent session with the full history through a chosen sequence number. Reconstruct the context as of that point, then append a notice identifying the source session and cutoff. Appending keeps the inherited prefix eligible for prompt cache reuse. Later events in the source stay out of the fork.
 
 ## Consequences
 
-Forking creates a new session by replaying the selected history in a fresh environment with its own supervisor. Replay reconstructs the conversation. It never reruns tool calls or copies runtime or external state. The original session continues independently.
+A fork starts with its own supervisor. The notice tells the agent that the fork copied no running work or files. The chosen environment may still expose the same files, possibly with newer contents. Replaying history never reruns tool calls.
 
 Session rewind is a non-goal. Removing an exchange could erase the agent's record of a change that still exists in a file, database or remote service. A particular environment may support snapshots and restoration independently of session history.
 
