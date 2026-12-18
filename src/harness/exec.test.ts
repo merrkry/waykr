@@ -17,7 +17,7 @@ it.each([
   '{"management":"true"}',
   '{"waitMs":-1}',
   '{"waitMs":0.5}',
-  '{"waitMs":30001}',
+  '{"waitMs":1800001}',
 ])("rejects malformed or unsupported exec options %s", (options) => {
   expect(() => parseExecSource(`// @exec: ${options}\nreturn 1`)).toThrow(/@exec/);
 });

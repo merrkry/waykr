@@ -95,7 +95,7 @@ const scenario = Effect.gen(function* () {
   models.setProvider(openaiProvider());
   const model = models.getModel("openai", "gpt-5.2")!;
   const source =
-    '// @exec: {"management":true,"waitMs":3000}\r\nreturn `patch is ${typeof apply_patch}`';
+    '// @exec: {"management":true,"waitMs":1800000}\r\nreturn `patch is ${typeof apply_patch}`';
   const requests: Array<{
     tools: Array<{ name: string; type: string; format: { syntax: string } }>;
     input: Array<{ type: string; role?: string; input?: string; output?: string }>;

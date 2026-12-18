@@ -1,10 +1,12 @@
 import { bool, compile, int, obj, opt, str } from "@earendil-works/pi-schema";
 
+export const maxWaitMs = 30 * 60 * 1000;
+
 const options = {
   waitMs: opt(
     int({
       minimum: 0,
-      maximum: 30_000,
+      maximum: maxWaitMs,
       description: "Maximum observation time in ms, default 1000. Waiting never cancels work.",
     }),
   ),

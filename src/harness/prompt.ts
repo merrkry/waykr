@@ -1,4 +1,5 @@
 import { declarations } from "../quickjs/api.js";
+import { maxWaitMs } from "./exec.js";
 
 export const systemPrompt = `You are Waykr, a coding agent working in the user's workspace.
 Use exec to inspect files, edit text with apply_patch and verify your work.`;
@@ -97,12 +98,12 @@ For interactive input, start the process with stdin open. Read live output with 
 
 export function execDescription(raw: boolean) {
   const input = raw
-    ? `Send JavaScript directly, without a JSON wrapper or Markdown fences. Optionally put this comment on the first line to set the maximum wait (0 to 30000 ms, default 1000).
+    ? `Send JavaScript directly, without a JSON wrapper or Markdown fences. Optionally put this comment on the first line to set the maximum wait (0 to ${maxWaitMs} ms, default 1000).
 
     // @exec: {"waitMs": 3000}
 
 If normal slots are full, use // @exec: {"management": true} on the first line. This reserved, time-limited slot can inspect, cancel or release existing work but cannot launch new work.`
-    : "Set waitMs on exec to wait up to 30 seconds for a reply.";
+    : `Set waitMs on exec to wait up to ${maxWaitMs} ms (30 minutes) for a reply. The default is 1000 ms.`;
   return [
     input,
     "",

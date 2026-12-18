@@ -63,7 +63,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
     }
   });
   faux.setResponses([
-    reply([fauxThinking("test\nplan"), exec(join, 30_000), exec("return peer()", 30_000)], {
+    reply([fauxThinking("test\nplan"), exec(join, 1_800_000), exec("return peer()", 1_800_000)], {
       stopReason: "toolUse",
     }),
     async (ctx) => {
