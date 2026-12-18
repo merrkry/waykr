@@ -72,7 +72,11 @@ const scenario = Effect.gen(function* () {
   assert.equal(yield* fs.readFileString(dest), `first\r\nold\r\nsecond\r\n${winner}\r\ndone\r\n`);
   assert.deepEqual(yield* fs.readDirectory(dir + "/new"), ["script"]);
 
-  yield* fs.writeFileString(script, "x".repeat(1024 * 1024 + 1));
+  const large = "x".repeat(1024 * 1024);
+  yield* fs.writeFileString(script, large + "\nold\n");
+  assert.equal((yield* run(`*** Update File: ${script}\n@@\n-old\n+new`)).status, "succeeded");
+  assert.equal(yield* fs.readFileString(script), large + "\nnew\n");
+  yield* fs.truncate(script, 16 * 1024 * 1024 + 1);
   yield* reject(`*** Update File: ${script}\n@@\n+more`, /exceeds .*MiB/);
   yield* fs.writeFile(script, new Uint8Array([0xff, 0x0a]));
   yield* reject(`*** Update File: ${script}\n@@\n+more`, /UTF-8/);

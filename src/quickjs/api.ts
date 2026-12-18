@@ -1,3 +1,4 @@
+import { maxPatchFileMiB } from "../patch.js";
 import { Effect, Schema } from "effect";
 import { binding } from "./backend.js";
 
@@ -14,7 +15,7 @@ declare const history: {
   {
     names: "apply_patch",
     declarations: `declare function apply_patch(patch: string): Promise<string[]>`,
-    details: `Edit UTF-8 files and return one change summary per file. Updates read up to 1 MiB per file.
+    details: `Edit UTF-8 files and return one change summary per file. Updates read up to ${maxPatchFileMiB} MiB per file.
 Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with one or more @@ hunks in file order.
 To rename, put *** Move to: new/path immediately after the Update File line. Add and move destinations must be new.
 If context does not match, read the current file before retrying.`,

@@ -4,6 +4,9 @@ import { Effect, FileSystem, Path, Semaphore } from "effect";
 import { asInputError, invalid } from "./execution/history.js";
 import { collectBytes } from "./execution/io.js";
 
+// The patch engine materializes both versions and their lines in host memory.
+export const maxPatchFileMiB = 16;
+
 type Update = Extract<PatchOperation, { kind: "update" }>;
 
 function edit(bytes: Uint8Array, op: Update) {
@@ -85,7 +88,11 @@ export const makePatch = Effect.fnUntraced(function* (resolve: (name: string) =>
           continue;
         }
         mode = info.mode & 0o777;
-        const bytes = yield* collectBytes(fs.stream(source), 1024 * 1024, op.path);
+        const bytes = yield* collectBytes(
+          fs.stream(source),
+          maxPatchFileMiB * 1024 * 1024,
+          op.path,
+        );
         content = yield* Effect.try({ try: () => edit(bytes, op), catch: asInputError });
       }
 
