@@ -6,6 +6,7 @@ import type {
   Outcome,
   RequestRecord,
   RequestStart,
+  RequestSpec,
   RunResult,
   RunStart,
   RunStats,
@@ -113,16 +114,14 @@ export function trackRun(
     compacted() {
       compactions++;
     },
-    request(attempt: number, maxTokens?: number) {
+    request(spec: RequestSpec) {
       const request: RequestStart = {
         runId,
         index: ++requests,
         startedAt: Date.now(),
-        attempt,
-        purpose: maxTokens === undefined ? "conversation" : "summary",
-        ...(maxTokens !== undefined && { maxTokens }),
+        ...spec,
       };
-      if (attempt > 1) {
+      if (spec.attempt > 1) {
         retries++;
       }
       emit({ type: "request_start", request });

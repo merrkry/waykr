@@ -6,11 +6,11 @@ import {
   fauxThinking,
   fauxToolCall,
   getCurrentTools,
+  normalizeContext,
   contentText,
 } from "@earendil-works/pi-ai";
-import type { Message, TranscriptContext } from "@earendil-works/pi-ai";
+import type { Message, Context, Models } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
-import type { StreamFn } from "../../src/harness/provider.js";
 import { Deferred, Effect, Fiber } from "effect";
 import { makeHarness } from "../../src/harness/agent.js";
 import { platform } from "../../src/platform.js";
@@ -19,12 +19,12 @@ function provider() {
   const faux = fauxProvider({ models: [{ id: "small", contextWindow: 16_384 }] });
   const models = createModels();
   models.setProvider(faux.provider);
-  const requests: Array<TranscriptContext> = [];
-  const streamFn: StreamFn = (model, ctx, request) => {
+  const requests: Array<Context> = [];
+  const streamSimple: Models["streamSimple"] = (model, ctx, request) => {
     requests.push(ctx);
     return models.streamSimple(model, ctx, request);
   };
-  const options = { model: faux.getModel(), streamFn };
+  const options = { model: faux.getModel(), models: { streamSimple } };
   return { faux, options, requests };
 }
 
@@ -250,7 +250,7 @@ const oversized = Effect.gen(function* () {
   yield* Effect.promise(() => h.run("next"));
   assert.equal(requests.length, 4);
   const pieces = requests.slice(1, 3).map((ctx) => {
-    assert.equal(clampMaxTokensToContext(options.model, ctx, 2048), 2048);
+    assert.equal(clampMaxTokensToContext(options.model, normalizeContext(ctx), 2048), 2048);
     const content = contentText(ctx.messages.at(-1)!.content);
     assert.ok(content.isWellFormed());
     return content.slice(content.indexOf("🍎"));

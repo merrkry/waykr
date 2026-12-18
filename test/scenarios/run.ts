@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createAssistantMessageEventStream,
   createModels,
   fauxAssistantMessage as reply,
   fauxProvider,
@@ -14,7 +15,7 @@ import type { RunEvent } from "../../src/index.js";
 const faux = fauxProvider();
 const models = createModels();
 models.setProvider(faux.provider);
-const options = { model: faux.getModel(), streamFn: models.streamSimple.bind(models) };
+const options = { model: faux.getModel(), models };
 const edit = fauxToolCall("exec", { code: 'return bash("echo hello >> answer")' });
 
 async function scored(cwd: string) {
@@ -89,7 +90,7 @@ async function scored(cwd: string) {
   assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
 
   await using replay = await openAgent({ ...options, cwd, database, sessionId: result.sessionId });
-  let tail: string[] = [];
+  let tail: Array<string> = [];
   faux.setResponses([
     ({ messages }) => {
       tail = messages.slice(-2).map((m) => String(m.content));
@@ -130,16 +131,18 @@ async function interrupt() {
   const started = Promise.withResolvers<void>();
   const agent = await openAgent({
     ...options,
-    streamFn: (model, context, request) => {
-      count++;
-      if (count <= 2) {
-        started.resolve();
-        return new Promise<never>(() => {});
-      }
-      if (count === 3) {
-        throw new Error("offline");
-      }
-      return models.streamSimple(model, context, request);
+    models: {
+      streamSimple: (model, context, request) => {
+        count++;
+        if (count <= 2) {
+          started.resolve();
+          return createAssistantMessageEventStream();
+        }
+        if (count === 3) {
+          throw new Error("offline");
+        }
+        return models.streamSimple(model, context, request);
+      },
     },
   });
   const controller = new AbortController();
@@ -173,13 +176,15 @@ async function shutdown(cwd: string) {
   const agent = await openAgent({
     ...options,
     cwd,
-    streamFn: (model, context, settings) => {
-      if (++request === 1) {
-        return models.streamSimple(model, context, settings);
-      }
-      providerSignal = settings?.signal;
-      entered.resolve();
-      return new Promise<never>(() => {});
+    models: {
+      streamSimple: (model, context, settings) => {
+        if (++request === 1) {
+          return models.streamSimple(model, context, settings);
+        }
+        providerSignal = settings?.signal;
+        entered.resolve();
+        return createAssistantMessageEventStream();
+      },
     },
   });
   const code =

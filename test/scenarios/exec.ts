@@ -30,30 +30,29 @@ const forkRequests = Effect.fnUntraced(function* () {
   const requests: Array<{ messages: Array<unknown>; tools: Array<unknown> }> = [];
   const options = {
     model: { ...model, promptCache: { short: 300, long: 300 } },
-    getApiKey: () => "test",
-    streamFn: (m, context, options) =>
-      models.streamSimple(m, context, {
-        ...options,
-        fetch: async (_, init) => {
-          requests.push(JSON.parse(String(init?.body)));
-          const chunk = {
-            usage: {
-              prompt_tokens: 3000,
-              completion_tokens: 10,
-              prompt_tokens_details: {
-                cached_tokens: requests.length === 1 ? 0 : 2400,
-                cache_write_tokens: 100,
-              },
+    models,
+    inference: {
+      apiKey: "test",
+      fetch: async (_, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        const chunk = {
+          usage: {
+            prompt_tokens: 3000,
+            completion_tokens: 10,
+            prompt_tokens_details: {
+              cached_tokens: requests.length === 1 ? 0 : 2400,
+              cache_write_tokens: 100,
             },
-            choices: [
-              { index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" },
-            ],
-          };
-          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-            headers: { "content-type": "text/event-stream" },
-          });
-        },
-      }),
+          },
+          choices: [
+            { index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+          ],
+        };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    },
   } satisfies Parameters<typeof makeHarness>[0];
   const parent = yield* makeHarness(options);
   yield* Effect.promise(() => parent.run("remember this"));
@@ -109,21 +108,20 @@ const scenario = Effect.gen(function* () {
   const original = yield* makeHarness({
     model: { ...model, compat: { supportsOpenAIGrammarTools: false } },
     systemPrompt: "Keep the original prompt",
-    streamFn: models.streamSimple.bind(models),
+    models,
   });
   const h = yield* makeHarness({
     store: original.store,
     sessionId: yield* original.store.fork(original.sessionId),
     model: { ...model, compat: { ...model.compat, supportsMidConvoSystemMessages: true } },
-    getApiKey: () => "test",
-    streamFn: (m, context, options) =>
-      models.streamSimple(m, context, {
-        ...options,
-        fetch: async (_, init) => {
-          requests.push(JSON.parse(String(init?.body)));
-          return response(requests.length === 1 ? source : undefined);
-        },
-      }),
+    models,
+    inference: {
+      apiKey: "test",
+      fetch: async (_, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        return response(requests.length === 1 ? source : undefined);
+      },
+    },
   });
   yield* Effect.promise(() => h.run("Inspect the management slot"));
   assert.equal(requests.length, 2);

@@ -32,23 +32,24 @@ export type RunResult = RunStart & RunStats & Outcome;
 export type RunRecord = RunStart &
   ({ reason: "running" } | (RunStats & { reason: Outcome["reason"] }));
 
-export interface RequestStart {
+export type RequestSpec =
+  | { purpose: "conversation"; attempt: number; maxTokens?: never }
+  | { purpose: "summary"; attempt: number; maxTokens: number };
+
+export type RequestStart = RequestSpec & {
   runId: string;
   index: number;
-  purpose: "conversation" | "summary";
-  attempt: number;
   startedAt: number;
-  maxTokens?: number;
-}
+};
 
-export interface RequestRecord extends RequestStart {
+export type RequestRecord = RequestStart & {
   endedAt: number;
   stopReason: StopReason;
   usage?: Usage;
   responseModel?: string;
   httpResponses: number;
   lastHttpStatus?: number;
-}
+};
 
 // The SQL reader exposed to executions only permits sessions and events.
 // Diagnostics carry no response text, provider error bodies or credentials.

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  createAssistantMessageEventStream,
   createModels,
   fauxAssistantMessage as reply,
   fauxProvider,
@@ -15,7 +16,7 @@ const faux = fauxProvider({ models: [{ id: "small", contextWindow: 16_384 }] });
 const models = createModels();
 models.setProvider(faux.provider);
 const model = faux.getModel();
-const options = { model, streamFn: models.streamSimple.bind(models) };
+const options = { model, models };
 
 const longRun = Effect.gen(function* () {
   const h = yield* makeHarness(options);
@@ -102,9 +103,11 @@ const stalled = Effect.gen(function* () {
     Effect.gen(function* () {
       const h = yield* makeHarness({
         model,
-        streamFn: () => {
-          started.resolve();
-          return new Promise<never>(() => {});
+        models: {
+          streamSimple: () => {
+            started.resolve();
+            return createAssistantMessageEventStream();
+          },
         },
       });
       yield* h.runtime.evaluate({ code: "while(true){}" });

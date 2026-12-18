@@ -5,7 +5,6 @@ import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Predicate } from "effect";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
-import type { Bindings } from "../quickjs/backend.js";
 import { historyBindings } from "../quickjs/history.js";
 import type { Outcome, RunResult } from "../session/runs.js";
 import { openSessionStore } from "../session/store.js";
@@ -24,13 +23,15 @@ import { makeTools } from "./tools.js";
 import { persist, trackRun } from "./run.js";
 import type { Listener, Run, RunOptions } from "./run.js";
 
-export interface HarnessOptions extends Provider {
+export interface AgentConfig extends Provider {
   systemPrompt?: string;
-  store?: SessionStore;
   sessionId?: string;
-  environment?: Environment;
   limits?: Limits;
-  bindings?: Bindings;
+}
+
+export interface HarnessOptions extends AgentConfig {
+  store?: SessionStore;
+  environment?: Environment;
 }
 
 const temporaryStore = Effect.fnUntraced(function* () {
@@ -45,7 +46,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   }
   const store = options.store ?? (yield* temporaryStore());
   const session = yield* store.open(options.sessionId);
-  const bindings = { ...options.bindings, ...historyBindings(store, session.id) };
+  const bindings = historyBindings(store, session.id);
   const notices = makeNotices();
   const steering: Array<UserMessage> = [];
   let batch: Batch | undefined;
@@ -118,10 +119,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     run: Run,
   ): Promise<Outcome> {
     let phase: "compaction_error" | "provider_error" = "provider_error";
-    let streamed = false;
-    const generate = makeGenerate(options, cache, signal, run, () => {
-      streamed = true;
-    });
+    const generate = makeGenerate(options, cache, signal, run);
     function messages() {
       const { compaction, entries } = session.context;
       return convertToLlm([
@@ -157,16 +155,18 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         await persist(session.append({ ...notice, role: "notice" }));
       }
       const request = (items: Array<Message>, attempt: number) =>
-        generate(normalizeContext({ messages: content ? [...items, notice] : items }), attempt);
-      streamed = false;
-      const reply = await request(base, 1);
+        generate(normalizeContext({ messages: content ? [...items, notice] : items }), {
+          purpose: "conversation",
+          attempt,
+        });
+      const { reply, streamed } = await request(base, 1);
       if (
         !streamed &&
         !reply.content.length &&
         isContextOverflow(reply, model.contextWindow) &&
         (await replace(content))
       ) {
-        return request(messages(), 2);
+        return (await request(messages(), 2)).reply;
       }
       return reply;
     }

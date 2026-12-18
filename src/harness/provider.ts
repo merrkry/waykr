@@ -2,31 +2,28 @@ import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import type {
   Api,
   AssistantMessage,
-  AssistantMessageEventStream,
+  Models,
   Model,
   SimpleStreamOptions,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { Run } from "./run.js";
 import type { makeCacheStats } from "./cache.js";
-
-export type StreamFn = (
-  model: Model<Api>,
-  context: TranscriptContext,
-  options?: SimpleStreamOptions,
-) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
+import type { RequestSpec } from "../session/runs.js";
 
 export interface Provider {
   model: Model<Api>;
-  streamFn: StreamFn;
-  getApiKey?: (provider: string) => string | undefined | Promise<string | undefined>;
+  models: Pick<Models, "streamSimple">;
+  inference?: Pick<
+    SimpleStreamOptions,
+    "apiKey" | "fetch" | "reasoning" | "temperature" | "cacheRetention"
+  >;
 }
 
 export type Generate = (
   context: TranscriptContext,
-  attempt: number,
-  maxTokens?: number,
-) => Promise<AssistantMessage>;
+  spec: RequestSpec,
+) => Promise<{ reply: AssistantMessage; streamed: boolean }>;
 
 // Stop waiting even when an adapter ignores cancellation. A late resolution
 // cannot publish a message, start a tool or change the next request's counters.
@@ -49,12 +46,11 @@ export function makeGenerate(
   cache: ReturnType<typeof makeCacheStats>,
   signal: AbortSignal,
   run: Run,
-  progress: () => void,
 ): Generate {
   const { model } = provider;
-  return async (context, attempt, maxTokens) => {
+  return async (context, spec) => {
     signal.throwIfAborted();
-    const start = run.request(attempt, maxTokens);
+    const start = run.request(spec);
     let reply: AssistantMessage | undefined;
     let httpResponses = 0;
     let lastHttpStatus: number | undefined;
@@ -64,11 +60,12 @@ export function makeGenerate(
     const abort = () => controller.abort(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
     try {
-      reply = await send(context, controller.signal, maxTokens, ({ status }) => {
+      const response = await send(context, controller.signal, spec, ({ status }) => {
         httpResponses++;
         lastHttpStatus = status;
       });
-      return reply;
+      reply = response.reply;
+      return response;
     } finally {
       signal.removeEventListener("abort", abort);
       await run.record({
@@ -85,25 +82,19 @@ export function makeGenerate(
   async function send(
     context: TranscriptContext,
     requestSignal: AbortSignal,
-    maxTokens: number | undefined,
+    spec: RequestSpec,
     onResponse: NonNullable<SimpleStreamOptions["onResponse"]>,
   ) {
     signal.throwIfAborted();
-    const apiKey =
-      provider.getApiKey &&
-      (await interruptible(Promise.resolve(provider.getApiKey(model.provider)), signal));
-    signal.throwIfAborted();
     const options = {
+      ...provider.inference,
       signal: requestSignal,
       onResponse,
-      ...(apiKey && { apiKey }),
-      ...(maxTokens !== undefined && { maxTokens }),
+      ...(spec.purpose === "summary" && { maxTokens: spec.maxTokens }),
     };
     cache.start(getPromptCacheTtlMs(model, options));
-    const stream = await interruptible(
-      Promise.resolve(provider.streamFn(model, context, options)),
-      signal,
-    );
+    const stream = provider.models.streamSimple(model, context, options);
+    let streamed = false;
     // Drain both streams. Awaiting just result() leaves every delta in Pi's queue.
     const iterator = stream[Symbol.asyncIterator]();
     for (;;) {
@@ -114,12 +105,12 @@ export function makeGenerate(
       }
       const event = next.value;
       if (
-        maxTokens === undefined &&
+        spec.purpose === "conversation" &&
         event.type !== "start" &&
         event.type !== "done" &&
         event.type !== "error"
       ) {
-        progress();
+        streamed = true;
         if (event.type === "text_delta") {
           run.emit({ type: "text_delta", text: event.delta });
         }
@@ -127,7 +118,7 @@ export function makeGenerate(
       if (event.type === "done" || event.type === "error") {
         const reply = event.type === "done" ? event.message : event.error;
         cache.finish(reply);
-        return reply;
+        return { reply, streamed };
       }
     }
   }

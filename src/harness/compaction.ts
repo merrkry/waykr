@@ -251,7 +251,11 @@ async function requestSummary(
   attempt: number,
 ) {
   const { model } = options;
-  const reply = await options.generate(summaryContext(content), attempt, maxTokens);
+  const { reply } = await options.generate(summaryContext(content), {
+    purpose: "summary",
+    attempt,
+    maxTokens,
+  });
   if (reply.stopReason === "error" && isContextOverflow(reply, model.contextWindow)) {
     return;
   }

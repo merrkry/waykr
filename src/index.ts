@@ -1,15 +1,14 @@
 import { Effect, Exit, Layer, Scope } from "effect";
 import { makeLocalEnvironment } from "./environment.js";
 import { makeHarness } from "./harness/agent.js";
-import type { HarnessOptions } from "./harness/agent.js";
+import type { AgentConfig } from "./harness/agent.js";
 import { platform } from "./platform.js";
 import { openSessionStore } from "./session/store.js";
 
 export type { RunOptions, RunEvent } from "./harness/run.js";
 export type { RequestRecord, RunRecord, RunResult } from "./session/runs.js";
-export type { StreamFn } from "./harness/provider.js";
 
-export interface AgentOptions extends Omit<HarnessOptions, "store" | "environment" | "bindings"> {
+export interface AgentOptions extends AgentConfig {
   /** Omit for a temporary database deleted on close. */
   database?: string;
   /** Local working directory. The caller supplies any required process isolation. */

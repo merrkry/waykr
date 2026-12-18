@@ -8,7 +8,7 @@ import {
   getCurrentSystemPrompt,
 } from "@earendil-works/pi-ai";
 import type { TranscriptContext, Message } from "@earendil-works/pi-ai";
-import { Deferred, Effect, Fiber, FileSystem } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { json } from "../../src/execution/result.js";
 import { makeHarness } from "../../src/harness/agent.js";
 import { openSessionStore } from "../../src/session/store.js";
@@ -19,7 +19,7 @@ function provider() {
   const faux = fauxProvider({ models: [{ id: "test", input: ["text", "image"] }] });
   const models = createModels();
   models.setProvider(faux.provider);
-  return { faux, model: faux.getModel(), streamFn: models.streamSimple.bind(models) };
+  return { faux, model: faux.getModel(), models };
 }
 
 const exec = (code: string, waitMs = 3000, management = false) =>
@@ -52,13 +52,21 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const allowReply = Promise.withResolvers<void>();
   const harness = yield* makeHarness({
     ...options,
-    bindings: {
-      issues: () => Effect.andThen(Deferred.succeed(reading, undefined), Deferred.await(issues)),
-      peer: () => Effect.andThen(Deferred.succeed(peerReady, undefined), Deferred.await(peer)),
+    environment: {
+      ...(yield* makeLocalEnvironment()),
+      readFile(name) {
+        const data: Effect.Effect<number | Array<number>> =
+          name === "issues"
+            ? Effect.andThen(Deferred.succeed(reading, undefined), Deferred.await(issues))
+            : Effect.andThen(Deferred.succeed(peerReady, undefined), Deferred.await(peer));
+        return Stream.fromEffect(
+          Effect.map(data, (v) => new TextEncoder().encode(JSON.stringify(v))),
+        );
+      },
     },
   });
   const join =
-    'const commits=[7,9]; text("joining");return (await issues()).filter(id=>commits.includes(id))';
+    'const commits=[7,9]; text("joining");return (await file("issues").json()).filter(id=>commits.includes(id))';
   let firstResponse = 0;
   let lastTool = 0;
   harness.subscribe((event) => {
@@ -70,9 +78,16 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
     }
   });
   faux.setResponses([
-    reply([fauxThinking("test\nplan"), exec(join, 1_800_000), exec("return peer()", 1_800_000)], {
-      stopReason: "toolUse",
-    }),
+    reply(
+      [
+        fauxThinking("test\nplan"),
+        exec(join, 1_800_000),
+        exec('return file("peer").json()', 1_800_000),
+      ],
+      {
+        stopReason: "toolUse",
+      },
+    ),
     async (ctx) => {
       received.resolve(ctx);
       await allowReply.promise;
@@ -187,20 +202,23 @@ const replay = Effect.fnUntraced(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = (yield* fs.makeTempDirectoryScoped()) + "/history.db";
   let executions = 0;
-  const bindings = {
-    work: () =>
-      Effect.sync(() => {
-        executions++;
-        return "only the length should be visible";
-      }),
+  const environment = {
+    ...(yield* makeLocalEnvironment()),
+    readFile: () =>
+      Stream.fromEffect(
+        Effect.sync(() => {
+          executions++;
+          return new TextEncoder().encode("only the length should be visible");
+        }),
+      ),
   };
   const { id, previous } = yield* Effect.scoped(
     Effect.gen(function* () {
       const store = yield* openSessionStore(path);
-      const h = yield* makeHarness({ ...options, store, bindings });
+      const h = yield* makeHarness({ ...options, store, environment });
       let previous = 0;
       faux.setResponses([
-        calls(exec("return (await work()).length")),
+        calls(exec('return (await file("private").text()).length')),
         ({ messages }) => {
           previous = blocks(messages)[0].id;
           return reply("counted");
@@ -212,7 +230,7 @@ const replay = Effect.fnUntraced(function* () {
     }),
   );
   const store = yield* openSessionStore(path);
-  const resumed = yield* makeHarness({ ...options, store, sessionId: id, bindings });
+  const resumed = yield* makeHarness({ ...options, store, sessionId: id, environment });
   const branch = yield* store.fork(id);
   const directory = yield* fs.makeTempDirectoryScoped();
   yield* fs.writeFileString(directory + "/marker", "new environment");
@@ -220,7 +238,6 @@ const replay = Effect.fnUntraced(function* () {
     ...options,
     store,
     sessionId: branch,
-    bindings,
     environment: yield* makeLocalEnvironment(directory),
   });
   const live = yield* resumed.runtime.evaluate({ code: "return 19" });
