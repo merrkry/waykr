@@ -1,7 +1,15 @@
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentOptions, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
-import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
-import type { Api, Message, Model } from "@earendil-works/pi-ai";
+import { getPromptCacheTtlMs, normalizeContext } from "@earendil-works/pi-ai";
+import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
+import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
+import type {
+  Api,
+  AssistantMessageEvent,
+  Message,
+  Model,
+  UserMessage,
+} from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Predicate } from "effect";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
@@ -36,6 +44,52 @@ const temporaryStore = Effect.fnUntraced(function* () {
   const dir = yield* fs.makeTempDirectoryScoped();
   return yield* openSessionStore(dir + "/history.db");
 });
+
+// A provider may reject the input before or just after "start". Hold only
+// that event so Pi sees a single response and never replays partial output.
+async function retryOverflow(
+  source: AssistantMessageEventStream,
+  window: number,
+  retry: () => Promise<AssistantMessageEventStream | undefined>,
+) {
+  const prefix: Array<AssistantMessageEvent> = [];
+  const events = source[Symbol.asyncIterator]();
+  for (;;) {
+    const next = await events.next();
+    if (next.done) {
+      break;
+    }
+    const event = next.value;
+    prefix.push(event);
+    if (event.type === "start") {
+      continue;
+    }
+    const reply =
+      event.type === "error" ? event.error : event.type === "done" ? event.message : undefined;
+    if (reply && !reply.content.length && isContextOverflow(reply, window)) {
+      const replacement = await retry();
+      if (replacement) {
+        return replacement;
+      }
+    }
+    break;
+  }
+  return new (class extends AssistantMessageEventStream {
+    override result() {
+      return source.result();
+    }
+    override async *[Symbol.asyncIterator]() {
+      yield* prefix;
+      for (;;) {
+        const next = await events.next();
+        if (next.done) {
+          return;
+        }
+        yield next.value;
+      }
+    }
+  })();
+}
 
 export const makeHarness = Effect.fn("makeHarness")(function* (options: Options) {
   if (options.sessionId !== undefined && !options.store) {
@@ -143,58 +197,80 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
           JSON.stringify({ events: notices, pressure, dropped })
       : "";
   }
+  function convertToLlm(messages: Array<Message>) {
+    // Pi folds system updates into the prefix on providers without inline
+    // support. Adapt only the outgoing request so history keeps the real role.
+    if (
+      compat &&
+      "supportsMidConvoSystemMessages" in compat &&
+      compat.supportsMidConvoSystemMessages
+    ) {
+      return messages;
+    }
+    return messages.map((message): Message =>
+      message.role === "system" && message.sections?.fork
+        ? {
+            role: "user",
+            content: `[Waykr fork notice] ${message.sections.fork}`,
+            timestamp: message.timestamp,
+          }
+        : message,
+    );
+  }
+  async function replaceHistory(
+    messages: Array<Message>,
+    signal?: AbortSignal,
+    retryNotice?: string,
+  ) {
+    const replacement = await compact(
+      { ...options, streamFn },
+      session.context,
+      messages,
+      retryNotice === undefined ? pendingNotice : () => retryNotice,
+      signal,
+      retryNotice !== undefined,
+    );
+    if (!replacement) {
+      return false;
+    }
+    signal?.throwIfAborted();
+    await Effect.runPromise(session.append(replacement));
+    // Pi keeps separate copies for the active loop and subsequent prompts.
+    messages.splice(1, messages.length - 1, ...conversation());
+    agent.state.messages = messages;
+    if (record) {
+      await Effect.runPromise(record(replacement));
+    }
+    return true;
+  }
+  let active: Array<Message>;
+  let delivered: (UserMessage & { content: string }) | undefined;
   const agent = new Agent({
     initialState: {
       model: options.model,
       systemPrompt: options.systemPrompt ?? prompt,
       tools: [exec],
     },
-    streamFn,
+    async streamFn(model, context, request) {
+      const source = await streamFn(model, context, request);
+      return retryOverflow(source, model.contextWindow, async () => {
+        const notice = delivered;
+        const signal = request?.signal;
+        if (signal?.aborted || !(await replaceHistory(active, signal, notice?.content ?? ""))) {
+          return;
+        }
+        const messages = convertToLlm(notice ? [...active, notice] : active);
+        return streamFn(model, normalizeContext({ messages }), request);
+      });
+    },
     ...(options.getApiKey && { getApiKey: options.getApiKey }),
     steeringMode: "all",
     toolExecution: "parallel",
-    convertToLlm(messages) {
-      // Pi folds system updates into the prefix on providers without inline
-      // support. Adapt only the outgoing request so history keeps the real role.
-      if (
-        compat &&
-        "supportsMidConvoSystemMessages" in compat &&
-        compat.supportsMidConvoSystemMessages
-      ) {
-        return messages;
-      }
-      return messages.map((message): Message =>
-        message.role === "system" && message.sections?.fork
-          ? {
-              role: "user",
-              content: `[Waykr fork notice] ${message.sections.fork}`,
-              timestamp: message.timestamp,
-            }
-          : message,
-      );
-    },
-    async prepareRequest({ context }, signal) {
-      const replacement = await compact(
-        { ...options, streamFn },
-        session.context,
-        context.messages,
-        pendingNotice,
-        signal,
-      );
-      if (!replacement) {
-        return;
-      }
-      signal?.throwIfAborted();
-      await Effect.runPromise(session.append(replacement));
-      // Pi keeps separate copies for the active loop and subsequent prompts.
-      const messages = [...agent.state.messages.slice(0, 1), ...conversation()];
-      agent.state.messages = messages;
-      if (record) {
-        await Effect.runPromise(record(replacement));
-      }
-      return { context: { ...context, messages } };
-    },
-    async transformContext(messages) {
+    convertToLlm,
+    async transformContext(messages, signal) {
+      active = messages;
+      delivered = undefined;
+      await replaceHistory(messages, signal);
       batch = newBatch(options.model.contextWindow);
       if (agent.hasQueuedMessages()) {
         wake();
@@ -213,6 +289,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       if (record) {
         await Effect.runPromise(record({ ...notice, transient: true }));
       }
+      delivered = notice;
       return [...messages, notice];
     },
   });
