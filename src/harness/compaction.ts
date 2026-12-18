@@ -100,16 +100,34 @@ export function room(model: Model<Api>, messages: Array<Message>, notice: string
   return clampMaxTokensToContext(model, context, model.maxTokens);
 }
 
+function summaryLimit(model: Model<Api>) {
+  return Math.min(8192, model.maxTokens, Math.floor(model.contextWindow / 8));
+}
+
+// Keep enough space for a short response even when observations fill the window.
+export const responseReserve = 1024;
+export function observationBudget(model: Model<Api>, initial: Message, call: Message) {
+  const available = clampMaxTokensToContext(
+    model,
+    normalizeContext({ messages: [initial] }),
+    model.contextWindow,
+  );
+  return Math.max(
+    0,
+    available - estimateMessageTokens(call) - summaryLimit(model) - responseReserve,
+  );
+}
+
 export async function compact(
   options: Options,
   context: SessionContext,
   messages: Array<Message>,
-  pendingNotice: () => string,
+  notice: string,
   force = false,
 ): Promise<Compaction | undefined> {
   const { model } = options;
   const window = model.contextWindow;
-  const available = room(model, messages, pendingNotice());
+  const available = room(model, messages, notice);
   const target = Math.min(model.maxTokens, 16_384, Math.floor(window / 5));
   if (!force && available >= target) {
     return;
@@ -126,7 +144,7 @@ export async function compact(
     }
     return;
   }
-  const maxTokens = Math.min(8192, model.maxTokens, Math.floor(window / 8));
+  const maxTokens = summaryLimit(model);
   const summary = await summarize(options, entries.slice(0, start), compaction, maxTokens);
   const event: Compaction = {
     role: "compaction",
@@ -195,6 +213,7 @@ async function summarize(
       end = index;
     }
 
+    let attempt = 0;
     for (;;) {
       if (end === index && /[\uD800-\uDBFF]$/.test(text)) {
         text = text.slice(0, -1);
@@ -202,7 +221,7 @@ async function summarize(
       if (!text) {
         throw new Error("No space for additional history in the summary request");
       }
-      const result = await requestSummary(options, header + text, maxTokens);
+      const result = await requestSummary(options, header + text, maxTokens, ++attempt);
       if (result !== undefined) {
         summary = result;
         offset = end === index ? offset + text.length : 0;
@@ -225,9 +244,14 @@ async function summarize(
   return summary;
 }
 
-async function requestSummary(options: Options, content: string, maxTokens: number) {
+async function requestSummary(
+  options: Options,
+  content: string,
+  maxTokens: number,
+  attempt: number,
+) {
   const { model } = options;
-  const reply = await options.generate(summaryContext(content), maxTokens);
+  const reply = await options.generate(summaryContext(content), attempt, maxTokens);
   if (reply.stopReason === "error" && isContextOverflow(reply, model.contextWindow)) {
     return;
   }

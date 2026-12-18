@@ -6,6 +6,7 @@ import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../execution/history.js";
+import { makeRunStore } from "./runs.js";
 import { decodeMessage, encodeMessage, forkNotice, project } from "./messages.js";
 import type { Compaction, SessionContext } from "./messages.js";
 
@@ -161,9 +162,17 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
             project(context, next, message);
           }
         });
-        return { id, context, append, generation: allocated.generation };
+        return {
+          id,
+          context,
+          append,
+          get sequence() {
+            return sequence;
+          },
+          generation: allocated.generation,
+        };
       }),
     );
-  return { query, open, fork };
+  return { query, open, fork, runs: yield* makeRunStore(sql) };
 });
 export type SessionStore = Effect.Success<ReturnType<typeof openSessionStore>>;

@@ -230,16 +230,13 @@ const overflow = Effect.gen(function* () {
   assert.deepEqual(yield* h.store.query("SELECT count(*) AS n FROM events WHERE transient=1"), [
     { n: 1 },
   ]);
-  assert.deepEqual(yield* Effect.promise(() => h.run("continue")), {
-    reason: "provider_error",
-    error: "prompt is too long",
-  });
-  assert.equal(requests.length, 7);
-  assert.deepEqual(yield* Effect.promise(() => h.run("partial")), {
-    reason: "provider_error",
-    error: "prompt is too long",
-  });
-  assert.equal(requests.length, 8);
+  for (const [index, prompt] of ["continue", "partial"].entries()) {
+    const result = yield* Effect.promise(() => h.run(prompt));
+    assert.equal(result.reason, "provider_error");
+    assert.equal(result.error, "prompt is too long");
+    assert.equal(result.retries, index === 0 ? 1 : 0);
+    assert.equal(requests.length, 7 + index);
+  }
 });
 
 const oversized = Effect.gen(function* () {

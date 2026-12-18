@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createModels,
+  fauxAssistantMessage as reply,
+  fauxProvider,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
+import { openAgent } from "../../src/index.js";
+import type { RunEvent } from "../../src/index.js";
+
+const faux = fauxProvider();
+const models = createModels();
+models.setProvider(faux.provider);
+const options = { model: faux.getModel(), streamFn: models.streamSimple.bind(models) };
+const edit = fauxToolCall("exec", { code: 'return bash("echo hello >> answer")' });
+
+async function scored(cwd: string) {
+  const database = join(cwd, "history.db");
+  const agent = await openAgent({ ...options, cwd, database });
+  const events: Array<RunEvent> = [];
+  const unsubscribe = agent.subscribe((event) => {
+    events.push(event);
+  });
+  agent.subscribe(() => {
+    throw new Error("broken subscriber");
+  });
+  faux.setResponses([
+    reply(edit, { stopReason: "toolUse" }),
+    reply([], { stopReason: "error", errorMessage: "prompt is too long" }),
+    reply("The command has already run."),
+    reply("done"),
+  ]);
+  const result = await agent.run("Append hello once.");
+  unsubscribe();
+  assert.equal(result.reason, "completed");
+  assert.equal(result.text, "done");
+  assert.equal(result.toolCalls, 1);
+  assert.equal(result.requests, 4);
+  assert.ok(result.usage.totalTokens > 0);
+  assert.equal(result.retries, 1);
+  assert.equal(result.compactions, 1);
+  assert.equal(result.afterSequence, 1);
+  assert.equal(result.throughSequence, 6);
+  assert.equal(events.at(0)?.type, "run_start");
+  assert.equal(events.at(-1)?.type, "run_end");
+  assert.ok(events.every((e) => e.runId === result.runId && e.sessionId === agent.sessionId));
+  assert.ok(events.some((e) => e.type === "tool_end" && !e.isError && e.executionId));
+  assert.equal(events.flatMap((e) => (e.type === "text_delta" ? [e.text] : [])).join(""), "done");
+  assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
+  await agent.close();
+
+  await using resumed = await openAgent({ ...options, cwd, database, sessionId: result.sessionId });
+  const { text: _text, ...metadata } = result;
+  assert.deepEqual(await resumed.getRun(result.runId), metadata);
+  const first = await resumed.getRequests(result.runId, 0, 2);
+  const requests = [...first, ...(await resumed.getRequests(result.runId, first[1]!.index))];
+  assert.deepEqual(
+    requests.map((r) => [r.purpose, r.attempt, r.stopReason]),
+    [
+      ["conversation", 1, "toolUse"],
+      ["conversation", 1, "error"],
+      ["summary", 1, "stop"],
+      ["conversation", 2, "stop"],
+    ],
+  );
+  assert.equal(requests[0]?.maxTokens, undefined);
+  assert.ok(requests[2]?.maxTokens);
+  assert.ok(
+    requests.every(
+      (r) =>
+        r.endedAt >= r.startedAt && r.startedAt >= result.startedAt && r.endedAt <= result.endedAt,
+    ),
+  );
+  assert.equal(
+    requests.reduce((sum, r) => sum + (r.usage?.totalTokens ?? 0), 0),
+    result.usage.totalTokens,
+  );
+  assert.doesNotMatch(JSON.stringify(requests), /prompt is too long|Append hello|answer/);
+  await using stale = await openAgent({ ...options, cwd, database, sessionId: result.sessionId });
+  faux.setResponses([reply(edit, { stopReason: "length" })]);
+  const incomplete = await resumed.run("try another edit");
+  assert.equal(incomplete.reason, "length");
+  assert.equal(incomplete.toolCalls, 0);
+  assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
+
+  const conflict = await stale.run("do not merge two continuations");
+  assert.equal(conflict.reason, "storage_error");
+  assert.equal(conflict.requests, 0);
+  assert.equal((await resumed.getRun(conflict.runId))?.reason, "storage_error");
+
+  faux.setResponses([
+    reply(fauxToolCall("exec", { code: 'return history.query("SELECT record FROM requests")' }), {
+      stopReason: "toolUse",
+    }),
+    ({ messages }) => reply(JSON.stringify(messages.at(-1)?.content)),
+  ]);
+  const denied = await resumed.run("inspect diagnostics");
+  assert.equal(denied.reason, "completed");
+  assert.match(denied.text, /not authorized|prohibited/i);
+}
+
+async function interrupt() {
+  let count = 0;
+  const started = Promise.withResolvers<void>();
+  const agent = await openAgent({
+    ...options,
+    streamFn: (model, context, request) => {
+      count++;
+      if (count <= 2) {
+        started.resolve();
+        return new Promise<never>(() => {});
+      }
+      if (count === 3) {
+        throw new Error("offline");
+      }
+      return models.streamSimple(model, context, request);
+    },
+  });
+  const controller = new AbortController();
+  const first = agent.run("stop me", { signal: controller.signal });
+  await started.promise;
+  await assert.rejects(agent.run("other"), /already active/);
+  controller.abort();
+  const failed = await first;
+  assert.equal(failed.reason, "aborted");
+  const timeout = await agent.run("too slow", { timeoutMs: 100 });
+  assert.equal(timeout.reason, "timeout");
+  assert.equal((await agent.getRequests(timeout.runId))[0]?.stopReason, "aborted");
+  assert.equal((await agent.getRun(timeout.runId))?.reason, "timeout");
+  const offline = await agent.run("try");
+  assert.equal(offline.reason, "provider_error");
+  assert.match(offline.error, /offline/);
+  assert.equal((await agent.getRequests(offline.runId))[0]?.stopReason, "error");
+  const cancelled = await agent.run("ignore", { signal: AbortSignal.abort() });
+  assert.equal(cancelled.reason, "aborted");
+  assert.equal(cancelled.requests, 0);
+  faux.setResponses([reply("recovered")]);
+  assert.equal((await agent.run("next")).reason, "completed");
+  await Promise.all([agent.close(), agent.close()]);
+  await assert.rejects(agent.run("after close"), /closed/i);
+}
+
+async function shutdown(cwd: string) {
+  const entered = Promise.withResolvers<void>();
+  let request = 0;
+  let providerSignal: AbortSignal | undefined;
+  const agent = await openAgent({
+    ...options,
+    cwd,
+    streamFn: (model, context, settings) => {
+      if (++request === 1) {
+        return models.streamSimple(model, context, settings);
+      }
+      providerSignal = settings?.signal;
+      entered.resolve();
+      return new Promise<never>(() => {});
+    },
+  });
+  const code =
+    'const p=await bash("echo $$ > pid; read line", {stdin:{type:"interactive"},waitMs:100}); return p.id';
+  faux.setResponses([reply(fauxToolCall("exec", { code }), { stopReason: "toolUse" })]);
+  const run = agent.run("keep stdin open");
+  await entered.promise;
+  const pid = Number(await readFile(join(cwd, "pid"), "utf8"));
+  assert.ok(pid > 1 && Number.isSafeInteger(pid));
+  assert.ok(process.kill(pid, 0));
+  await agent.close();
+  assert.equal((await run).reason, "aborted");
+  assert.ok(providerSignal?.aborted);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+}
+
+const cwd = await mkdtemp(join(tmpdir(), "waykr-run-"));
+try {
+  await scored(cwd);
+  await interrupt();
+  await shutdown(cwd);
+} finally {
+  await rm(cwd, { recursive: true, force: true });
+}
+console.log(process.versions.bun ? "bun" : "node");

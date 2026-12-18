@@ -61,7 +61,13 @@ const forkRequests = Effect.fnUntraced(function* () {
   yield* Effect.promise(() => parent.run("parent only"));
   const child = yield* makeHarness({ ...options, store: parent.store, sessionId: id });
   assert.equal(child.cacheStats().requests, 0);
-  yield* Effect.promise(() => child.run("child only"));
+  const result = yield* Effect.promise(() => child.run("child only"));
+  assert.equal(result.usage.cacheRead, 2400);
+  assert.equal(result.usage.cacheWrite, 100);
+  assert.equal(result.usage.output, 10);
+  const [request] = yield* child.store.runs.requests(result.runId);
+  assert.equal(request?.lastHttpStatus, 200);
+  assert.equal(request.httpResponses, 1);
   assert.equal(parent.cacheStats().requests, 2);
   assert.equal(parent.cacheStats().hitRate, 0.4);
   const stats = child.cacheStats();

@@ -23,6 +23,8 @@ A **session** is a persistent, append-only history of the agent's interactions. 
 
 Record user input, model responses, tool calls and the observations and notifications delivered to the model. If a program counts lines in a Git log and returns only the count, history contains the submitted program and the count. The log itself enters history only if the model sees it. The same boundary applies to experiments that analyze session history.
 
+Keep run diagnostics separate from the conversation. A client can associate timing, usage, retries and the reason a run ended with a range of session events. Forking the conversation copies the agent's observations. The original run's diagnostics stay with the original session.
+
 Record changes to [model context](0006-assemble-and-reuse-model-context.md) in the same sequence. A summary becomes part of history when the harness uses it. The user can still ask for the original wording, and the agent can look it up by session and sequence number.
 
 Let the agent query the original history with read-only SQL. This lets it combine filters, follow relationships and aggregate events without a dedicated operation for each question. Applications can query the same records. The initial search scope includes all sessions in the store.

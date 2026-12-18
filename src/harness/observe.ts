@@ -23,7 +23,7 @@ const textBudget = 32 * 1024;
 // to resume it. A batch with more calls than fit still needs one reply per ID.
 export const continuationBytes = 256;
 
-export function newBatch(contextWindow: number, tokens = contextWindow): Batch {
+export function newBatch(contextWindow: number, tokens: number): Batch {
   return {
     wake: Deferred.makeUnsafe(),
     bytes: Math.min(textBudget, Math.max(continuationBytes, tokens * 3)),
