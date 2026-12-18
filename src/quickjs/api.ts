@@ -3,6 +3,15 @@ import { binding } from "./backend.js";
 
 const topics = [
   {
+    names: "history schema query",
+    declarations: `// Read conversations across all sessions in this store.
+declare const history: {
+  schema(): Promise<{sessionId: string, sql: string}>
+  query(sql: string, params?: (string | number | null)[]): Promise<Record<string, Json>[]>
+}`,
+    details: `Use one read-only SQLite statement with ? parameters. Results are limited to 1 MiB and 3 seconds. Use json_extract(message, '$.content') for message content. Notifications have transient=1. Check list() for live executions before using an ID from history.`,
+  },
+  {
     names: "apply_patch",
     declarations: `declare function apply_patch(patch: string): Promise<string[]>`,
     details: `Edit UTF-8 files and return one change summary per file. Updates read up to 1 MiB per file.

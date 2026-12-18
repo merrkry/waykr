@@ -38,7 +38,14 @@ export const bootstrap = `(async (code, input, names, call, output) => {
   }
   const bindings = parse(names)
   for (const name of bindings) {
-    if (!name.startsWith("execution.")) globalThis[name] = (...args) => invoke(name, ...args)
+    if (!name.startsWith("execution.") && !name.startsWith("history.")) globalThis[name] = (...args) => invoke(name, ...args)
+  }
+
+  if (bindings.includes("history.query")) {
+    globalThis.history = Object.freeze({
+      query: (...args) => invoke("history.query", ...args),
+      schema: () => invoke("history.schema"),
+    })
   }
 
   class ByteSource {

@@ -23,8 +23,13 @@ const makeHost = Effect.fnUntraced(function* (
   environment: Environment,
   limits: Limits,
   publish: Publish,
+  generation: number,
 ) {
-  const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(limits, publish);
+  const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(
+    limits,
+    publish,
+    generation,
+  );
   const spawn = Effect.fnUntraced(function* (
     command: Command,
     label: string = command.executable,
@@ -76,6 +81,7 @@ const makeHost = Effect.fnUntraced(function* (
 export type Host = Effect.Success<ReturnType<typeof makeHost>>;
 
 interface RuntimeOptions {
+  generation?: number;
   environment?: Environment | undefined;
   limits?: Limits | undefined;
   publish?: Publish;
@@ -85,11 +91,12 @@ interface RuntimeOptions {
 export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   environment,
   limits = {},
+  generation = 0,
   publish = () => {},
   recordQuery,
 }: RuntimeOptions = {}) {
   const target = environment ?? (yield* makeLocalEnvironment());
-  const host = yield* makeHost(target, limits, publish);
+  const host = yield* makeHost(target, limits, publish, generation);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
   function evaluate(program: Program, extra?: Bindings) {

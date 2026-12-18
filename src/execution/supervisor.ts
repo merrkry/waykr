@@ -77,6 +77,7 @@ export interface Observation {
 export const makeSupervisor = <B extends Execution = Execution>(
   options: Limits = {},
   onPressure: (event: CapacityPressure) => void = () => {},
+  generation = 0,
 ) =>
   Effect.gen(function* () {
     const limits = { ...defaults, ...options };
@@ -93,7 +94,14 @@ export const makeSupervisor = <B extends Execution = Execution>(
     const completed = new Set<number>();
     const results = new Map<number, StoredResult>();
     let resultBytes = 0;
-    let nextId = 1;
+    // A replayed conversation can contain numeric handles from prior supervisors.
+    const range = 2 ** 26;
+    const firstId = generation * range + 1;
+    const lastId = (generation + 1) * range;
+    if (!Number.isSafeInteger(lastId) || !Number.isSafeInteger(generation) || generation < 0) {
+      return yield* new Cause.IllegalArgumentError("Invalid supervisor generation");
+    }
+    let nextId = firstId;
     const slots = makeAdmission(Math.min(limits.maxRunning, limits.maxRecords), onPressure);
     const closed = () => scope.state._tag === "Closed";
 
@@ -138,7 +146,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       if (entry) {
         return entry;
       }
-      if (Number.isSafeInteger(id) && id > 0 && id < nextId) {
+      if (Number.isSafeInteger(id) && id >= firstId && id < nextId) {
         return yield* new ExecutionExpired({ id });
       }
       return yield* new UnknownExecution({ id });
@@ -193,6 +201,10 @@ export const makeSupervisor = <B extends Execution = Execution>(
       if (closed()) {
         slots.release(mode);
         return yield* new SupervisorClosed();
+      }
+      if (nextId > lastId) {
+        slots.release(mode);
+        return yield* new Cause.IllegalArgumentError("Execution ID range exhausted");
       }
       const id = nextId++;
       const channels: Array<History> = [];

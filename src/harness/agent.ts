@@ -1,10 +1,13 @@
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentOptions, AgentTool } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { Deferred, Effect, Predicate } from "effect";
+import { Deferred, Effect, FileSystem, Predicate } from "effect";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
+import { historyBindings } from "../quickjs/history.js";
+import { openSessionStore } from "../session/store.js";
+import type { SessionStore } from "../session/store.js";
 import { makeRuntime } from "../runtime.js";
 import type { RuntimeEvent } from "../runtime.js";
 import { execParameters, parseExecSource } from "./exec.js";
@@ -17,12 +20,26 @@ interface Options extends Pick<AgentOptions, "streamFn" | "getApiKey"> {
   systemPrompt?: string;
   /** Create a new, private JSONL file for this run. Includes model and tool output. */
   transcriptPath?: string;
+  store?: SessionStore;
+  sessionId?: string;
   environment?: Environment;
   limits?: Limits;
   bindings?: Bindings;
 }
 
+const temporaryStore = Effect.fnUntraced(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  return yield* openSessionStore(dir + "/history.db");
+});
+
 export const makeHarness = Effect.fn("makeHarness")(function* (options: Options) {
+  if (options.sessionId !== undefined && !options.store) {
+    return yield* Effect.fail(new Error("Reopening a session requires its store"));
+  }
+  const store = options.store ?? (yield* temporaryStore());
+  const session = yield* store.open(options.sessionId);
+  const bindings = { ...options.bindings, ...historyBindings(store, session.id) };
   const record =
     options.transcriptPath === undefined
       ? undefined
@@ -33,6 +50,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   let dropped = 0;
   const wake = () => Deferred.doneUnsafe(batch.wake, Effect.void);
   const runtime = yield* makeRuntime({
+    generation: session.generation,
     environment: options.environment,
     limits: options.limits,
     publish: (event) => {
@@ -89,16 +107,19 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
     execute(_, args, signal) {
       const { code, waitMs = 1000, management } = raw ? parseExecSource(args.code) : args;
-      const start = management
-        ? runtime.manage(code)
-        : runtime.evaluate({ code }, options.bindings);
+      const start = management ? runtime.manage(code) : runtime.evaluate({ code }, bindings);
       return submit(start, waitMs, signal);
     },
   };
+  // Pi keeps a replayed system message verbatim. Regenerate the tool declarations
+  // for the active provider, which may use a different wire format for exec.
+  const previous = session.messages.findLast((m) => m.role === "system");
+  const prompt = typeof previous?.content === "string" ? previous.content : systemPrompt;
   const agent = new Agent({
     initialState: {
       model: options.model,
-      systemPrompt: options.systemPrompt ?? systemPrompt,
+      messages: session.messages.filter((m) => m.role !== "system"),
+      systemPrompt: options.systemPrompt ?? prompt,
       tools: [exec],
     },
     streamFn: options.streamFn,
@@ -120,32 +141,40 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       pressure = undefined;
       dropped = 0;
       const notice = { role: "user" as const, content, timestamp: Date.now() };
+      await Effect.runPromise(session.append(notice, true));
       if (record) {
         await Effect.runPromise(record({ ...notice, transient: true }));
       }
       return [...messages, notice];
     },
   });
+  const current = agent.state.messages[0];
+  if (current?.role === "system" && JSON.stringify(current) !== JSON.stringify(previous)) {
+    yield* session.append(current);
+  }
   if (record) {
     for (const message of agent.state.messages) {
       yield* record(message);
     }
-    agent.subscribe((event) => {
-      if (event.type === "message_end") {
-        return Effect.runPromise(record(event.message));
-      }
-    });
   }
+  agent.subscribe(async (event) => {
+    if (event.type === "message_end") {
+      await Effect.runPromise(session.append(event.message));
+      if (record) {
+        await Effect.runPromise(record(event.message));
+      }
+    }
+  });
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       agent.abort();
-      if (record) {
-        await agent.waitForIdle();
-      }
+      await agent.waitForIdle();
     }),
   );
   return {
     runtime,
+    store,
+    sessionId: session.id,
     prompt: agent.prompt.bind(agent),
     subscribe: agent.subscribe.bind(agent),
     abort: () => agent.abort(),

@@ -32,7 +32,14 @@ const scenario = Effect.gen(function* () {
     tools: Array<{ name: string; type: string; format: { syntax: string } }>;
     input: Array<{ type: string; input?: string; output?: string }>;
   }> = [];
+  const original = yield* makeHarness({
+    model: { ...model, compat: { supportsOpenAIGrammarTools: false } },
+    systemPrompt: "Keep the original prompt",
+    streamFn: models.streamSimple.bind(models),
+  });
   const h = yield* makeHarness({
+    store: original.store,
+    sessionId: yield* original.store.fork(original.sessionId),
     model,
     getApiKey: () => "test",
     streamFn: (m, context, options) =>
@@ -49,6 +56,8 @@ const scenario = Effect.gen(function* () {
   const [tool] = requests[0]!.tools;
   assert.equal(tool?.name, "exec");
   assert.equal(tool.type, "custom");
+  assert.match(JSON.stringify(requests[0]), /Keep the original prompt/);
+  assert.match(JSON.stringify(tool), /Send JavaScript directly/);
   assert.equal(tool.format.syntax, "lark");
   const input = requests[1]!.input;
   assert.equal(input.find((i) => i.type === "custom_tool_call")?.input, source);

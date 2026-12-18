@@ -10,6 +10,8 @@ import type { TranscriptContext, Message } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Fiber, FileSystem } from "effect";
 import { json } from "../../src/execution/result.js";
 import { makeHarness } from "../../src/harness/agent.js";
+import { openSessionStore } from "../../src/session/store.js";
+import { makeLocalEnvironment } from "../../src/environment.js";
 import { platform } from "../../src/platform.js";
 
 function provider() {
@@ -130,6 +132,16 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   assert.equal(transcript[6].content[0].text, "received");
   assert.ok(transcript[6].usage);
   assert.equal(transcript[8].content[0].text, "done");
+  const history = yield* harness.store.query(
+    "select role, message, transient from events order by sequence",
+  );
+  assert.equal(history.length, transcript.length);
+  assert.doesNotMatch(JSON.stringify(history), /thinking|test\\nplan/);
+  assert.deepEqual(history[5], {
+    role: "user",
+    message: JSON.stringify(messages[5]),
+    transient: Number(by === "notification"),
+  });
   assert.deepEqual(yield* harness.runtime.result(b.id), { status: "succeeded", value: json(42) });
 
   let resumed: Array<Message> = [];
@@ -189,7 +201,104 @@ const lookup = Effect.fnUntraced(function* () {
   });
 });
 
+const replay = Effect.fnUntraced(function* () {
+  const { faux, ...options } = provider();
+  const fs = yield* FileSystem.FileSystem;
+  const path = (yield* fs.makeTempDirectoryScoped()) + "/history.db";
+  let executions = 0;
+  const bindings = {
+    work: () =>
+      Effect.sync(() => {
+        executions++;
+        return "only the length should be visible";
+      }),
+  };
+  const { id, previous } = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const store = yield* openSessionStore(path);
+      const h = yield* makeHarness({ ...options, store, bindings });
+      let previous = 0;
+      faux.setResponses([
+        calls(exec("return (await work()).length")),
+        ({ messages }) => {
+          previous = blocks(messages)[0].id;
+          return reply("counted");
+        },
+      ]);
+      yield* Effect.promise(() => h.prompt("count the characters"));
+      assert.ok(previous > 0);
+      return { id: h.sessionId, previous };
+    }),
+  );
+  const store = yield* openSessionStore(path);
+  const resumed = yield* makeHarness({ ...options, store, sessionId: id, bindings });
+  const branch = yield* store.fork(id);
+  const directory = yield* fs.makeTempDirectoryScoped();
+  yield* fs.writeFileString(directory + "/marker", "new environment");
+  const fork = yield* makeHarness({
+    ...options,
+    store,
+    sessionId: branch,
+    bindings,
+    environment: yield* makeLocalEnvironment(directory),
+  });
+  const live = yield* resumed.runtime.evaluate({ code: "return 19" });
+  assert.notEqual(live, previous);
+  assert.equal((yield* Effect.flip(resumed.runtime.result(previous)))._tag, "UnknownExecution");
+  assert.equal((yield* Effect.flip(fork.runtime.cancel(live)))._tag, "UnknownExecution");
+  assert.deepEqual(yield* resumed.runtime.result(live), { status: "succeeded", value: json(19) });
+  let restored: Array<Message> = [];
+  let result: Array<Message> = [];
+  faux.setResponses([
+    ({ messages }) => {
+      restored = messages.slice();
+      return calls(
+        exec(`const {sessionId,sql}=await history.schema()
+        const previous=await history.query("SELECT DISTINCT session_id FROM events WHERE message LIKE ? ORDER BY session_id",["%count the characters%"])
+        const child=await spawn({runtime:"quickjs",code:"return history.query('select count(*) as n from sessions')"})
+        return {sessionId,previous,n:await child.result(),tables:sql.includes("events"),marker:await file("marker").text()}`),
+      );
+    },
+    ({ messages }) => {
+      result = messages.slice();
+      return reply("found");
+    },
+  ]);
+  yield* Effect.promise(() => fork.prompt("search"));
+  assert.deepEqual(
+    restored.map((m) => m.role),
+    ["system", "user", "assistant", "toolResult", "assistant", "user"],
+  );
+  assert.equal(blocks(restored)[0].id, previous);
+  assert.equal(blocks(restored)[1].result.value, "only the length should be visible".length);
+  assert.deepEqual(blocks(result).at(-1)?.result?.value, {
+    sessionId: branch,
+    previous: [id, branch].sort().map((session_id) => ({ session_id })),
+    n: [{ n: 2 }],
+    tables: true,
+    marker: "new environment",
+  });
+  faux.setResponses([reply("original")]);
+  yield* Effect.promise(() => resumed.prompt("continue here"));
+  assert.equal(executions, 1);
+  const all = yield* store.query("select * from events order by sequence");
+  assert.doesNotMatch(JSON.stringify(all), /only the length should be visible/);
+  assert.deepEqual(
+    yield* store.query(
+      "select role, count(*) as n from events where session_id=? group by role order by role",
+      [id],
+    ),
+    [
+      { role: "assistant", n: 3 },
+      { role: "system", n: 1 },
+      { role: "toolResult", n: 1 },
+      { role: "user", n: 2 },
+    ],
+  );
+});
+
 const scenario = Effect.gen(function* () {
+  yield* replay();
   yield* lookup();
   yield* interrupt("user");
   yield* interrupt("notification");

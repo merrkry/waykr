@@ -63,6 +63,15 @@ Use execution(id).result() to wait for a value in code, even when the previous c
     ])
     return rows.filter(row => row.score >= config.minimum)
 
+## Search conversation history
+
+Use history.schema() for the current session ID and table definitions. Queries can read every session in this store. To find the last five user messages in this session, run
+
+    const {sessionId} = await history.schema()
+    return history.query("SELECT sequence, message FROM events WHERE session_id = ? AND role = 'user' AND transient = 0 ORDER BY sequence DESC LIMIT 5", [sessionId])
+
+A restored conversation can mention work from another supervisor. Check await list() for current IDs.
+
 ## Work with a process
 
 For incremental reads in code, bash gives you the first chunk as p.chunk. For later updates use return await p.next() directly. The update only includes exitCode after a normal process exit.
