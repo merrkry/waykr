@@ -20,7 +20,7 @@ The harness gives each active agent its own execution supervisor. Only one agent
 
 Within the harness, the agent loop decides when to invoke the model. The supervisor keeps work running even while the loop is idle. The harness manages the supervisor's lifetime independently of individual turns and client connections.
 
-At a [handoff](0007-make-context-handoff-explicit.md), the harness can transfer ownership of the live supervisor as a whole. The previous agent relinquishes control before its successor takes over. Running executions keep their identities. The supervisor preserves quotas, retained results, pending notifications and each reader's position in the output.
+At a [handoff](0006-assemble-and-reuse-model-context.md#portability-and-handoff), the harness can transfer ownership of the live supervisor as a whole between turns. The previous agent relinquishes control before its successor takes over. Running executions keep their identities. The supervisor preserves quotas, retained results, pending notifications and each reader's position in the output.
 
 A **backend** determines how a computation runs. An **environment** provides the external state and capabilities it can access. For example, a process backend can run Git in a local checkout or on a remote machine. File reads, edits and commands targeting the same environment see the same filesystem.
 
