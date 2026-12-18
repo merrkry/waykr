@@ -31,7 +31,7 @@ The filter gets its own ID. A third program can use that ID to count the remaini
 
 ## The harness as execution supervisor
 
-An **execution** is a computation with a stable identity within a session. The harness supervises its lifetime across turns. The execution backend determines what runs and how it runs.
+An **execution** is a computation with a stable identity within the [agent's supervisor](adr/0004-give-each-agent-its-own-supervisor.md). The supervisor manages its lifetime across turns. The execution backend determines what runs and how it runs.
 
 **Start an execution** once. The supervisor assigns it an ID and asks the chosen backend to run it.
 
