@@ -68,6 +68,12 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
   for (const table of tables) {
     yield* sql.unsafe(table);
   }
+  // Turn boundaries follow inherited history. Run diagnostics stay with the source.
+  yield* sql`CREATE TABLE IF NOT EXISTS turn_ends (
+    session_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+    PRIMARY KEY(session_id,sequence),
+    FOREIGN KEY(session_id,sequence) REFERENCES events(session_id,sequence)
+  ) STRICT`;
   // One disjoint range of execution IDs for each supervisor attached to this store.
   yield* sql`CREATE TABLE IF NOT EXISTS allocator (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL) STRICT`;
   yield* sql`INSERT OR IGNORE INTO allocator VALUES (1,0)`;
@@ -94,12 +100,22 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
         if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > end) {
           return yield* invalid("Invalid fork sequence");
         }
+        const [boundary] = yield* sql`
+          SELECT 1 FROM turn_ends WHERE session_id = ${source} AND sequence = ${sequence}
+        `;
+        if (!boundary) {
+          return yield* invalid("Fork requires the end of a completed agent turn");
+        }
         const id = randomUUID();
         const now = Date.now();
         yield* sql`INSERT INTO sessions VALUES (${id},${now},${source},${sequence})`;
         yield* sql`
           INSERT INTO events SELECT ${id}, sequence, timestamp, role, message
           FROM events WHERE session_id = ${source} AND sequence <= ${sequence}
+        `;
+        yield* sql`
+          INSERT INTO turn_ends SELECT ${id}, sequence FROM turn_ends
+          WHERE session_id = ${source} AND sequence <= ${sequence}
         `;
         yield* insert(id, sequence + 1, forkNotice(source, sequence, now));
         return id;

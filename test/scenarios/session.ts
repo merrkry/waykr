@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
-import { getSystemMessageText } from "@earendil-works/pi-ai";
+import {
+  createModels,
+  fauxAssistantMessage as reply,
+  fauxProvider,
+  getSystemMessageText,
+} from "@earendil-works/pi-ai";
 import { Effect, FileSystem } from "effect";
+import { makeHarness } from "../../src/harness/agent.js";
 import { platform } from "../../src/platform.js";
 import { openSessionStore } from "../../src/session/store.js";
 
@@ -10,12 +16,22 @@ const scenario = Effect.gen(function* () {
   const { parent, child } = yield* Effect.scoped(
     Effect.gen(function* () {
       const store = yield* openSessionStore(path);
-      const session = yield* store.open();
-      yield* session.append({ role: "user", timestamp: 1, content: "first" });
-      yield* session.append({ role: "notice", timestamp: 2, content: "notice" });
-      yield* session.append({ role: "user", timestamp: 3, content: "later" });
-      const child = yield* store.fork(session.id, 2);
-      yield* session.append({ role: "user", timestamp: 4, content: "after fork" });
+      const faux = fauxProvider();
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const h = yield* makeHarness({ store, models, model: faux.getModel() });
+      assert.match(String(yield* Effect.flip(store.fork(h.sessionId))), /completed agent turn/i);
+      const job = yield* h.runtime.evaluate({ code: 'notify("notice")' });
+      yield* h.runtime.result(job);
+      faux.setResponses([reply("done"), reply("partial", { stopReason: "length" })]);
+      const first = yield* Effect.promise(() => h.run("first"));
+      assert.equal(first.reason, "completed");
+      const partial = yield* Effect.promise(() => h.run("later"));
+      assert.equal(partial.reason, "length");
+      assert.match(String(yield* Effect.flip(store.fork(h.sessionId))), /completed agent turn/i);
+      const child = yield* store.fork(h.sessionId, first.throughSequence);
+      const session = yield* store.open(h.sessionId);
+      yield* session.append({ role: "user", timestamp: 7, content: "after fork" });
       assert.match(String(yield* Effect.flip(store.fork(session.id, 99))), /sequence/i);
       assert.match(String(yield* Effect.flip(store.open("missing"))), /unknown session/i);
       return { parent: session.id, child };
@@ -25,14 +41,16 @@ const scenario = Effect.gen(function* () {
   const reopened = yield* store.open(parent);
   const fork = yield* store.open(child);
   assert.notEqual(fork.id, parent);
-  assert.equal(fork.context.entries.length, 2);
+  assert.equal(fork.context.entries.length, 3);
   assert.equal(fork.context.entries[0]?.message.content, "first");
-  const notice = fork.context.entries[1]?.message;
+  const notice = fork.context.entries[2]?.message;
   assert.equal(notice?.role, "system");
   assert.ok(getSystemMessageText(notice).includes(parent));
-  assert.match(getSystemMessageText(notice), /through sequence 2\b/);
+  assert.match(getSystemMessageText(notice), /through sequence 4\b/);
   assert.deepEqual(
-    reopened.context.entries.map((entry) => entry.message.content),
+    reopened.context.entries
+      .filter((entry) => entry.message.role === "user")
+      .map((entry) => entry.message.content),
     ["first", "later", "after fork"],
   );
   const stale = yield* store.open(child);
@@ -41,13 +59,14 @@ const scenario = Effect.gen(function* () {
     stale.append({ role: "user", timestamp: 9, content: "conflict" }),
   );
   assert.equal(conflict._tag, "SqlError");
-  const query =
-    "select sequence, json_extract(message, '$.content') as body, role from events where session_id = ? order by sequence";
+  const query = "select sequence, role from events where session_id = ? order by sequence";
   assert.deepEqual(yield* store.query(query, [child]), [
-    { sequence: 1, body: "first", role: "user" },
-    { sequence: 2, body: "notice", role: "notice" },
-    { sequence: 3, body: notice.content, role: "system" },
-    { sequence: 4, body: "branch", role: "user" },
+    { sequence: 1, role: "system" },
+    { sequence: 2, role: "user" },
+    { sequence: 3, role: "notice" },
+    { sequence: 4, role: "assistant" },
+    { sequence: 5, role: "system" },
+    { sequence: 6, role: "user" },
   ]);
   assert.deepEqual(yield* store.query("select count(*) as n from sessions"), [{ n: 2 }]);
   for (const sql of [
@@ -76,8 +95,10 @@ const scenario = Effect.gen(function* () {
   assert.match(String(yield* Effect.flip(store.query("select printf('%1100000s','')"))), /limit/i);
   assert.deepEqual(
     yield* store.query("select count(*) as n from events where session_id=?", [parent]),
-    [{ n: 4 }],
+    [{ n: 7 }],
   );
+  const nested = yield* store.open(yield* store.fork(child, 4));
+  assert.deepEqual(nested.context.entries.slice(0, 2), fork.context.entries.slice(0, 2));
 });
 await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
 console.log(process.versions.bun ? "bun" : "node");

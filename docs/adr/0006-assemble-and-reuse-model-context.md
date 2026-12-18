@@ -30,7 +30,7 @@ By default, replace an older prefix of the conversation with a plain text summar
 
 When assembling the compacted context, the harness can reload guidance such as `AGENTS.md`, the skill catalog and tool definitions. Record what the harness supplies so a later reader can distinguish the instructions in effect at different points in the session.
 
-To reconstruct context at a given point, use the latest replacement recorded by then for the current conversation. Suppose event 121 summarizes the conversation through event 90. A fork at 120 does not inherit that summary. Reconstructing the context at 121 yields the initial context, the summary and the conversation from events 91 through 120, in that order.
+To reconstruct context at a given point, use the latest replacement recorded by then for the current conversation. Suppose a turn ends at event 120 and the next turn adds a summary through event 90 at event 122. A fork at 120 does not inherit that summary. Reconstructing the context at 122 yields the initial context, the summary and the conversation from events 91 through 121, in that order.
 
 ### Portability and handoff
 

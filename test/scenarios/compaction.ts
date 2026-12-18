@@ -55,6 +55,8 @@ const scenario = Effect.gen(function* () {
   ]);
   const run = yield* Effect.forkChild(Effect.promise(() => h.run(old)));
   yield* Effect.promise(() => started.promise);
+  // Both observations are saved, but the agent is still working on its reply.
+  assert.match(String(yield* Effect.flip(store.fork(sessionId))), /completed agent turn/i);
   assert.equal((yield* h.runtime.observe(job)).status, "running");
   const notify = yield* h.runtime.evaluate({ code: 'notify("arrived during summary")' });
   yield* h.runtime.result(notify);
@@ -113,14 +115,18 @@ const scenario = Effect.gen(function* () {
     [{ original: old }],
   );
 
-  const before = yield* store.open(yield* store.fork(sessionId, 5));
-  assert.equal(before.context.compaction, undefined);
-  assert.equal(contentText(before.context.entries[0]!.message.content), old);
-  const after = yield* store.open(yield* store.fork(sessionId, 6));
+  // Neither tool call, partial or full batch, summary nor notice ends the turn.
+  for (const sequence of [3, 4, 5, 6, 7]) {
+    assert.match(
+      String(yield* Effect.flip(store.fork(sessionId, sequence))),
+      /completed agent turn/i,
+    );
+  }
+  const after = yield* store.open(yield* store.fork(sessionId, 8));
   assert.equal(after.context.compaction?.summary, "Do not deploy [2].");
   assert.deepEqual(
     after.context.entries.map((e) => e.sequence),
-    [3, 4, 5, 7],
+    [3, 4, 5, 8, 9],
   );
   const child = yield* store.fork(sessionId);
   for (const id of [sessionId, child]) {
@@ -153,6 +159,7 @@ const failure = Effect.gen(function* () {
   yield* h.runtime.result(notification);
   const result = yield* Effect.promise(() => h.run("continue"));
   assert.equal(result.reason, "compaction_error");
+  assert.match(String(yield* Effect.flip(h.store.fork(h.sessionId))), /completed agent turn/i);
   assert.match(result.error, /Compaction failed: length/);
   assert.equal((yield* h.store.open(h.sessionId)).context.compaction, undefined);
   yield* Effect.promise(() => h.run("retry"));

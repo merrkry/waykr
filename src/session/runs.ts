@@ -69,7 +69,14 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
     start: (run: RunStart) =>
       sql`INSERT INTO runs VALUES (${run.runId},${run.sessionId},${JSON.stringify({ ...run, reason: "running" })})`,
     finish: (run: RunRecord) =>
-      sql`UPDATE runs SET record=${JSON.stringify(run)} WHERE id=${run.runId}`,
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`UPDATE runs SET record=${JSON.stringify(run)} WHERE id=${run.runId}`;
+          if (run.reason === "completed") {
+            yield* sql`INSERT INTO turn_ends VALUES (${run.sessionId}, ${run.throughSequence})`;
+          }
+        }),
+      ),
     record: (request: RequestRecord) =>
       sql`INSERT INTO requests VALUES (${request.runId},${request.index},${JSON.stringify(request)})`,
     get: Effect.fnUntraced(function* (id: string) {

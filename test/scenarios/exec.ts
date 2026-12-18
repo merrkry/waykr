@@ -109,7 +109,9 @@ const scenario = Effect.gen(function* () {
     model: { ...model, compat: { supportsOpenAIGrammarTools: false } },
     systemPrompt: "Keep the original prompt",
     models,
+    inference: { apiKey: "test", fetch: async () => response() },
   });
+  assert.equal((yield* Effect.promise(() => original.run("start"))).reason, "completed");
   const h = yield* makeHarness({
     store: original.store,
     sessionId: yield* original.store.fork(original.sessionId),

@@ -29,7 +29,7 @@ Record changes to [model context](0006-assemble-and-reuse-model-context.md) in t
 
 Let the agent query the original history with read-only SQL. This lets it combine filters, follow relationships and aggregate events without a dedicated operation for each question. Applications can query the same records. The initial search scope includes all sessions in the store.
 
-A **fork** creates an independent session with the full history through a chosen sequence number. Later events in the source stay out of the fork. The harness chooses how much of the inherited history to include in the first model request.
+A **fork** creates an independent session with the full history through the end of a completed agent turn. The agent may make several inferences and use several batches of tools before it finishes a turn. Only the final reply marks a fork point. The harness rejects a cutoff inside a turn or at an interrupted turn. Later events in the source stay out of the fork.
 
 For example, the harness can reconstruct the context at the cutoff and append a notice identifying the source session and cutoff. Appending the notice preserves the shared prefix for prompt cache reuse. The harness can also supply a summary or just a reference the agent can use to search the inherited history.
 
