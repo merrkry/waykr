@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { Effect } from "effect";
 import { json } from "../../src/execution/result.js";
 import { platform } from "../../src/platform.js";
-import { makeSession } from "../../src/session.js";
+import { makeRuntime } from "../../src/runtime.js";
 
 const scenario = Effect.gen(function* () {
-  const session = yield* makeSession();
+  const runtime = yield* makeRuntime();
   const run = Effect.fnUntraced(function* (code: string, input: number | null = null) {
-    const result = yield* session.result(yield* session.evaluate({ code, input }));
+    const result = yield* runtime.result(yield* runtime.evaluate({ code, input }));
     assert.equal(result.status, "succeeded", JSON.stringify(result));
     return result.value.value;
   });
@@ -89,7 +89,7 @@ const scenario = Effect.gen(function* () {
     ["ready", "ready", "pending", "eof", 5, ""],
   );
 
-  const failed = yield* session.evaluate({
+  const failed = yield* runtime.evaluate({
     input: server,
     code: `
     const job=execution(input)
@@ -102,7 +102,7 @@ const scenario = Effect.gen(function* () {
     throw Error("after read")
   `,
   });
-  assert.deepEqual(yield* session.result(failed), {
+  assert.deepEqual(yield* runtime.result(failed), {
     status: "failed",
     error: json({ name: "Error", message: "after read" }),
   });
@@ -129,12 +129,12 @@ const scenario = Effect.gen(function* () {
     ),
     ["", ["abc", "def"], "", "errorabcdef", "eof", "readyerrorabcdef"],
   );
-  assert.equal((yield* session.makeConsumer().next(server)).chunk, "readyerrorabcdef");
+  assert.equal((yield* runtime.makeConsumer().next(server)).chunk, "readyerrorabcdef");
 
-  const display = yield* session.evaluate({
+  const display = yield* runtime.evaluate({
     code: 'text("one");image(file("pixel"));text("two");return 3',
   });
-  yield* session.result(display);
+  yield* runtime.result(display);
   assert.deepEqual(
     yield* run(
       `
@@ -149,7 +149,7 @@ const scenario = Effect.gen(function* () {
     ["one", false, { type: "image", source: { type: "file", path: "pixel" } }, "two", true, 3],
   );
 
-  const tiny = yield* makeSession({ historyBytes: 32_768 });
+  const tiny = yield* makeRuntime({ limits: { historyBytes: 32_768 } });
   const noisy = yield* tiny.spawn({ executable: "bash", args: ["-c", "head -c 100000 /dev/zero"] });
   yield* tiny.result(noisy);
   const check = yield* tiny.evaluate({

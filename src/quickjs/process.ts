@@ -7,7 +7,7 @@ import type { OutputSource as Output } from "../execution/source.js";
 import { inlineBytes } from "./backend.js";
 import { nextUpdate } from "./executions.js";
 import type { ProcessSpec, ProcessOptions } from "./executions.js";
-import type { Host } from "../session.js";
+import type { Host } from "../runtime.js";
 
 const encoder = new TextEncoder();
 
@@ -16,9 +16,9 @@ function describe(id: number, stream: Output["stream"], history: ByteReader) {
   return { type: "output" as const, id, stream, byteLength: bytes, start, eof };
 }
 
-export function processTools(session: Host, parent?: number) {
+export function processTools(runtime: Host, parent?: number) {
   const snapshot = Effect.fnUntraced(function* (ref: Output) {
-    const { until } = yield* session.output(ref);
+    const { until } = yield* runtime.output(ref);
     return { type: ref.type, id: ref.id, stream: ref.stream, until };
   });
 
@@ -27,7 +27,7 @@ export function processTools(session: Host, parent?: number) {
     offset: number = 0,
     limit: number = 65_536,
   ) {
-    const { log, until, start } = yield* session.output(ref);
+    const { log, until, start } = yield* runtime.output(ref);
     if (offset < start) {
       return yield* new OutputExpired({ id: ref.id, offset, start });
     }
@@ -50,7 +50,7 @@ export function processTools(session: Host, parent?: number) {
     if (maxBytes < 1 || maxBytes > inlineBytes) {
       return yield* invalid("Invalid byte range");
     }
-    const { log, until } = yield* session.output(ref);
+    const { log, until } = yield* runtime.output(ref);
     if (offset === until && ref.until === undefined && waitMs !== 0) {
       const ready = log.waitFor(offset);
       if (waitMs === undefined) {
@@ -77,18 +77,18 @@ export function processTools(session: Host, parent?: number) {
       feed = "interactive" as const;
     } else if (stdin?.type === "result") {
       // The process can start before its input producer publishes a result.
-      feed = Stream.unwrap(Effect.mapError(session.source(stdin), asInputError));
+      feed = Stream.unwrap(Effect.mapError(runtime.source(stdin), asInputError));
     } else if (stdin) {
-      feed = yield* session.source(stdin);
+      feed = yield* runtime.source(stdin);
     }
-    return yield* session.spawn({ executable, args, cwd, stdin: feed }, label, parent);
+    return yield* runtime.spawn({ executable, args, cwd, stdin: feed }, label, parent);
   });
 
   const start = (command: string, options: typeof ProcessOptions.Type = {}) =>
     spawn({ ...options, runtime: "process", executable: "bash", args: ["-c", command] }, command);
 
   const input = Effect.fnUntraced(function* (id: number) {
-    const execution = yield* session.execution(id);
+    const execution = yield* runtime.execution(id);
     if (execution.kind !== "process" || !execution.stdin) {
       return yield* invalid("stdin is closed");
     }
@@ -97,14 +97,14 @@ export function processTools(session: Host, parent?: number) {
 
   // Give short commands a chance to finish before consuming their first update.
   const initial = Effect.fnUntraced(function* (id: number, waitMs: number = 1000) {
-    const { status } = yield* session.observe(id, { waitMs, maxBytes: 0 });
-    const execution = yield* session.execution(id);
+    const { status } = yield* runtime.observe(id, { waitMs, maxBytes: 0 });
+    const execution = yield* runtime.execution(id);
     if (execution.kind !== "process") {
       return yield* invalid("Expected a process execution");
     }
     const { start, bytes } = execution.combined.info();
     const complete = status === "succeeded" && !start && bytes <= inlineBytes;
-    const { chunk, ...state } = yield* nextUpdate(session, id, {
+    const { chunk, ...state } = yield* nextUpdate(runtime, id, {
       waitMs: 0,
       maxBytes: complete ? inlineBytes : 4096,
     });
@@ -130,7 +130,7 @@ export function processTools(session: Host, parent?: number) {
     spawn,
     initial,
     readNext,
-    cancel: session.cancel,
+    cancel: runtime.cancel,
     read,
     snapshot,
     write: (id: number, text: string) =>

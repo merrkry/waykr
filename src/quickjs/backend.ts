@@ -155,7 +155,7 @@ export function quickjs(
             return yield* Effect.fail(error);
           }
           case "call":
-            // Calls live only as long as this VM. Executions they submit belong to the session.
+            // Calls live only as long as this VM. Executions they submit belong to the supervisor.
             yield* Effect.forkScoped(Effect.map(invoke(bindings, message.request), worker.reply));
             break;
         }

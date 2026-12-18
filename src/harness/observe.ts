@@ -2,7 +2,7 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { Deferred, Effect } from "effect";
 import type { Payload } from "../execution/result.js";
 import { renderImage } from "../image.js";
-import type { Session } from "../session.js";
+import type { Runtime } from "../runtime.js";
 
 export interface Batch {
   wake: Deferred.Deferred<void>;
@@ -38,8 +38,8 @@ function present(payload: Payload, id: number, batch: Batch) {
   };
 }
 
-export function makeObserver(session: Session, imagesSupported: boolean) {
-  const consumer = session.makeConsumer();
+export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
+  const consumer = runtime.makeConsumer();
 
   return Effect.fnUntraced(function* (root: number, deadline: number, batch: Batch) {
     const content: Array<TextContent | ImageContent> = [];
@@ -61,13 +61,13 @@ export function makeObserver(session: Session, imagesSupported: boolean) {
       if (waitMs) {
         // Interrupt only the non-consuming wait. Read once after either branch wins.
         yield* Effect.raceFirst(
-          session.observe(id, { waitMs, maxBytes: 0 }).pipe(Effect.ignore),
+          runtime.observe(id, { waitMs, maxBytes: 0 }).pipe(Effect.ignore),
           wake,
         );
       }
 
       if (batch.bytes < 4) {
-        const current = yield* Effect.result(session.observe(id, { maxBytes: 0 }));
+        const current = yield* Effect.result(runtime.observe(id, { maxBytes: 0 }));
         if (current._tag === "Failure") {
           append({ id, error: describe(current.failure) });
         } else {
@@ -109,7 +109,7 @@ export function makeObserver(session: Session, imagesSupported: boolean) {
         } else {
           batch.images--;
           const image = yield* Effect.raceFirst(
-            renderImage(session, reference).pipe(Effect.timeout(remaining()), Effect.result),
+            renderImage(runtime, reference).pipe(Effect.timeout(remaining()), Effect.result),
             Effect.as(wake, undefined),
           );
           if (!image || image._tag === "Failure") {
@@ -126,7 +126,7 @@ export function makeObserver(session: Session, imagesSupported: boolean) {
       if (status === "running" || status === "cancelled") {
         break;
       }
-      const result = yield* Effect.result(session.result(id));
+      const result = yield* Effect.result(runtime.result(id));
       if (result._tag === "Failure") {
         append({ id, error: describe(result.failure) });
         break;

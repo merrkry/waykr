@@ -3,7 +3,7 @@ import type { NextOptions } from "../execution/consumer.js";
 import { collectBytes } from "../execution/io.js";
 import { ByteSource } from "../execution/source.js";
 import { invalid } from "../execution/history.js";
-import type { Host } from "../session.js";
+import type { Host } from "../runtime.js";
 import { WithBytes, binding, inlineBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
 import type { Program } from "./vm.js";
@@ -43,15 +43,15 @@ const Observe = Schema.Struct({
 const IdArgs = Schema.Tuple([Schema.Natural]);
 
 export const nextUpdate = Effect.fnUntraced(function* (
-  session: Pick<Host, "next" | "result">,
+  runtime: Pick<Host, "next" | "result">,
   id: number,
   options: NextOptions,
 ) {
-  const update = yield* session.next(id, options);
+  const update = yield* runtime.next(id, options);
   if (update.kind !== "process" || !update.resultAvailable) {
     return update;
   }
-  const result = yield* session.result(id);
+  const result = yield* runtime.result(id);
   if (result.status === "failed" && result.error.type === "json") {
     return { ...update, error: result.error.value };
   }

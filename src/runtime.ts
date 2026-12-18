@@ -1,27 +1,30 @@
-import { Effect, FileSystem, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { invalid } from "./execution/history.js";
 import { makeSupervisor, OutputExpired } from "./execution/supervisor.js";
 import type { Limits } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
-import { makePatchBinding } from "./quickjs/patch.js";
+import { makeLocalEnvironment } from "./environment.js";
+import type { Environment } from "./environment.js";
 import { apiBinding } from "./quickjs/api.js";
 import type { RecordQuery } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
-import { makeProcessBackend } from "./process/backend.js";
 import type { Command, ProcessExecution } from "./process/backend.js";
-import { quickjs } from "./quickjs/backend.js";
+import { binding, quickjs } from "./quickjs/backend.js";
 import type { QuickJSExecution, Bindings } from "./quickjs/backend.js";
 import { executionBindings, managementBindings } from "./quickjs/executions.js";
 import type { Program } from "./quickjs/vm.js";
 
-export type SessionEvent = CapacityPressure | { type: "notification"; id: number; message: string };
-type Publish = (event: SessionEvent) => void;
+export type RuntimeEvent = CapacityPressure | { type: "notification"; id: number; message: string };
+type Publish = (event: RuntimeEvent) => void;
 
-const makeHost = Effect.fnUntraced(function* (limits: Limits, publish: Publish) {
+const makeHost = Effect.fnUntraced(function* (
+  environment: Environment,
+  limits: Limits,
+  publish: Publish,
+) {
   const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(limits, publish);
-  const process = yield* makeProcessBackend();
   const spawn = Effect.fnUntraced(function* (
     command: Command,
     label: string = command.executable,
@@ -29,11 +32,10 @@ const makeHost = Effect.fnUntraced(function* (limits: Limits, publish: Publish) 
   ) {
     return yield* supervisor.start(
       label,
-      yield* process(command),
+      yield* environment.prepareProcess(command),
       parent === undefined ? "normal" : { parent },
     );
   });
-  const fs = yield* FileSystem.FileSystem;
   const output = Effect.fnUntraced(function* (ref: OutputSource) {
     const execution = yield* supervisor.execution(ref.id);
     if (execution.kind !== "process") {
@@ -52,7 +54,7 @@ const makeHost = Effect.fnUntraced(function* (limits: Limits, publish: Publish) 
 
   const source = Effect.fnUntraced(function* (ref: ByteSource) {
     if (ref.type === "file") {
-      return fs.stream(ref.path);
+      return environment.readFile(ref.path);
     }
     if (ref.type === "result") {
       const result = yield* supervisor.result(ref.id);
@@ -73,14 +75,21 @@ const makeHost = Effect.fnUntraced(function* (limits: Limits, publish: Publish) 
 
 export type Host = Effect.Success<ReturnType<typeof makeHost>>;
 
-export const makeSession = Effect.fn("makeSession")(function* (
-  limits: Limits = {},
-  publish: Publish = () => {},
-  recordQuery?: RecordQuery,
-) {
-  const host = yield* makeHost(limits, publish);
-  const patch = yield* makePatchBinding();
+interface RuntimeOptions {
+  environment?: Environment | undefined;
+  limits?: Limits | undefined;
+  publish?: Publish;
+  recordQuery?: RecordQuery | undefined;
+}
 
+export const makeRuntime = Effect.fn("makeRuntime")(function* ({
+  environment,
+  limits = {},
+  publish = () => {},
+  recordQuery,
+}: RuntimeOptions = {}) {
+  const target = environment ?? (yield* makeLocalEnvironment());
+  const host = yield* makeHost(target, limits, publish);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
   function evaluate(program: Program, extra?: Bindings) {
@@ -91,7 +100,7 @@ export const makeSession = Effect.fn("makeSession")(function* (
         const tools = processTools(host, id);
         return {
           ...extra,
-          apply_patch: patch,
+          apply_patch: binding(Schema.Tuple([Schema.String]), ([patch]) => target.patch(patch)),
           api: apiBinding(id, recordQuery),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
@@ -119,4 +128,4 @@ export const makeSession = Effect.fn("makeSession")(function* (
   return { ...host, evaluate, manage };
 });
 
-export type Session = Effect.Success<ReturnType<typeof makeSession>>;
+export type Runtime = Effect.Success<ReturnType<typeof makeRuntime>>;

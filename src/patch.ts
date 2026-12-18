@@ -1,9 +1,8 @@
 import { applyHunks, parsePatch } from "@deepseek-ai/dsh-fs-patch";
 import type { PatchOperation } from "@deepseek-ai/dsh-fs-patch";
-import { Effect, FileSystem, Path, Schema, Semaphore } from "effect";
-import { asInputError, invalid } from "../execution/history.js";
-import { collectBytes } from "../execution/io.js";
-import { binding, inlineBytes } from "./backend.js";
+import { Effect, FileSystem, Path, Semaphore } from "effect";
+import { asInputError, invalid } from "./execution/history.js";
+import { collectBytes } from "./execution/io.js";
 
 type Update = Extract<PatchOperation, { kind: "update" }>;
 
@@ -30,7 +29,7 @@ function edit(bytes: Uint8Array, op: Update) {
   return bom + (crlf ? result.after.replaceAll("\n", "\r\n") : result.after);
 }
 
-export const makePatchBinding = Effect.fnUntraced(function* () {
+export const makePatch = Effect.fnUntraced(function* (resolve: (name: string) => string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const lock = yield* Semaphore.make(1);
@@ -48,9 +47,10 @@ export const makePatchBinding = Effect.fnUntraced(function* () {
     const commits: Array<Effect.Effect<void, Error>> = [];
     for (const op of ops) {
       const move = op.kind === "update" ? op.moveTo : undefined;
-      const target = move ?? op.path;
+      const source = resolve(op.path);
+      const target = resolve(move ?? op.path);
       for (const name of move === undefined ? [op.path] : [op.path, move]) {
-        const key = path.resolve(name);
+        const key = resolve(name);
         if (paths.has(key)) {
           return yield* invalid(`Repeated patch path ${name}. Use one section per file.`);
         }
@@ -75,17 +75,17 @@ export const makePatchBinding = Effect.fnUntraced(function* () {
       if (op.kind === "add") {
         content = op.content;
       } else {
-        const info = yield* fs.lstat(op.path);
+        const info = yield* fs.lstat(source);
         if (info.type !== "File") {
           return yield* invalid(`${op.path} is not a regular file`);
         }
         if (op.kind === "delete") {
-          commits.push(fs.remove(op.path));
+          commits.push(fs.remove(source));
           changes.push(`D ${op.path}`);
           continue;
         }
         mode = info.mode & 0o777;
-        const bytes = yield* collectBytes(fs.stream(op.path), inlineBytes, op.path);
+        const bytes = yield* collectBytes(fs.stream(source), 1024 * 1024, op.path);
         content = yield* Effect.try({ try: () => edit(bytes, op), catch: asInputError });
       }
 
@@ -103,10 +103,10 @@ export const makePatchBinding = Effect.fnUntraced(function* () {
       }
       commits.push(create ? fs.link(temp, target) : fs.rename(temp, target));
       if (move !== undefined) {
-        commits.push(fs.remove(op.path));
+        commits.push(fs.remove(source));
       }
       changes.push(
-        move !== undefined ? `R ${op.path} -> ${move}` : `${create ? "A" : "M"} ${target}`,
+        move !== undefined ? `R ${op.path} -> ${move}` : `${create ? "A" : "M"} ${op.path}`,
       );
     }
 
@@ -119,7 +119,5 @@ export const makePatchBinding = Effect.fnUntraced(function* () {
     return changes;
   });
 
-  return binding(Schema.Tuple([Schema.String]), ([patch]) =>
-    lock.withPermits(1)(Effect.scoped(apply(patch))),
-  );
+  return (patch: string) => lock.withPermits(1)(Effect.scoped(apply(patch)));
 });

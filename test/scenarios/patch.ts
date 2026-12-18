@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { Effect, FileSystem } from "effect";
-import { makeSession } from "../../src/session.js";
+import { makeRuntime } from "../../src/runtime.js";
 import { platform } from "../../src/platform.js";
 
 const scenario = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
-  const session = yield* makeSession();
+  const runtime = yield* makeRuntime();
   const run = Effect.fnUntraced(function* (body: string) {
-    const id = yield* session.evaluate({
+    const id = yield* runtime.evaluate({
       code: "return apply_patch(input)",
       input: `*** Begin Patch\n${body}\n*** End Patch`,
     });
-    return yield* session.result(id);
+    return yield* runtime.result(id);
   });
   const reject = Effect.fnUntraced(function* (body: string, reason: RegExp) {
     const result = yield* run(body);

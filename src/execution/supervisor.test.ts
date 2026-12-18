@@ -9,7 +9,7 @@ import {
   ExecutionRunning,
   makeSupervisor,
   ResultExpired,
-  SessionClosed,
+  SupervisorClosed,
   UnknownExecution,
 } from "./supervisor.js";
 import type { Launch, Execution } from "./supervisor.js";
@@ -314,7 +314,9 @@ it.effect("shuts down live work, releases records and rejects late submissions",
     yield* s.shutdown;
     expect(yield* Deferred.isDone(released)).toBe(true);
     expect(yield* s.list()).toEqual([]);
-    expect(yield* Effect.flip(s.start("late", task(Effect.never)))).toBeInstanceOf(SessionClosed);
+    expect(yield* Effect.flip(s.start("late", task(Effect.never)))).toBeInstanceOf(
+      SupervisorClosed,
+    );
   }),
 );
 

@@ -3,24 +3,24 @@ import { invalid } from "./execution/history.js";
 import { ExecutionRunning } from "./execution/supervisor.js";
 import { collectBytes } from "./execution/io.js";
 import { ImageSource } from "./execution/source.js";
-import type { Session } from "./session.js";
+import type { Runtime } from "./runtime.js";
 
 const maxImageBytes = 4 * 1024 * 1024;
 
 const Image = Schema.Struct({ type: Schema.Literal("image"), source: ImageSource });
 
 export const renderImage = Effect.fnUntraced(function* (
-  session: Session,
+  runtime: Runtime,
   reference: Schema.JsonObject,
 ) {
   const { source } = yield* Schema.decodeUnknownEffect(Image)(reference);
   if (source.type === "result") {
-    const state = yield* session.observe(source.id, { maxBytes: 0 });
+    const state = yield* runtime.observe(source.id, { maxBytes: 0 });
     if (state.status === "running") {
       return yield* new ExecutionRunning({ id: source.id });
     }
   }
-  const data = yield* collectBytes(yield* session.source(source), maxImageBytes, "Image");
+  const data = yield* collectBytes(yield* runtime.source(source), maxImageBytes, "Image");
   const mimeType = imageMimeType(data);
   if (!mimeType) {
     return yield* invalid("Expected PNG, JPEG, GIF or WebP");

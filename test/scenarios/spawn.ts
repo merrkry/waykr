@@ -3,12 +3,12 @@ import { Deferred, Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
 import { json } from "../../src/execution/result.js";
 import { platform } from "../../src/platform.js";
-import { makeSession } from "../../src/session.js";
+import { makeRuntime } from "../../src/runtime.js";
 
 const scenario = Effect.gen(function* () {
-  const session = yield* makeSession();
+  const runtime = yield* makeRuntime();
   const run = Effect.fnUntraced(function* (code: string, input: Schema.Json = null) {
-    const result = yield* session.result(yield* session.evaluate({ code, input }));
+    const result = yield* runtime.result(yield* runtime.evaluate({ code, input }));
     assert.equal(result.status, "succeeded", JSON.stringify(result));
     return result.value.value;
   });
@@ -70,7 +70,7 @@ const scenario = Effect.gen(function* () {
   );
 
   const release = yield* Deferred.make<void>();
-  const producer = yield* session.evaluate(
+  const producer = yield* runtime.evaluate(
     { code: "await hold(); return new Uint8Array([0,255,42])" },
     { hold: () => Effect.as(Deferred.await(release), null) },
   );
@@ -82,13 +82,13 @@ const scenario = Effect.gen(function* () {
     producer,
   );
   assert.ok(typeof copy === "number");
-  assert.equal((yield* session.observe(copy)).status, "running");
+  assert.equal((yield* runtime.observe(copy)).status, "running");
   yield* Deferred.succeed(release, undefined);
-  assert.deepEqual(yield* session.result(copy), {
+  assert.deepEqual(yield* runtime.result(copy), {
     status: "succeeded",
     value: json({ exitCode: 0 }),
   });
-  assert.deepEqual((yield* session.observe(copy)).output?.data, Uint8Array.of(0, 255, 42));
+  assert.deepEqual((yield* runtime.observe(copy)).output?.data, Uint8Array.of(0, 255, 42));
 });
 
 await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));

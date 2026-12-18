@@ -22,7 +22,7 @@ export class OutputExpired extends Data.TaggedError("OutputExpired")<{
 }
 export class ResultExpired extends Data.TaggedError("ResultExpired")<{ id: number }> {}
 export class ExecutionRunning extends Data.TaggedError("ExecutionRunning")<{ id: number }> {}
-export class SessionClosed extends Data.TaggedError("SessionClosed") {}
+export class SupervisorClosed extends Data.TaggedError("SupervisorClosed") {}
 export { CapacityExceeded } from "./admission.js";
 
 export interface Execution {
@@ -56,7 +56,7 @@ type State =
   | {
       status: "running";
       fiber: Fiber.Fiber<Payload, Error | Payload>;
-      done: Deferred.Deferred<StoredResult, DeliveryError | SessionClosed>;
+      done: Deferred.Deferred<StoredResult, DeliveryError | SupervisorClosed>;
     }
   | { status: StoredResult["status"]; error?: DeliveryError };
 
@@ -86,7 +86,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
     }
 
-    const session = yield* Scope.fork(yield* Effect.scope);
+    const scope = yield* Scope.fork(yield* Effect.scope);
     const open = makeHistory(limits.historyBytes);
     const entries = new Map<number, Entry<B>>();
     // Both queues are ordered by completion. Looking up a result never extends its lifetime.
@@ -95,7 +95,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
     let resultBytes = 0;
     let nextId = 1;
     const slots = makeAdmission(Math.min(limits.maxRunning, limits.maxRecords), onPressure);
-    const closed = () => session.state._tag === "Closed";
+    const closed = () => scope.state._tag === "Closed";
 
     function dropResult(id: number) {
       const stored = results.get(id);
@@ -120,19 +120,19 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     // Stop all backends before disposing their channels.
     yield* Scope.addFinalizer(
-      session,
+      scope,
       Effect.sync(() => {
         for (const id of entries.keys()) {
           forget(id);
         }
       }),
     );
-    const workers = yield* Scope.fork(session, "parallel");
-    const shutdown = Scope.close(session, Exit.void);
+    const workers = yield* Scope.fork(scope, "parallel");
+    const shutdown = Scope.close(scope, Exit.void);
 
     const lookup = Effect.fnUntraced(function* (id: number) {
       if (closed()) {
-        return yield* new SessionClosed();
+        return yield* new SupervisorClosed();
       }
       const entry = entries.get(id);
       if (entry) {
@@ -159,7 +159,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       };
       if (!entries.has(entry.id)) {
         closeChannels();
-        Deferred.doneUnsafe(done, Effect.fail(new SessionClosed()));
+        Deferred.doneUnsafe(done, Effect.fail(new SupervisorClosed()));
         return;
       }
       completed.add(entry.id);
@@ -187,12 +187,12 @@ export const makeSupervisor = <B extends Execution = Execution>(
       mode: Admission = "normal",
     ) {
       if (closed()) {
-        return yield* new SessionClosed();
+        return yield* new SupervisorClosed();
       }
       yield* slots.acquire(mode);
       if (closed()) {
         slots.release(mode);
-        return yield* new SessionClosed();
+        return yield* new SupervisorClosed();
       }
       const id = nextId++;
       const channels: Array<History> = [];
@@ -226,7 +226,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
           slots.release(mode);
           onSettled?.();
         });
-        return yield* new SessionClosed();
+        return yield* new SupervisorClosed();
       }
       // Reserve space for the management record even when all other records are live.
       const records = limits.maxRecords + Number(slots.managing());

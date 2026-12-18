@@ -7,13 +7,13 @@ import {
 } from "../../src/execution/supervisor.js";
 import { json } from "../../src/execution/result.js";
 import { renderImage } from "../../src/image.js";
-import { makeSession } from "../../src/session.js";
+import { makeRuntime } from "../../src/runtime.js";
 import { platform } from "../../src/platform.js";
 
 const scenario = Effect.gen(function* () {
-  const session = yield* makeSession();
+  const runtime = yield* makeRuntime();
   const run = Effect.fnUntraced(function* (code: string) {
-    const outcome = yield* session.result(yield* session.evaluate({ code }));
+    const outcome = yield* runtime.result(yield* runtime.evaluate({ code }));
     assert.equal(outcome.status, "succeeded", JSON.stringify(outcome));
     return outcome.value.value;
   });
@@ -24,14 +24,14 @@ const scenario = Effect.gen(function* () {
   );
   assert.match(String(yield* run('return api("Output")')), /interface Output/);
 
-  const lost = yield* session.evaluate({
+  const lost = yield* runtime.evaluate({
     code: `
     const p = await bash("cat", {stdin: {type:"interactive"}, waitMs: 0})
     if (p.status !== "running" || "output" in p) throw Error("expected pending")
     text(p.output)
   `,
   });
-  const failure = yield* session.result(lost);
+  const failure = yield* runtime.result(lost);
   assert.equal(failure.status, "failed");
   assert.match(JSON.stringify(failure.error), /text\(\).*undefined.*list\(\).*execution\(id\)/);
   assert.equal(
@@ -67,23 +67,23 @@ const scenario = Effect.gen(function* () {
     [9, "a", "中b", true, "ZXJy", { exitCode: 9 }],
   );
 
-  const large = yield* session.evaluate({
+  const large = yield* runtime.evaluate({
     code: `
     const p = await bash("printf '%060000d' 0")
     text(p.output.length)
     return p.output
   `,
   });
-  assert.deepEqual(yield* session.result(large), {
+  assert.deepEqual(yield* runtime.result(large), {
     status: "succeeded",
     value: json("0".repeat(60_000)),
   });
-  const clipped = yield* session.observe(large, { maxBytes: 3 });
+  const clipped = yield* runtime.observe(large, { maxBytes: 3 });
   assert.equal(new TextDecoder().decode(clipped.output?.data), "600");
   assert.equal(clipped.output?.eof, false);
 
-  const invalid = yield* session.evaluate({ code: 'await bash("false", { waitMs: -1 })' });
-  assert.equal((yield* session.result(invalid)).status, "failed");
+  const invalid = yield* runtime.evaluate({ code: 'await bash("false", { waitMs: -1 })' });
+  assert.equal((yield* runtime.result(invalid)).status, "failed");
   assert.equal(yield* run('return (await list()).some(p => p.label === "false")'), false);
 
   const fs = yield* FileSystem.FileSystem;
@@ -103,8 +103,8 @@ const scenario = Effect.gen(function* () {
     ),
     /snapshot/,
   );
-  const count = (yield* session.list()).length;
-  const display = yield* session.evaluate({
+  const count = (yield* runtime.list()).length;
+  const display = yield* runtime.evaluate({
     input: path,
     code: `
     const p = await bash("cat", {stdin:file(input)})
@@ -115,12 +115,12 @@ const scenario = Effect.gen(function* () {
     return p.id
   `,
   });
-  const source = yield* session.result(display);
+  const source = yield* runtime.result(display);
   assert.equal(source.status, "succeeded");
   const pid = source.value.value;
   assert.ok(typeof pid === "number");
   const page = Effect.fnUntraced(function* (offset: number) {
-    const { output } = yield* session.observe(display, { offset });
+    const { output } = yield* runtime.observe(display, { offset });
     assert.ok(output);
     return output;
   });
@@ -133,7 +133,7 @@ const scenario = Effect.gen(function* () {
   assert.ok(last.eof);
   assert.ok(snapshot.reference && file.reference);
   assert.deepEqual(file.reference, { type: "image", source: { type: "file", path } });
-  assert.equal((yield* session.list()).length, count + 2);
+  assert.equal((yield* runtime.list()).length, count + 2);
   assert.deepEqual(
     yield* run(`
     const job=execution(${display})
@@ -142,23 +142,23 @@ const scenario = Effect.gen(function* () {
   `),
     file.reference,
   );
-  assert.deepEqual(yield* renderImage(session, snapshot.reference), {
+  assert.deepEqual(yield* renderImage(runtime, snapshot.reference), {
     type: "image",
     mimeType: "image/png",
     data: new Uint8Array(png),
   });
-  assert.equal((yield* renderImage(session, file.reference)).mimeType, "image/png");
-  yield* session.release(pid);
+  assert.equal((yield* renderImage(runtime, file.reference)).mimeType, "image/png");
+  yield* runtime.release(pid);
   assert.ok(
-    (yield* Effect.flip(renderImage(session, snapshot.reference))) instanceof ExecutionExpired,
+    (yield* Effect.flip(renderImage(runtime, snapshot.reference))) instanceof ExecutionExpired,
   );
   yield* fs.writeFileString(path, "no longer an image");
-  assert.match(String(yield* Effect.flip(renderImage(session, file.reference))), /Expected PNG/);
-  assert.deepEqual(yield* session.result(display), source);
+  assert.match(String(yield* Effect.flip(renderImage(runtime, file.reference))), /Expected PNG/);
+  assert.deepEqual(yield* runtime.result(display), source);
   assert.match(
     String(
       yield* Effect.flip(
-        renderImage(session, { type: "image", source: { type: "file", path: "/dev/zero" } }),
+        renderImage(runtime, { type: "image", source: { type: "file", path: "/dev/zero" } }),
       ),
     ),
     /exceeds 4 MiB/,
@@ -166,7 +166,7 @@ const scenario = Effect.gen(function* () {
 
   const largeFile = dir + "/large";
   yield* fs.writeFile(largeFile, new Uint8Array(2 * 1024 * 1024));
-  const size = yield* session.evaluate({
+  const size = yield* runtime.evaluate({
     input: largeFile,
     code: `
     const child = await spawn({runtime:"quickjs",input,code:"return file(input)"})
@@ -174,12 +174,12 @@ const scenario = Effect.gen(function* () {
     return Number((await bash("wc -c",{stdin:link})).output)
   `,
   });
-  assert.deepEqual(yield* session.result(size), {
+  assert.deepEqual(yield* runtime.result(size), {
     status: "succeeded",
     value: json(2 * 1024 * 1024),
   });
 
-  const fromResult = yield* session.evaluate({
+  const fromResult = yield* runtime.evaluate({
     input: [...png],
     code: `
     const child = await spawn({runtime:"quickjs",input,code:"return new Uint8Array(input)"})
@@ -189,15 +189,15 @@ const scenario = Effect.gen(function* () {
     return Number(size.output)
   `,
   });
-  assert.deepEqual(yield* session.result(fromResult), {
+  assert.deepEqual(yield* runtime.result(fromResult), {
     status: "succeeded",
     value: json(png.length),
   });
-  const ref = (yield* session.observe(fromResult)).output?.reference;
+  const ref = (yield* runtime.observe(fromResult)).output?.reference;
   assert.ok(ref);
-  assert.deepEqual((yield* renderImage(session, ref)).data, new Uint8Array(png));
+  assert.deepEqual((yield* renderImage(runtime, ref)).data, new Uint8Array(png));
 
-  const tiny = yield* makeSession({ resultBytes: png.length });
+  const tiny = yield* makeRuntime({ limits: { resultBytes: png.length } });
   const producer = yield* tiny.evaluate({ input: [...png], code: "return new Uint8Array(input)" });
   yield* tiny.result(producer);
   const preview = yield* tiny.evaluate({
@@ -216,13 +216,13 @@ const scenario = Effect.gen(function* () {
   );
   yield* tiny.shutdown;
 
-  const live = yield* session.evaluate({
+  const live = yield* runtime.evaluate({
     code: `
     const p = await bash("echo $$; exec cat", {stdin: {type:"interactive"},waitMs:0})
     return Number((await bash("head -n 1", {stdin:p.stdout})).output)
   `,
   });
-  const result = yield* session.result(live);
+  const result = yield* runtime.result(live);
   assert.equal(result.status, "succeeded");
   const childPid = result.value.value;
   assert.ok(typeof childPid === "number" && childPid > 0);

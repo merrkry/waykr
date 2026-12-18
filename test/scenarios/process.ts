@@ -2,27 +2,27 @@ import assert from "node:assert/strict";
 import { Effect, Stream } from "effect";
 import { platform } from "../../src/platform.js";
 import { processTools } from "../../src/quickjs/process.js";
-import { makeSession } from "../../src/session.js";
+import { makeRuntime } from "../../src/runtime.js";
 import { bytes, json } from "../../src/execution/result.js";
 import { ExecutionExpired, ResultExpired } from "../../src/execution/supervisor.js";
 
 const scenario = Effect.gen(function* () {
-  const session = yield* makeSession();
-  const raw = yield* session.spawn({ executable: "printf", args: ["%s", "$HOME; echo literal"] });
-  assert.deepEqual(yield* session.result(raw), {
+  const runtime = yield* makeRuntime();
+  const raw = yield* runtime.spawn({ executable: "printf", args: ["%s", "$HOME; echo literal"] });
+  assert.deepEqual(yield* runtime.result(raw), {
     status: "succeeded",
     value: json({ exitCode: 0 }),
   });
-  const first = yield* session.observe(raw, { maxBytes: 5 });
+  const first = yield* runtime.observe(raw, { maxBytes: 5 });
   assert.equal(new TextDecoder().decode(first.output?.data), "$HOME");
   assert.equal(first.output?.eof, false);
-  const rest = yield* session.observe(raw, { offset: first.output.next });
+  const rest = yield* runtime.observe(raw, { offset: first.output.next });
   assert.equal(new TextDecoder().decode(rest.output?.data), "; echo literal");
   assert.equal(rest.output?.eof, true);
-  yield* session.release(raw);
-  assert.equal((yield* session.usage()).historyBytes, 0);
+  yield* runtime.release(raw);
+  assert.equal((yield* runtime.usage()).historyBytes, 0);
 
-  const tiny = yield* makeSession({ historyBytes: 4, maxRecords: 2, resultBytes: 16 });
+  const tiny = yield* makeRuntime({ limits: { historyBytes: 4, maxRecords: 2, resultBytes: 16 } });
   const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
   const image = yield* tiny.evaluate({ code: "return new Uint8Array(input)", input: [...png] });
   assert.deepEqual(yield* tiny.result(image), { status: "succeeded", value: bytes(png) });
@@ -36,12 +36,12 @@ const scenario = Effect.gen(function* () {
   yield* tiny.result(third);
   assert.equal((yield* tiny.list()).length, 2);
 
-  const sh = processTools(session);
+  const sh = processTools(runtime);
   const run = Effect.fnUntraced(function* (...args: Parameters<typeof sh.start>) {
     return yield* sh.initial(yield* sh.start(...args), 3000);
   });
   const stream = Effect.fnUntraced(function* (id: number) {
-    const p = yield* session.execution(id);
+    const p = yield* runtime.execution(id);
     assert.equal(p.kind, "process");
     return yield* p.stdout.stream().pipe(Stream.decodeText(), Stream.take(1), Stream.mkString);
   });
@@ -59,10 +59,10 @@ const scenario = Effect.gen(function* () {
   const { stdout } = yield* sh.initial(id, 0);
   const ready = yield* stream(id);
   assert.equal(ready, "ready");
-  const pending = yield* session.observe(id, { waitMs: 5, maxBytes: 2 });
+  const pending = yield* runtime.observe(id, { waitMs: 5, maxBytes: 2 });
   assert.equal(pending.status, "running");
   assert.equal(new TextDecoder().decode(pending.output?.data), "re");
-  assert.equal((yield* session.list()).find((item) => item.id === id)?.status, "running");
+  assert.equal((yield* runtime.list()).find((item) => item.id === id)?.status, "running");
   assert.match(String(yield* Effect.flip(sh.write(id, "a".repeat(65_537)))), /65536/);
   const frozen = yield* sh.snapshot(stdout);
   assert.equal((yield* run("cat", { stdin: frozen })).output, "ready");
@@ -91,7 +91,7 @@ const scenario = Effect.gen(function* () {
     assert.match(String(yield* Effect.flip(sh.start("cat", { stdin: channel }))), /expired/);
   }
 
-  const limited = processTools(yield* makeSession({ historyBytes: 32_768 }));
+  const limited = processTools(yield* makeRuntime({ limits: { historyBytes: 32_768 } }));
   const bigId = yield* limited.start("head -c 100000 /dev/zero");
   const big = yield* limited.initial(bigId, 3000);
   assert.ok("stdout" in big && big.stdout.start > 0);
@@ -113,9 +113,9 @@ const scenario = Effect.gen(function* () {
   assert.match(String(yield* Effect.flip(sh.write(active, "late"))), /closed/);
   const orphan = yield* sh.start("echo $$; exec cat", { stdin: { type: "interactive" } });
   const orphanPid = Number(yield* stream(orphan));
-  yield* session.shutdown;
+  yield* runtime.shutdown;
   assert.throws(() => process.kill(orphanPid, 0), { code: "ESRCH" });
-  assert.deepEqual(yield* session.usage(), {
+  assert.deepEqual(yield* runtime.usage(), {
     records: 0,
     running: 0,
     resultBytes: 0,

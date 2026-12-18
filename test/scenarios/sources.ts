@@ -2,17 +2,17 @@ import assert from "node:assert/strict";
 import { Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
 import { platform } from "../../src/platform.js";
-import { makeSession } from "../../src/session.js";
+import { makeRuntime } from "../../src/runtime.js";
 
 const scenario = Effect.gen(function* () {
-  const session = yield* makeSession();
+  const runtime = yield* makeRuntime();
   const run = Effect.fnUntraced(function* (code: string, input: Schema.Json = null) {
-    const result = yield* session.result(yield* session.evaluate({ code, input }));
+    const result = yield* runtime.result(yield* runtime.evaluate({ code, input }));
     assert.equal(result.status, "succeeded", JSON.stringify(result));
     return result.value.value;
   });
 
-  const script = yield* session.evaluate({ code: "return 42" });
+  const script = yield* runtime.evaluate({ code: "return 42" });
   const message = yield* run("return execution(input).stdout.text().catch(e => e.message)", script);
   assert.match(String(message), new RegExp(`QuickJS.*${script}.*stdout.*result\\(\\)`));
 

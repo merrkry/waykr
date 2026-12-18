@@ -19,18 +19,18 @@ export function asInputError(error: unknown) {
   return PlatformError.isPlatformError(error) ? error : invalid(String(error));
 }
 
-// Charge allocated pages, including partially filled ones, to a single session.
+// Charge allocated pages, including partially filled ones, to a single supervisor.
 // A reader never pins a page. An overrun is an error, never a successful short read.
-export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
-  if (!Number.isSafeInteger(sessionBytes) || sessionBytes <= 0) {
-    throw new RangeError("Invalid session capacity");
+export function makeHistory(capacity = 64 * 1024 * 1024) {
+  if (!Number.isSafeInteger(capacity) || capacity <= 0) {
+    throw new RangeError("Invalid history capacity");
   }
   const oldest = new Set<Page>();
   let allocated = 0;
 
   function open(limit = 8 * 1024 * 1024) {
     const pages: Array<Page> = [];
-    const size = Math.min(16_384, sessionBytes, limit);
+    const size = Math.min(16_384, capacity, limit);
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new RangeError("Invalid history size");
     }
@@ -42,7 +42,7 @@ export function makeHistory(sessionBytes = 64 * 1024 * 1024) {
       if ((pages.length + 1) * size > limit) {
         Arr.getUnsafe(pages, 0).evict();
       }
-      while (allocated + size > sessionBytes) {
+      while (allocated + size > capacity) {
         Iterable.headUnsafe(oldest).evict();
       }
       const page: Page = {

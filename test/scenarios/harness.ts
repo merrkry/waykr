@@ -76,8 +76,8 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   if (by === "user") {
     harness.steer("exclude fixed issues");
   } else {
-    const ci = yield* harness.session.evaluate({ code: 'notify("CI done");return 7' });
-    yield* harness.session.result(ci);
+    const ci = yield* harness.runtime.evaluate({ code: 'notify("CI done");return 7' });
+    yield* harness.runtime.result(ci);
   }
   const { messages } = yield* Effect.promise(() => received.promise);
   const [a, b] = blocks(messages);
@@ -95,11 +95,11 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   );
   assert.ok(lastTool >= eventTime);
   yield* Deferred.succeed(issues, [7, 9, 11]);
-  assert.deepEqual(yield* harness.session.result(a.id), {
+  assert.deepEqual(yield* harness.runtime.result(a.id), {
     status: "succeeded",
     value: json([7, 9]),
   });
-  assert.equal((yield* harness.session.observe(b.id)).status, "running");
+  assert.equal((yield* harness.runtime.observe(b.id)).status, "running");
   yield* Deferred.succeed(peer, 42);
   allowReply.resolve();
   yield* Fiber.join(run);
@@ -130,7 +130,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   assert.equal(transcript[6].content[0].text, "received");
   assert.ok(transcript[6].usage);
   assert.equal(transcript[8].content[0].text, "done");
-  assert.deepEqual(yield* harness.session.result(b.id), { status: "succeeded", value: json(42) });
+  assert.deepEqual(yield* harness.runtime.result(b.id), { status: "succeeded", value: json(42) });
 
   let resumed: Array<Message> = [];
   faux.setResponses([
@@ -206,8 +206,8 @@ const scenario = Effect.gen(function* () {
   };
   const prompt = (s: string) => Effect.promise(() => h.prompt(s));
 
-  const note = yield* h.session.evaluate({ code: 'notify("idle message")' });
-  yield* h.session.result(note);
+  const note = yield* h.runtime.evaluate({ code: 'notify("idle message")' });
+  yield* h.runtime.result(note);
   assert.equal(faux.state.callCount, 0);
   faux.setResponses([capture, capture]);
   yield* prompt("next");
@@ -229,7 +229,7 @@ const scenario = Effect.gen(function* () {
   const [created, summary, , read] = blocks(requests.at(-1)!.slice(-3));
   assert.deepEqual(summary.result.value, [`A ${file}`]);
   assert.equal(read.result.value, line + "\n");
-  assert.deepEqual(yield* h.session.result(created.id), {
+  assert.deepEqual(yield* h.runtime.result(created.id), {
     status: "succeeded",
     value: json([`A ${file}`]),
   });
@@ -256,18 +256,18 @@ const scenario = Effect.gen(function* () {
   const large = blocks(requests.at(-1)!).at(-1);
   assert.equal(large.result.preview.length, 8192);
   assert.equal(large.result.value, undefined);
-  assert.deepEqual(yield* h.session.result(large.id), {
+  assert.deepEqual(yield* h.runtime.result(large.id), {
     status: "succeeded",
     value: json("x".repeat(20_000)),
   });
 
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-  const pixels = yield* h.session.evaluate({
+  const pixels = yield* h.runtime.evaluate({
     code: "return new Uint8Array(input)",
     input: [...Buffer.from(png, "base64")],
   });
-  yield* h.session.result(pixels);
+  yield* h.runtime.result(pixels);
   faux.setResponses([calls(exec(`image({type:"result", id:${pixels}})`)), capture]);
   yield* prompt("image");
   const shown = requests.at(-1)!.at(-1)!;
@@ -305,7 +305,7 @@ const scenario = Effect.gen(function* () {
   yield* prompt("busy");
   const busy = blocks(requests.at(-1)!).at(-1);
   assert.equal(busy.status, "running");
-  const other = yield* h.session.evaluate({ code: "while(true){}" });
+  const other = yield* h.runtime.evaluate({ code: "while(true){}" });
   faux.setResponses([
     calls(exec("return 1")),
     calls(exec(`await execution(${busy.id}).cancel();return 5`, 3000, true)),
@@ -314,8 +314,8 @@ const scenario = Effect.gen(function* () {
   yield* prompt("recover");
   assert.match(JSON.stringify(requests.at(-1)), /management: true/);
   assert.equal(blocks(requests.at(-1)!.slice(-1)).at(-1).result.value, 5);
-  assert.deepEqual(yield* h.session.result(busy.id), { status: "cancelled" });
-  yield* h.session.cancel(other);
+  assert.deepEqual(yield* h.runtime.result(busy.id), { status: "cancelled" });
+  yield* h.runtime.cancel(other);
 });
 await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
 console.log(process.versions.bun ? "bun" : "node");

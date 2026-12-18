@@ -2,10 +2,11 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentOptions, AgentTool } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Predicate } from "effect";
+import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
-import { makeSession } from "../session.js";
-import type { SessionEvent } from "../session.js";
+import { makeRuntime } from "../runtime.js";
+import type { RuntimeEvent } from "../runtime.js";
 import { execParameters, parseExecSource } from "./exec.js";
 import { makeObserver, newBatch } from "./observe.js";
 import { execDescription, systemPrompt } from "./prompt.js";
@@ -16,6 +17,7 @@ interface Options extends Pick<AgentOptions, "streamFn" | "getApiKey"> {
   systemPrompt?: string;
   /** Create a new, private JSONL file for this run. Includes model and tool output. */
   transcriptPath?: string;
+  environment?: Environment;
   limits?: Limits;
   bindings?: Bindings;
 }
@@ -26,13 +28,14 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       ? undefined
       : yield* openTranscript(options.transcriptPath);
   let batch = newBatch();
-  const notices: Array<SessionEvent> = [];
-  let pressure: Extract<SessionEvent, { type: "capacityPressure" }> | undefined;
+  const notices: Array<RuntimeEvent> = [];
+  let pressure: Extract<RuntimeEvent, { type: "capacityPressure" }> | undefined;
   let dropped = 0;
   const wake = () => Deferred.doneUnsafe(batch.wake, Effect.void);
-  const session = yield* makeSession(
-    options.limits,
-    (event) => {
+  const runtime = yield* makeRuntime({
+    environment: options.environment,
+    limits: options.limits,
+    publish: (event) => {
       if (event.type === "capacityPressure") {
         pressure = event;
       } else if (notices.length < 8) {
@@ -42,9 +45,9 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       }
       wake();
     },
-    record,
-  );
-  const observe = makeObserver(session, options.model.input.includes("image"));
+    recordQuery: record,
+  });
+  const observe = makeObserver(runtime, options.model.input.includes("image"));
   const compat = options.model.compat;
   const raw = !!(
     compat &&
@@ -52,7 +55,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     compat.supportsOpenAIGrammarTools
   );
   function submit(
-    start: ReturnType<typeof session.evaluate>,
+    start: ReturnType<typeof runtime.evaluate>,
     waitMs: number,
     signal?: AbortSignal,
   ) {
@@ -87,8 +90,8 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     execute(_, args, signal) {
       const { code, waitMs = 1000, management } = raw ? parseExecSource(args.code) : args;
       const start = management
-        ? session.manage(code)
-        : session.evaluate({ code }, options.bindings);
+        ? runtime.manage(code)
+        : runtime.evaluate({ code }, options.bindings);
       return submit(start, waitMs, signal);
     },
   };
@@ -142,7 +145,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     }),
   );
   return {
-    session,
+    runtime,
     prompt: agent.prompt.bind(agent),
     subscribe: agent.subscribe.bind(agent),
     abort: () => agent.abort(),

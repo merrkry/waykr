@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { Deferred, Effect, FileSystem } from "effect";
 import { json } from "../../src/execution/result.js";
 import { platform } from "../../src/platform.js";
-import { makeSession } from "../../src/session.js";
+import { makeRuntime } from "../../src/runtime.js";
 
 const joinCode = `
   const issues = await listIssues()
@@ -58,11 +58,11 @@ const scenario = Effect.gen(function* () {
     { issues: [first, unrelated, second], expected: [first, second], filtered: [second] },
     { issues: [unrelated], expected: [], filtered: [] },
   ]) {
-    const session = yield* makeSession();
+    const runtime = yield* makeRuntime();
     const ready = yield* Deferred.make<void>();
     const gate = yield* Deferred.make<void>();
     let queries = 0;
-    const join = yield* session.evaluate(
+    const join = yield* runtime.evaluate(
       { code: joinCode, input: dir },
       {
         listIssues: () =>
@@ -75,37 +75,37 @@ const scenario = Effect.gen(function* () {
       },
     );
     yield* Deferred.await(ready);
-    assert.equal((yield* session.observe(join, { waitMs: 5 })).status, "running");
+    assert.equal((yield* runtime.observe(join, { waitMs: 5 })).status, "running");
     const filter = { code: filterCode, input: join };
     const reading = yield* Deferred.make<void>();
     const signals = { waiting: () => Effect.as(Deferred.succeed(reading, undefined), null) };
-    const early = yield* session.evaluate(filter, signals);
+    const early = yield* runtime.evaluate(filter, signals);
     yield* Deferred.await(reading);
     yield* Deferred.succeed(gate, undefined);
-    assert.deepEqual(yield* session.result(join), { status: "succeeded", value: json(expected) });
-    const late = yield* session.evaluate(filter, signals);
+    assert.deepEqual(yield* runtime.result(join), { status: "succeeded", value: json(expected) });
+    const late = yield* runtime.evaluate(filter, signals);
     for (const id of [early, late]) {
-      assert.deepEqual(yield* session.result(id), {
+      assert.deepEqual(yield* runtime.result(id), {
         status: "succeeded",
         value: json(filtered),
       });
     }
-    assert.equal((yield* session.next(join)).chunk, `matched ${expected.length} issues\n`);
+    assert.equal((yield* runtime.next(join)).chunk, `matched ${expected.length} issues\n`);
     assert.equal(queries, 1);
-    const processes = (yield* session.list()).filter((x) => x.kind === "process");
+    const processes = (yield* runtime.list()).filter((x) => x.kind === "process");
     assert.deepEqual(
       processes.map((x) => x.label),
       ["python3"],
     );
   }
 
-  const session = yield* makeSession();
+  const runtime = yield* makeRuntime();
   for (const [output, code, expected] of [
     ["invalid", 0, "SyntaxError"],
     ['{"id":', 0, "SyntaxError"],
     ["[]", 7, []],
   ] as const) {
-    const id = yield* session.evaluate({
+    const id = yield* runtime.evaluate({
       input: { output, code, dir },
       code: `
         const p = await spawn({
@@ -116,7 +116,7 @@ const scenario = Effect.gen(function* () {
         return [status, await p.stdout.json().catch(e => e.name), await p.stderr.text()]
       `,
     });
-    assert.deepEqual(yield* session.result(id), {
+    assert.deepEqual(yield* runtime.result(id), {
       status: "succeeded",
       value: json([{ exitCode: code }, expected, ""]),
     });

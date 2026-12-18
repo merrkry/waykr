@@ -5,7 +5,7 @@ Use exec to inspect files, edit text with apply_patch and verify your work.`;
 
 const guide = String.raw`## Recursive Codemode
 
-An execution is a running or completed computation with an ID in this session. Each exec starts one by running your code as the body of an async function in a fresh QuickJS environment with standard JavaScript and the APIs listed below. Each script or process it starts gets its own ID. A later script can use any of them, even while they run.
+An execution is a running or completed computation with an ID in the current supervisor. Each exec starts one by running your code as the body of an async function in a fresh QuickJS environment with standard JavaScript and the APIs listed below. Each script or process it starts gets its own ID. A later script can use any of them, even while they run.
 
 ## Run a command
 
