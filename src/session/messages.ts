@@ -1,4 +1,18 @@
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, SystemMessage } from "@earendil-works/pi-ai";
+
+export function forkNotice(source: string, sequence: number, timestamp: number): SystemMessage {
+  // Providers with a single system prompt use the latest value of this section.
+  return {
+    role: "system",
+    timestamp,
+    content: "",
+    sections: {
+      fork:
+        `This session inherited the conversation from session ${source} through sequence ${sequence}. The original session can continue independently. ` +
+        "The fork copied no files or running work. Execution IDs in the inherited history belong to a different supervisor. Check the current workspace before relying on earlier observations.",
+    },
+  };
+}
 
 // Only keep what the conversation needs. Provider diagnostics, private thinking,
 // tool implementation details and nested calls belong to separate tracing.

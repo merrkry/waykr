@@ -5,6 +5,8 @@ import {
   fauxProvider,
   fauxThinking,
   fauxToolCall,
+  getCurrentSystemPrompt,
+  getSystemMessageText,
 } from "@earendil-works/pi-ai";
 import type { TranscriptContext, Message } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Fiber, FileSystem } from "effect";
@@ -267,8 +269,15 @@ const replay = Effect.fnUntraced(function* () {
   yield* Effect.promise(() => fork.prompt("search"));
   assert.deepEqual(
     restored.map((m) => m.role),
-    ["system", "user", "assistant", "toolResult", "assistant", "user"],
+    ["system", "user", "assistant", "toolResult", "assistant", "system", "user"],
   );
+  const notice = restored.at(-2);
+  assert.equal(notice?.role, "system");
+  const text = getSystemMessageText(notice);
+  assert.ok(text.includes(id));
+  assert.match(text, /execution IDs/i);
+  assert.match(text, /files/i);
+  assert.equal(result.filter((m) => m.role === "system").length, 2);
   assert.equal(blocks(restored)[0].id, previous);
   assert.equal(blocks(restored)[1].result.value, "only the length should be visible".length);
   assert.deepEqual(blocks(result).at(-1)?.result?.value, {
@@ -295,6 +304,36 @@ const replay = Effect.fnUntraced(function* () {
       { role: "user", n: 2 },
     ],
   );
+  const reopened = yield* makeHarness({ ...options, store, sessionId: branch });
+  let context: Array<Message> = [];
+  faux.setResponses([
+    ({ messages }) => {
+      context = messages.slice();
+      return reply("continued");
+    },
+  ]);
+  yield* Effect.promise(() => reopened.prompt("continue the fork"));
+  assert.deepEqual(
+    context.filter((m) => m.role === "system"),
+    [restored[0], notice],
+  );
+  const nested = yield* makeHarness({
+    ...options,
+    store,
+    sessionId: yield* store.fork(branch),
+    systemPrompt: "Nested prompt",
+  });
+  faux.setResponses([
+    ({ messages }) => {
+      context = messages.slice();
+      return reply("ok");
+    },
+  ]);
+  yield* Effect.promise(() => nested.prompt("continue again"));
+  const prompt = getCurrentSystemPrompt(context);
+  assert.match(prompt, /Nested prompt/);
+  assert.ok(prompt.includes(branch));
+  assert.ok(!prompt.includes(id));
 });
 
 const scenario = Effect.gen(function* () {

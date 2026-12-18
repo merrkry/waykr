@@ -1,6 +1,6 @@
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentOptions, AgentTool } from "@earendil-works/pi-agent-core";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, SystemMessage } from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Predicate } from "effect";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
@@ -111,14 +111,21 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       return submit(start, waitMs, signal);
     },
   };
-  // Pi keeps a replayed system message verbatim. Regenerate the tool declarations
-  // for the active provider, which may use a different wire format for exec.
-  const previous = session.messages.findLast((m) => m.role === "system");
+  // Regenerate the base prompt and tools for the active provider. Keep section
+  // updates at their original positions in the conversation.
+  let previous: SystemMessage | undefined;
+  const history: Array<Message> = [];
+  for (const message of session.messages) {
+    if (message.role === "system" && !message.sections) {
+      previous = message;
+    } else {
+      history.push(message);
+    }
+  }
   const prompt = typeof previous?.content === "string" ? previous.content : systemPrompt;
   const agent = new Agent({
     initialState: {
       model: options.model,
-      messages: session.messages.filter((m) => m.role !== "system"),
       systemPrompt: options.systemPrompt ?? prompt,
       tools: [exec],
     },
@@ -152,6 +159,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   if (current?.role === "system" && JSON.stringify(current) !== JSON.stringify(previous)) {
     yield* session.append(current);
   }
+  agent.state.messages = [...agent.state.messages, ...history];
   if (record) {
     for (const message of agent.state.messages) {
       yield* record(message);

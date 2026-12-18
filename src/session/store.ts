@@ -6,7 +6,7 @@ import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../execution/history.js";
-import { decodeMessage, encodeMessage } from "./messages.js";
+import { decodeMessage, encodeMessage, forkNotice } from "./messages.js";
 
 const tables = [
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -81,6 +81,10 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     }
     return row.sequence;
   });
+  const insert = (id: string, sequence: number, message: Message, transient = false) => sql`
+    INSERT INTO events (session_id, sequence, timestamp, role, transient, message)
+    VALUES (${id}, ${sequence}, ${message.timestamp}, ${message.role}, ${Number(transient)}, ${encodeMessage(message)})
+  `;
   const fork = (source: string, through?: number) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -90,11 +94,13 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           return yield* invalid("Invalid fork sequence");
         }
         const id = randomUUID();
-        yield* sql`INSERT INTO sessions VALUES (${id},${Date.now()},${source},${sequence})`;
+        const now = Date.now();
+        yield* sql`INSERT INTO sessions VALUES (${id},${now},${source},${sequence})`;
         yield* sql`
           INSERT INTO events SELECT ${id}, sequence, timestamp, role, transient, message
           FROM events WHERE session_id = ${source} AND sequence <= ${sequence}
         `;
+        yield* insert(id, sequence + 1, forkNotice(source, sequence, now));
         return id;
       }),
     );
@@ -124,10 +130,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
         // A competing writer cannot silently merge a different continuation.
         const append = Effect.fnUntraced(function* (message: Message, transient: boolean = false) {
           const next = sequence + 1;
-          yield* sql`
-            INSERT INTO events (session_id, sequence, timestamp, role, transient, message)
-            VALUES (${id}, ${next}, ${message.timestamp}, ${message.role}, ${Number(transient)}, ${encodeMessage(message)})
-          `;
+          yield* insert(id, next, message, transient);
           sequence = next;
         });
         return { id, messages, append, generation: allocated.generation };

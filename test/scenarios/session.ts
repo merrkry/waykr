@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getSystemMessageText } from "@earendil-works/pi-ai";
 import { Effect, FileSystem } from "effect";
 import { platform } from "../../src/platform.js";
 import { openSessionStore } from "../../src/session/store.js";
@@ -24,10 +25,12 @@ const scenario = Effect.gen(function* () {
   const reopened = yield* store.open(parent);
   const fork = yield* store.open(child);
   assert.notEqual(fork.id, parent);
-  assert.deepEqual(
-    fork.messages.map((m) => m.content),
-    ["first"],
-  );
+  assert.equal(fork.messages.length, 2);
+  assert.equal(fork.messages[0]?.content, "first");
+  const notice = fork.messages[1];
+  assert.equal(notice?.role, "system");
+  assert.ok(getSystemMessageText(notice).includes(parent));
+  assert.match(getSystemMessageText(notice), /through sequence 2\b/);
   assert.deepEqual(
     reopened.messages.map((m) => m.content),
     ["first", "later", "after fork"],
@@ -43,7 +46,8 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(yield* store.query(query, [child]), [
     { sequence: 1, body: "first", transient: 0 },
     { sequence: 2, body: "notice", transient: 1 },
-    { sequence: 3, body: "branch", transient: 0 },
+    { sequence: 3, body: notice.content, transient: 0 },
+    { sequence: 4, body: "branch", transient: 0 },
   ]);
   assert.deepEqual(yield* store.query("select count(*) as n from sessions"), [{ n: 2 }]);
   for (const sql of [

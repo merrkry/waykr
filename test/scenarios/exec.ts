@@ -57,6 +57,7 @@ const scenario = Effect.gen(function* () {
   assert.equal(tool?.name, "exec");
   assert.equal(tool.type, "custom");
   assert.match(JSON.stringify(requests[0]), /Keep the original prompt/);
+  assert.ok(JSON.stringify(requests[0]).includes(original.sessionId));
   assert.match(JSON.stringify(tool), /Send JavaScript directly/);
   assert.equal(tool.format.syntax, "lark");
   const input = requests[1]!.input;
