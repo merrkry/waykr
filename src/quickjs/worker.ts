@@ -1,4 +1,3 @@
-import { on } from "node:events";
 import { parentPort, workerData } from "node:worker_threads";
 import type { MessagePort } from "node:worker_threads";
 import { parseJson } from "../json.js";
@@ -123,57 +122,94 @@ async function run(port: MessagePort, { wasm, slots }: WorkerBootstrap) {
     }
   }
 
-  const incoming = on(port, "message");
-  async function* commands(): AsyncGenerator<HostCommand> {
-    for await (const [cmd] of incoming) {
-      yield cmd;
+  async function handleCommand(cmd: HostCommand) {
+    switch (cmd.type) {
+      case "start":
+        dropSession();
+        await runTurn(cmd.turnId, async () => {
+          session = await startVm(wasm, cmd.program, cmd.names, host);
+          return session.drain();
+        });
+        break;
+      case "restore":
+        dropSession();
+        await runTurn(cmd.turnId, async () => {
+          session = await restoreVm(wasm, cmd.parked, host);
+          return session.deliver(cmd.replies);
+        });
+        break;
+      case "deliver":
+        await runTurn(cmd.turnId, () => {
+          if (!session) {
+            throw new Error("Missing VM session for delivery");
+          }
+          return session.deliver(cmd.replies);
+        });
+        break;
+      case "evict": {
+        if (!session) {
+          throw new Error("Missing VM session to park");
+        }
+        const parked = session.park();
+        session = undefined;
+        post({ type: "parked", parked }, [parked.snapshot.memory.buffer]);
+        break;
+      }
+      case "drop":
+        dropSession();
+        post({ type: "dropped" });
+        break;
     }
   }
-  post({ type: "ready" });
-  try {
-    for await (const cmd of commands()) {
-      switch (cmd.type) {
-        case "start":
-          dropSession();
-          await runTurn(cmd.turnId, async () => {
-            session = await startVm(wasm, cmd.program, cmd.names, host);
-            return session.drain();
-          });
-          break;
-        case "restore":
-          dropSession();
-          await runTurn(cmd.turnId, async () => {
-            session = await restoreVm(wasm, cmd.parked, host);
-            return session.deliver(cmd.replies);
-          });
-          break;
-        case "deliver":
-          await runTurn(cmd.turnId, () => {
-            if (!session) {
-              throw new Error("Missing VM session for delivery");
-            }
-            return session.deliver(cmd.replies);
-          });
-          break;
-        case "evict": {
-          if (!session) {
-            throw new Error("Missing VM session to park");
-          }
-          const parked = session.park();
-          session = undefined;
-          post({ type: "parked", parked }, [parked.snapshot.memory.buffer]);
-          break;
-        }
-        case "drop":
-          dropSession();
-          post({ type: "dropped" });
-          break;
-      }
+
+  // Dispatch through a drained queue rather than an async generator so idle
+  // workers hold no stack frame referencing the previous command's payload.
+  const queue: Array<HostCommand> = [];
+  const fatal = Promise.withResolvers<never>();
+  let draining = false;
+  let failed = false;
+
+  function failWorker(error: unknown) {
+    if (failed) {
+      return;
     }
-  } finally {
+    failed = true;
+    queue.length = 0;
     dropSession();
     port.close();
+    fatal.reject(error);
   }
+
+  async function drainQueue() {
+    if (draining || failed) {
+      return;
+    }
+    draining = true;
+    try {
+      while (!failed) {
+        const next = queue.shift();
+        if (!next) {
+          break;
+        }
+        await handleCommand(next);
+      }
+    } catch (error) {
+      failWorker(error);
+    } finally {
+      draining = false;
+    }
+  }
+
+  port.on("message", (cmd: HostCommand) => {
+    if (failed) {
+      return;
+    }
+    queue.push(cmd);
+    void drainQueue();
+  });
+  port.once("messageerror", failWorker);
+  post({ type: "ready" });
+  await fatal.promise;
 }
 
 if (!parentPort) {

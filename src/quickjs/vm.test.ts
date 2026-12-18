@@ -311,13 +311,57 @@ it("drains after each delivered reply so race order, early exit, and heap reuse 
   });
 });
 
-it("does not grow WASM heap allocations across repeated park and restore cycles", async () => {
-  async function allocatedBytes(parked: ParkedVm) {
+it("does not charge pending call capacity when host dispatch throws", async () => {
+  const calls: Array<Call> = [];
+  let failNext = true;
+  const host = {
+    call(request: Call) {
+      if (failNext) {
+        failNext = false;
+        throw new RangeError("Serialization failed");
+      }
+      calls.push(request);
+    },
+    output() {},
+    interrupted: () => false,
+  };
+  const session = await startVm(
+    wasm,
+    {
+      code: `
+        const big = "x".repeat(9 * 1024 * 1024)
+        try { await go(big) } catch {}
+        const all = [go(big), ...Array.from({ length: 63 }, () => go())]
+        return (await Promise.all(all)).length
+      `,
+    },
+    ["go"],
+    host,
+  );
+  expect(await session.drain()).toEqual({ status: "suspended" });
+  expect(calls).toHaveLength(64);
+  const done = await session.deliver(calls.map((c) => ({ id: c.id, value: 1 })));
+  expect(done).toEqual({ status: "completed", value: 64 });
+});
+
+it("does not grow WASM heap allocations across repeated park and restore cycles or long output loops", async () => {
+  async function heapProfile(parked: ParkedVm) {
     const memory = parked.compressed
       ? new Uint8Array(zstdDecompressSync(parked.snapshot.memory))
       : parked.snapshot.memory;
     using vm = await QuickJS.restore({ ...parked.snapshot, memory }, { wasm });
-    return vm.getAllocatedSize();
+    const exports = vm._getExports();
+    const linearBytes = exports.memory.buffer.byteLength;
+    let freeBoxes = 0;
+    while (exports.memory.buffer.byteLength === linearBytes) {
+      exports.wasm_malloc(16);
+      freeBoxes++;
+    }
+    return {
+      linearBytes,
+      freeBoxes,
+      allocated: vm.getAllocatedSize(),
+    };
   }
 
   let callId = 0;
@@ -328,21 +372,51 @@ it("does not grow WASM heap allocations across repeated park and restore cycles"
     output() {},
     interrupted: () => false,
   };
-  let session = await startVm(wasm, { code: "for (;;) await go()" }, ["go"], host);
+
+  // A long single-turn output loop must not accumulate scoped handles in WASM memory.
+  const quiet = await startVm(
+    wasm,
+    { code: "await go()", memoryLimit: 2 * 1024 * 1024 },
+    ["go"],
+    host,
+  );
+  expect(await quiet.drain()).toEqual({ status: "suspended" });
+  const quietProfile = await heapProfile(quiet.park());
+
+  const noisy = await startVm(
+    wasm,
+    {
+      code: 'for (let i = 0; i < 100_000; i++) text(""); await go()',
+      memoryLimit: 2 * 1024 * 1024,
+    },
+    ["go"],
+    host,
+  );
+  expect(await noisy.drain()).toEqual({ status: "suspended" });
+  const noisyProfile = await heapProfile(noisy.park());
+  expect(noisyProfile.linearBytes).toBe(quietProfile.linearBytes);
+
+  // Repeated park/restore cycles must not leak WASM C-heap handle boxes or QuickJS heap.
+  let session = await startVm(
+    wasm,
+    { code: 'for (;;) { text("tick"); await go() }' },
+    ["go"],
+    host,
+  );
   expect(await session.drain()).toEqual({ status: "suspended" });
-  let after10 = 0;
-  let after110 = 0;
-  for (let i = 0; i <= 110; i++) {
+  let after10: Awaited<ReturnType<typeof heapProfile>> | undefined;
+  let after60: Awaited<ReturnType<typeof heapProfile>> | undefined;
+  for (let i = 0; i <= 60; i++) {
     const parked = session.park();
     if (i === 10) {
-      after10 = await allocatedBytes(parked);
+      after10 = await heapProfile(parked);
     }
-    if (i === 110) {
-      after110 = await allocatedBytes(parked);
+    if (i === 60) {
+      after60 = await heapProfile(parked);
     }
     session = await restoreVm(wasm, parked, host);
     expect(await session.deliver([{ id: callId, value: 1 }])).toEqual({ status: "suspended" });
   }
   session.dispose();
-  expect(after110).toBe(after10);
+  expect(after60).toEqual(after10);
 });

@@ -113,7 +113,7 @@ interface PendingState {
 }
 
 function makeCallHandler(
-  vm: QuickJS,
+  undefinedHandle: JSValueHandle,
   pending: Map<number, number>,
   state: PendingState,
   host: VmHost,
@@ -136,17 +136,18 @@ function makeCallHandler(
     if (!Number.isSafeInteger(id) || id < 1 || pending.has(id)) {
       throw new TypeError("Invalid host call ID");
     }
+    const name = nameHandle.toString();
+    host.call({ id, name, args: params });
     pending.set(id, bytes);
     state.bytes = total;
-    host.call({ id, name: nameHandle.toString(), args: params });
-    return vm.getUndefined();
+    return undefinedHandle;
   };
 }
 
-function makeOutputHandler(vm: QuickJS, host: VmHost) {
+function makeOutputHandler(undefinedHandle: JSValueHandle, host: VmHost) {
   return (value: JSValueHandle, kind?: JSValueHandle) => {
     host.output(value.toString(), kind?.toString() ?? "text");
-    return vm.getUndefined();
+    return undefinedHandle;
   };
 }
 
@@ -154,6 +155,7 @@ interface SessionInit {
   readonly vm: QuickJS;
   readonly main: JSValueHandle;
   readonly settle: JSValueHandle;
+  readonly undefinedHandle: JSValueHandle;
   readonly mainToken: number;
   readonly settleToken: number;
   readonly memoryLimit: number;
@@ -167,6 +169,7 @@ function makeSession({
   vm,
   main,
   settle,
+  undefinedHandle,
   mainToken,
   settleToken,
   memoryLimit,
@@ -177,6 +180,15 @@ function makeSession({
 }: SessionInit): VmSession {
   let disposed = false;
   let handlesDisposed = false;
+  let undefinedDisposed = false;
+
+  function disposeUndefined() {
+    if (undefinedDisposed) {
+      return;
+    }
+    undefinedDisposed = true;
+    undefinedHandle.dispose();
+  }
 
   function disposeHandles() {
     if (handlesDisposed) {
@@ -192,6 +204,7 @@ function makeSession({
       return;
     }
     disposed = true;
+    disposeUndefined();
     disposeHandles();
     vm.dispose();
   }
@@ -254,7 +267,6 @@ function makeSession({
         // Use scoped primitive handles rather than vm.undefined/true/false
         // singletons, whose WASM boxes would leak across repeated restores.
         vm.withScope(() => {
-          const recv = vm.getUndefined();
           if ("error" in reply) {
             const error = vm.newError(reply.error);
             if (reply.name) {
@@ -263,18 +275,24 @@ function makeSession({
             for (const [key, number] of Object.entries(reply.details ?? {})) {
               error.setProp(key, vm.newNumber(number));
             }
-            vm.callFunction(settle, recv, vm.newNumber(reply.id), vm.getFalse(), error);
+            vm.callFunction(settle, undefinedHandle, vm.newNumber(reply.id), vm.getFalse(), error);
             return;
           }
           const metadata = vm.newString(JSON.stringify(reply.value));
           if (!reply.bytes) {
-            vm.callFunction(settle, recv, vm.newNumber(reply.id), vm.getTrue(), metadata);
+            vm.callFunction(
+              settle,
+              undefinedHandle,
+              vm.newNumber(reply.id),
+              vm.getTrue(),
+              metadata,
+            );
             return;
           }
           const result = vm.newObject();
           result.setProp("metadata", metadata);
           result.setProp("bytes", vm.newArrayBuffer(reply.bytes));
-          vm.callFunction(settle, recv, vm.newNumber(reply.id), vm.getTrue(), result);
+          vm.callFunction(settle, undefinedHandle, vm.newNumber(reply.id), vm.getTrue(), result);
         });
       } catch (error) {
         const normalized = normalizeVmError(error);
@@ -291,9 +309,9 @@ function makeSession({
 
   function park(): ParkedVm {
     try {
-      // On restored VMs, the exported handle boxes already live in linear memory.
-      // Free the temporary imported handles before snapshotting so repeated parks
-      // do not accumulate handle boxes.
+      // Release session-owned handles before snapshotting: undefinedHandle is
+      // never exported, and restored VMs already keep their exported boxes in memory.
+      disposeUndefined();
       if (restored) {
         disposeHandles();
       }
@@ -338,13 +356,16 @@ export async function startVm(
   });
   const pending = new Map<number, number>();
   const state: PendingState = { bytes: 0 };
+  // Allocate one reusable undefined handle outside per-turn scopes so host callbacks
+  // never accumulate handles during long turns and park() can dispose it before snapshotting.
+  const undefinedHandle = vm.getUndefined();
   try {
     const { main, settle, mainToken, settleToken } = vm.withScope((scope) => {
-      const call = vm.newFunction("call", makeCallHandler(vm, pending, state, host));
-      const output = vm.newFunction("output", makeOutputHandler(vm, host));
+      const call = vm.newFunction("call", makeCallHandler(undefinedHandle, pending, state, host));
+      const output = vm.newFunction("output", makeOutputHandler(undefinedHandle, host));
       const handles = vm.callFunction(
         vm.evalCode(bootstrap),
-        vm.getUndefined(),
+        undefinedHandle,
         vm.newString(program.code),
         vm.newString(JSON.stringify(program.input ?? null)),
         vm.newString(JSON.stringify(names)),
@@ -364,6 +385,7 @@ export async function startVm(
       vm,
       main,
       settle,
+      undefinedHandle,
       mainToken,
       settleToken,
       memoryLimit,
@@ -374,6 +396,7 @@ export async function startVm(
     });
   } catch (error) {
     const normalized = normalizeVmError(error);
+    undefinedHandle.dispose();
     vm.dispose();
     throw normalized;
   }
@@ -401,15 +424,17 @@ export async function restoreVm(
   for (const bytes of pending.values()) {
     state.bytes += bytes;
   }
+  const undefinedHandle = vm.getUndefined();
   try {
-    vm.registerHostCallback("call", makeCallHandler(vm, pending, state, host));
-    vm.registerHostCallback("output", makeOutputHandler(vm, host));
+    vm.registerHostCallback("call", makeCallHandler(undefinedHandle, pending, state, host));
+    vm.registerHostCallback("output", makeOutputHandler(undefinedHandle, host));
     const main = vm.importHandle(parked.mainToken);
     const settle = vm.importHandle(parked.settleToken);
     return makeSession({
       vm,
       main,
       settle,
+      undefinedHandle,
       mainToken: parked.mainToken,
       settleToken: parked.settleToken,
       memoryLimit: parked.memoryLimit,
@@ -420,6 +445,7 @@ export async function restoreVm(
     });
   } catch (error) {
     const normalized = normalizeVmError(error);
+    undefinedHandle.dispose();
     vm.dispose();
     throw normalized;
   }

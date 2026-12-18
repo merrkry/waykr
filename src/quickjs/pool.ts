@@ -64,11 +64,15 @@ type ExecutionState =
   | { readonly status: "parked"; readonly parked: ParkedVm }
   | { readonly status: "done" };
 
+type OwnedReply =
+  | Extract<Reply, { error: string }>
+  | (Omit<Extract<Reply, { value: unknown }>, "bytes"> & { bytes?: Uint8Array<ArrayBuffer> });
+
 interface ExecutionEntry {
   readonly priority: PoolPriority;
   readonly onMessage: (message: ExecutionMessage) => void;
   state: ExecutionState;
-  pendingReplies: Array<Reply>;
+  pendingReplies: Array<OwnedReply>;
   readyForReplies: boolean;
   cancelling: PromiseWithResolvers<void> | undefined;
 }
@@ -146,7 +150,7 @@ function isPrepared(value: Program | PreparedProgram): value is PreparedProgram 
   return preparedBrand in value;
 }
 
-function cloneReply(reply: Reply): Reply {
+function cloneReply(reply: Reply): OwnedReply {
   if ("error" in reply) {
     return {
       ...reply,
@@ -158,6 +162,16 @@ function cloneReply(reply: Reply): Reply {
     value: cloneJson(reply.value),
     ...(reply.bytes && { bytes: new Uint8Array(reply.bytes) }),
   };
+}
+
+function replyBuffers(replies: ReadonlyArray<OwnedReply>): Array<ArrayBuffer> {
+  const buffers: Array<ArrayBuffer> = [];
+  for (const reply of replies) {
+    if ("value" in reply && reply.bytes) {
+      buffers.push(reply.bytes.buffer);
+    }
+  }
+  return buffers;
 }
 
 function releaseCredit(slots: Int32Array<SharedArrayBuffer>) {
@@ -442,7 +456,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       exec,
       (turnId) => ({
         command: { type: "restore", turnId, parked: work.parked, replies },
-        transfer: [work.parked.snapshot.memory.buffer],
+        transfer: [work.parked.snapshot.memory.buffer, ...replyBuffers(replies)],
       }),
       true,
     );
@@ -462,10 +476,14 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         return;
       }
       const replies = exec.pendingReplies.splice(0);
+      const transfer = replyBuffers(replies);
       startTurn(
         entry,
         exec,
-        (turnId) => ({ command: { type: "deliver", turnId, replies } }),
+        (turnId) => ({
+          command: { type: "deliver", turnId, replies },
+          ...(transfer.length > 0 && { transfer }),
+        }),
         false,
       );
       return;
@@ -612,6 +630,9 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     };
     workers.add(entry);
     worker.on("message", (message: WorkerMessage) => handleMessage(entry, message));
+    worker.once("messageerror", (error) => {
+      void terminateWorker(entry, String(error));
+    });
     worker.once("error", (error) => {
       void terminateWorker(entry, String(error));
     });
@@ -798,7 +819,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         if (exec.state.status === "done" || exec.cancelling) {
           return;
         }
-        let cloned: Reply;
+        let cloned: OwnedReply;
         try {
           cloned = cloneReply(reply);
         } catch (error) {

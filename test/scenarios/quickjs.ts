@@ -49,18 +49,19 @@ const waitUntil = (check: () => boolean, label: string, timeoutMs = 5000) =>
   });
 
 const poolScenario = Effect.gen(function* () {
-  const pool = yield* makeQuickJSPool({
+  // 1. Park 20 suspended scripts onto one warm worker and verify all resume cleanly.
+  //    Use a high overflowDelayMs here so ordinary host scheduling jitter cannot mask
+  //    single-worker multiplexing; overflow and shrinking are tested separately below.
+  const singleWorkerPool = yield* makeQuickJSPool({
     warmWorkers: 1,
     parkDelayMs: 15,
-    overflowDelayMs: 15,
+    overflowDelayMs: 5000,
     idleShrinkMs: 50,
   });
-
-  // 1. Park 20 suspended scripts onto one warm worker and verify all resume cleanly.
   const waiters: Array<() => void> = [];
   const tasks = Array.from({ length: 20 }, (_, i) =>
     submitPoolTask(
-      pool,
+      singleWorkerPool,
       { code: "return (await gate()) + input", input: i },
       ["gate"],
       (req, reply) => {
@@ -68,9 +69,12 @@ const poolScenario = Effect.gen(function* () {
       },
     ),
   );
-  yield* waitUntil(() => waiters.length === 20 && pool.stats().parked === 20, "20 parked scripts");
-  assert.equal(pool.stats().workers, 1);
-  assert.equal(pool.stats().busy, 0);
+  yield* waitUntil(
+    () => waiters.length === 20 && singleWorkerPool.stats().parked === 20,
+    "20 parked scripts",
+  );
+  assert.equal(singleWorkerPool.stats().workers, 1);
+  assert.equal(singleWorkerPool.stats().busy, 0);
   for (const wake of waiters) {
     wake();
   }
@@ -79,7 +83,21 @@ const poolScenario = Effect.gen(function* () {
     results.map((r) => (r.type === "complete" ? r.value : r)),
     Array.from({ length: 20 }, (_, i) => 100 + i),
   );
-  assert.deepEqual(pool.stats(), { workers: 1, busy: 0, holding: 0, parked: 0, queued: 0 });
+  assert.deepEqual(singleWorkerPool.stats(), {
+    workers: 1,
+    busy: 0,
+    holding: 0,
+    parked: 0,
+    queued: 0,
+  });
+  yield* singleWorkerPool.shutdown;
+
+  const pool = yield* makeQuickJSPool({
+    warmWorkers: 1,
+    parkDelayMs: 15,
+    overflowDelayMs: 15,
+    idleShrinkMs: 50,
+  });
 
   // 2. Hostile CPU and output loops overflow to dedicated workers without blocking
   //    unrelated or previously parked scripts, then shrink back after cancellation.
@@ -267,6 +285,18 @@ const scenario = Effect.gen(function* () {
     },
   );
   assert.deepEqual(yield* runtime.result(isolated), { status: "succeeded", value: json([1, 2]) });
+
+  // Worker message deserialization errors (e.g. deeply nested results) fail cleanly
+  // instead of stranding the worker or execution.
+  const deep = yield* runtime.evaluate({
+    code: "let a = 1; for (let i = 0; i < 4000; i++) a = [a]; return a",
+  });
+  const deepOutcome = yield* runtime.result(deep);
+  assert.ok(deepOutcome.status === "failed" || deepOutcome.status === "succeeded");
+  assert.deepEqual(yield* runtime.result(yield* runtime.evaluate({ code: "return 9" })), {
+    status: "succeeded",
+    value: json(9),
+  });
 
   // Non-cloneable host replies fail the execution cleanly and leave workers reusable.
   for (const broken of [
