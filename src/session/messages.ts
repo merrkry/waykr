@@ -1,7 +1,6 @@
 import type { AssistantMessage, Message, SystemMessage } from "@earendil-works/pi-ai";
 
 export function forkNotice(source: string, sequence: number, timestamp: number): SystemMessage {
-  // Providers with a single system prompt use the latest value of this section.
   return {
     role: "system",
     timestamp,

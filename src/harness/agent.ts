@@ -133,6 +133,26 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     ...(options.getApiKey && { getApiKey: options.getApiKey }),
     steeringMode: "all",
     toolExecution: "parallel",
+    convertToLlm(messages) {
+      // Pi folds system updates into the prefix on providers without inline
+      // support. Adapt only the outgoing request so history keeps the real role.
+      if (
+        compat &&
+        "supportsMidConvoSystemMessages" in compat &&
+        compat.supportsMidConvoSystemMessages
+      ) {
+        return messages;
+      }
+      return messages.map((message): Message =>
+        message.role === "system" && message.sections?.fork
+          ? {
+              role: "user",
+              content: `[Waykr fork notice] ${message.sections.fork}`,
+              timestamp: message.timestamp,
+            }
+          : message,
+      );
+    },
     async transformContext(messages) {
       batch = newBatch();
       if (agent.hasQueuedMessages()) {

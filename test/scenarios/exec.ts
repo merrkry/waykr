@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createModels } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { Effect } from "effect";
 import { makeHarness } from "../../src/harness/agent.js";
 import { platform } from "../../src/platform.js";
@@ -22,7 +23,48 @@ function response(input?: string) {
   });
 }
 
+const forkPrefix = Effect.fnUntraced(function* () {
+  const models = createModels();
+  models.setProvider(opencodeGoProvider());
+  const model = models.getModel("opencode-go", "deepseek-v4.1-flash")!;
+  const requests: Array<{ messages: Array<unknown>; tools: Array<unknown> }> = [];
+  const options = {
+    model,
+    getApiKey: () => "test",
+    streamFn: (m, context, options) =>
+      models.streamSimple(m, context, {
+        ...options,
+        fetch: async (_, init) => {
+          requests.push(JSON.parse(String(init?.body)));
+          const chunk = {
+            choices: [
+              { index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+            ],
+          };
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+            headers: { "content-type": "text/event-stream" },
+          });
+        },
+      }),
+  } satisfies Parameters<typeof makeHarness>[0];
+  const parent = yield* makeHarness(options);
+  yield* Effect.promise(() => parent.prompt("remember this"));
+  const id = yield* parent.store.fork(parent.sessionId);
+  yield* Effect.promise(() => parent.prompt("parent only"));
+  const child = yield* makeHarness({ ...options, store: parent.store, sessionId: id });
+  yield* Effect.promise(() => child.prompt("child only"));
+  const [, original, fork] = requests;
+  assert.ok(original && fork);
+  const prefix = original.messages.slice(0, -1);
+  assert.equal(prefix.length, 3);
+  assert.deepEqual(fork.tools, original.tools);
+  assert.deepEqual(fork.messages.slice(0, -2), prefix);
+  assert.ok(JSON.stringify(fork.messages.at(-2)).includes(parent.sessionId));
+  assert.match(JSON.stringify(fork.messages.at(-1)), /child only/);
+});
+
 const scenario = Effect.gen(function* () {
+  yield* forkPrefix();
   const models = createModels();
   models.setProvider(openaiProvider());
   const model = models.getModel("openai", "gpt-5.2")!;
@@ -30,7 +72,7 @@ const scenario = Effect.gen(function* () {
     '// @exec: {"management":true,"waitMs":3000}\r\nreturn `patch is ${typeof apply_patch}`';
   const requests: Array<{
     tools: Array<{ name: string; type: string; format: { syntax: string } }>;
-    input: Array<{ type: string; input?: string; output?: string }>;
+    input: Array<{ type: string; role?: string; input?: string; output?: string }>;
   }> = [];
   const original = yield* makeHarness({
     model: { ...model, compat: { supportsOpenAIGrammarTools: false } },
@@ -40,7 +82,7 @@ const scenario = Effect.gen(function* () {
   const h = yield* makeHarness({
     store: original.store,
     sessionId: yield* original.store.fork(original.sessionId),
-    model,
+    model: { ...model, compat: { ...model.compat, supportsMidConvoSystemMessages: true } },
     getApiKey: () => "test",
     streamFn: (m, context, options) =>
       models.streamSimple(m, context, {
@@ -57,7 +99,9 @@ const scenario = Effect.gen(function* () {
   assert.equal(tool?.name, "exec");
   assert.equal(tool.type, "custom");
   assert.match(JSON.stringify(requests[0]), /Keep the original prompt/);
-  assert.ok(JSON.stringify(requests[0]).includes(original.sessionId));
+  const notice = requests[0]!.input.at(-2);
+  assert.ok(notice?.role === "system" || notice?.role === "developer");
+  assert.ok(JSON.stringify(notice).includes(original.sessionId));
   assert.match(JSON.stringify(tool), /Send JavaScript directly/);
   assert.equal(tool.format.syntax, "lark");
   const input = requests[1]!.input;

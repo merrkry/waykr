@@ -6,7 +6,6 @@ import {
   fauxThinking,
   fauxToolCall,
   getCurrentSystemPrompt,
-  getSystemMessageText,
 } from "@earendil-works/pi-ai";
 import type { TranscriptContext, Message } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Fiber, FileSystem } from "effect";
@@ -269,15 +268,16 @@ const replay = Effect.fnUntraced(function* () {
   yield* Effect.promise(() => fork.prompt("search"));
   assert.deepEqual(
     restored.map((m) => m.role),
-    ["system", "user", "assistant", "toolResult", "assistant", "system", "user"],
+    ["system", "user", "assistant", "toolResult", "assistant", "user", "user"],
   );
   const notice = restored.at(-2);
-  assert.equal(notice?.role, "system");
-  const text = getSystemMessageText(notice);
+  assert.ok(notice && typeof notice.content === "string");
+  const text = notice.content;
+  assert.match(text, /^\[Waykr fork notice\]/);
   assert.ok(text.includes(id));
   assert.match(text, /execution IDs/i);
   assert.match(text, /files/i);
-  assert.equal(result.filter((m) => m.role === "system").length, 2);
+  assert.deepEqual(result.slice(0, restored.length), restored);
   assert.equal(blocks(restored)[0].id, previous);
   assert.equal(blocks(restored)[1].result.value, "only the length should be visible".length);
   assert.deepEqual(blocks(result).at(-1)?.result?.value, {
@@ -313,10 +313,9 @@ const replay = Effect.fnUntraced(function* () {
     },
   ]);
   yield* Effect.promise(() => reopened.prompt("continue the fork"));
-  assert.deepEqual(
-    context.filter((m) => m.role === "system"),
-    [restored[0], notice],
-  );
+  assert.deepEqual(context.slice(0, restored.length), restored);
+  assert.equal(context.filter((m) => m.content === text).length, 1);
+  const inherited = context.slice(1);
   const nested = yield* makeHarness({
     ...options,
     store,
@@ -330,10 +329,10 @@ const replay = Effect.fnUntraced(function* () {
     },
   ]);
   yield* Effect.promise(() => nested.prompt("continue again"));
-  const prompt = getCurrentSystemPrompt(context);
-  assert.match(prompt, /Nested prompt/);
-  assert.ok(prompt.includes(branch));
-  assert.ok(!prompt.includes(id));
+  assert.equal(getCurrentSystemPrompt(context), "Nested prompt");
+  assert.deepEqual(context.slice(1, 1 + inherited.length), inherited);
+  assert.equal(context.filter((m) => m.content === text).length, 1);
+  assert.ok(JSON.stringify(context.at(-2)).includes(branch));
 });
 
 const scenario = Effect.gen(function* () {
