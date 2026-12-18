@@ -331,17 +331,60 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* freshRuntime.result(badInput)).status, "failed");
   yield* freshRuntime.shutdown;
 
-  // Management work runs promptly even when all normal slots are occupied by CPU loops
-  // or when a holding VM retains a large heap that is slow to snapshot.
+  // Management work runs promptly even when all normal slots are actively occupied
+  // by CPU loops, and normal work does not serialize behind a burst of CPU loops.
   const saturated = yield* makeRuntime({ limits: { maxRunning: 8, managementTimeoutMs: 250 } });
   yield* saturated.result(yield* saturated.evaluate({ code: "return 1" }));
+  let startedLoops = 0;
+  const allLoopsStarted = yield* Deferred.make<void>();
   for (let i = 0; i < 8; i++) {
-    yield* saturated.evaluate({ code: "while (true) {}" });
+    yield* saturated.evaluate(
+      { code: "mark(); while (true) {}" },
+      {
+        mark: () =>
+          Effect.sync(() => {
+            if (++startedLoops === 8) {
+              Deferred.doneUnsafe(allLoopsStarted, Effect.void);
+            }
+            return null;
+          }),
+      },
+    );
   }
-  yield* Effect.sleep("10 millis");
+  yield* Deferred.await(allLoopsStarted);
   const managed = yield* saturated.manage("return 42");
   assert.deepEqual(yield* saturated.result(managed), { status: "succeeded", value: json(42) });
   yield* saturated.shutdown;
+
+  const burst = yield* makeRuntime({ limits: { maxRunning: 16 } });
+  yield* burst.result(yield* burst.evaluate({ code: "return 1" }));
+  let burstStarted = 0;
+  const allBurstStarted = yield* Deferred.make<void>();
+  const burstLoops: Array<number> = [];
+  for (let i = 0; i < 8; i++) {
+    burstLoops.push(
+      yield* burst.evaluate(
+        { code: "mark(); while (true) {}" },
+        {
+          mark: () =>
+            Effect.sync(() => {
+              if (++burstStarted === 8) {
+                Deferred.doneUnsafe(allBurstStarted, Effect.void);
+              }
+              return null;
+            }),
+        },
+      ),
+    );
+  }
+  const behindBurst = yield* burst.evaluate({ code: "return 42" });
+  assert.deepEqual(yield* burst.result(behindBurst), { status: "succeeded", value: json(42) });
+  yield* Deferred.await(allBurstStarted);
+  for (const id of burstLoops) {
+    yield* burst.cancel(id);
+    assert.deepEqual(yield* burst.result(id), { status: "cancelled" });
+  }
+  yield* burst.shutdown;
 
   const heavyHold = yield* makeRuntime({ limits: { managementTimeoutMs: 120 } });
   const held = yield* Deferred.make<void>();
@@ -385,6 +428,31 @@ const scenario = Effect.gen(function* () {
       assert.equal(events[0], "exit");
     } finally {
       process.off("worker", onWorker);
+    }
+
+    // Cancelling while a worker is already terminating from messageerror still waits for exit.
+    const raceEvents: Array<string> = [];
+    const raceRuntime = yield* makeRuntime();
+    let raceId = 0;
+    const onRaceWorker = (w: { once(event: "exit" | "messageerror", fn: () => void): void }) => {
+      w.once("exit", () => raceEvents.push("exit"));
+      w.once("messageerror", () => {
+        raceEvents.push("messageerror");
+        Effect.runFork(raceRuntime.cancel(raceId));
+      });
+    };
+    process.on("worker", onRaceWorker);
+    try {
+      raceId = yield* raceRuntime.evaluate({
+        code: "let a = 1; for (let i = 0; i < 4000; i++) a = [a]; return a",
+      });
+      const raceOutcome = yield* raceRuntime.result(raceId);
+      raceEvents.push(raceOutcome.status);
+      yield* raceRuntime.shutdown;
+      assert.equal(raceEvents[0], "messageerror");
+      assert.equal(raceEvents[1], "exit");
+    } finally {
+      process.off("worker", onRaceWorker);
     }
   }
 

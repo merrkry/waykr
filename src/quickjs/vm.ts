@@ -39,11 +39,6 @@ export interface VmHost {
   interrupted: () => boolean;
 }
 
-interface Bridge extends VmHost {
-  names: Array<string>;
-  replies: AsyncIterator<Reply>;
-}
-
 // The guest encodes JSON as a string, leaving numbers for bare execution handles.
 export class ExecutionReference {
   constructor(readonly id: number) {}
@@ -211,7 +206,10 @@ function makeSession({
 
   async function drainStep(): Promise<VmTurnOutcome | undefined> {
     try {
-      vm.withScope(() => vm.executePendingJobs());
+      // Do not wrap guest execution in vm.withScope(): QuickJS-WASI tracks
+      // handles created during caught host exceptions on the active scope until
+      // it exits even after disposing them individually.
+      vm.executePendingJobs();
       if (main.promiseState === 0) {
         return undefined;
       }
@@ -360,27 +358,27 @@ export async function startVm(
   // never accumulate handles during long turns and park() can dispose it before snapshotting.
   const undefinedHandle = vm.getUndefined();
   try {
-    const { main, settle, mainToken, settleToken } = vm.withScope((scope) => {
-      const call = vm.newFunction("call", makeCallHandler(undefinedHandle, pending, state, host));
-      const output = vm.newFunction("output", makeOutputHandler(undefinedHandle, host));
-      const handles = vm.callFunction(
-        vm.evalCode(bootstrap),
-        undefinedHandle,
-        vm.newString(program.code),
-        vm.newString(JSON.stringify(program.input ?? null)),
-        vm.newString(JSON.stringify(names)),
-        call,
-        output,
-      );
-      const main = scope.escape(handles.getProp("main"));
-      const settle = scope.escape(handles.getProp("settle"));
-      return {
-        main,
-        settle,
-        mainToken: vm.exportHandle(main),
-        settleToken: vm.exportHandle(settle),
-      };
-    });
+    // Use explicit per-handle disposal rather than vm.withScope() so guest code
+    // executing synchronously during bootstrap runs with no active handle scope.
+    using bootstrapFn = vm.evalCode(bootstrap);
+    using codeHandle = vm.newString(program.code);
+    using inputHandle = vm.newString(JSON.stringify(program.input ?? null));
+    using namesHandle = vm.newString(JSON.stringify(names));
+    using call = vm.newFunction("call", makeCallHandler(undefinedHandle, pending, state, host));
+    using output = vm.newFunction("output", makeOutputHandler(undefinedHandle, host));
+    using handles = vm.callFunction(
+      bootstrapFn,
+      undefinedHandle,
+      codeHandle,
+      inputHandle,
+      namesHandle,
+      call,
+      output,
+    );
+    const main = handles.getProp("main");
+    const settle = handles.getProp("settle");
+    const mainToken = vm.exportHandle(main);
+    const settleToken = vm.exportHandle(settle);
     return makeSession({
       vm,
       main,
@@ -448,29 +446,5 @@ export async function restoreVm(
     undefinedHandle.dispose();
     vm.dispose();
     throw normalized;
-  }
-}
-
-export async function runVm(
-  wasm: WebAssembly.Module,
-  program: Program,
-  host: Bridge,
-): Promise<VmValue> {
-  const session = await startVm(wasm, program, host.names, host);
-  try {
-    let outcome = await session.drain();
-    while (outcome.status === "suspended") {
-      const response = await host.replies.next();
-      if (response.done) {
-        throw new Error("Host disconnected");
-      }
-      outcome = await session.deliver([response.value]);
-    }
-    if (outcome.status === "failed") {
-      throw outcome.error;
-    }
-    return outcome.value;
-  } finally {
-    session.dispose();
   }
 }

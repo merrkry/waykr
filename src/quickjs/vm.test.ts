@@ -1,8 +1,33 @@
 import { zstdDecompressSync } from "node:zlib";
 import { QuickJS } from "quickjs-wasi";
 import { expect, it } from "vitest";
-import { ExecutionReference, loadWasm, restoreVm, runVm, startVm } from "./vm.js";
-import type { Call, ParkedVm, Reply } from "./vm.js";
+import { ExecutionReference, loadWasm, restoreVm, startVm } from "./vm.js";
+import type { Call, ParkedVm, Program, Reply, VmHost, VmValue } from "./vm.js";
+
+interface Bridge extends VmHost {
+  names: Array<string>;
+  replies: AsyncIterator<Reply>;
+}
+
+async function runVm(wasm: WebAssembly.Module, program: Program, host: Bridge): Promise<VmValue> {
+  const session = await startVm(wasm, program, host.names, host);
+  try {
+    let outcome = await session.drain();
+    while (outcome.status === "suspended") {
+      const response = await host.replies.next();
+      if (response.done) {
+        throw new Error("Host disconnected");
+      }
+      outcome = await session.deliver([response.value]);
+    }
+    if (outcome.status === "failed") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  } finally {
+    session.dispose();
+  }
+}
 
 const wasm = await loadWasm();
 const noCalls = () => ({
@@ -373,7 +398,8 @@ it("does not grow WASM heap allocations across repeated park and restore cycles 
     interrupted: () => false,
   };
 
-  // A long single-turn output loop must not accumulate scoped handles in WASM memory.
+  // A long single-turn output loop (including caught host errors) must not
+  // accumulate handles in WASM memory or on an enclosing handle scope.
   const quiet = await startVm(
     wasm,
     { code: "await go()", memoryLimit: 2 * 1024 * 1024 },
@@ -395,6 +421,24 @@ it("does not grow WASM heap allocations across repeated park and restore cycles 
   expect(await noisy.drain()).toEqual({ status: "suspended" });
   const noisyProfile = await heapProfile(noisy.park());
   expect(noisyProfile.linearBytes).toBe(quietProfile.linearBytes);
+
+  const errorLoop = await startVm(
+    wasm,
+    {
+      code: 'for (let i = 0; i < 20_000; i++) { try { text("x") } catch {} } await go()',
+      memoryLimit: 2 * 1024 * 1024,
+    },
+    ["go"],
+    {
+      ...host,
+      output() {
+        throw new RangeError("Output rejected");
+      },
+    },
+  );
+  expect(await errorLoop.drain()).toEqual({ status: "suspended" });
+  const errorProfile = await heapProfile(errorLoop.park());
+  expect(errorProfile.linearBytes).toBe(quietProfile.linearBytes);
 
   // Repeated park/restore cycles must not leak WASM C-heap handle boxes or QuickJS heap.
   let session = await startVm(

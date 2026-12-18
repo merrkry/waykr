@@ -722,9 +722,14 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     //    so fast ~1.5 ms snapshots finish on the same worker while CPU loops or
     //    slow large-heap evictions trigger overflow after overflowDelayMs.
     let minBlockedMs = Infinity;
+    let blockedWorkers = 0;
     for (const w of workers) {
       if (isAttached(w.state)) {
-        minBlockedMs = Math.min(minBlockedMs, now - w.state.since);
+        const blockedMs = now - w.state.since;
+        minBlockedMs = Math.min(minBlockedMs, blockedMs);
+        if (blockedMs >= config.overflowDelayMs) {
+          blockedWorkers++;
+        }
       }
     }
     const remaining = Math.min(
@@ -732,7 +737,15 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       config.overflowDelayMs - queue.headWaitMs(now),
     );
     if (remaining <= 0) {
-      spawnWorker();
+      // First overflow spawns a single worker so one blocker behind fast tasks
+      // never over-spawns; once multiple workers are simultaneously blocked,
+      // ramp in parallel so CPU bursts do not serialize worker startups.
+      const target = Math.min(queue.normalCount, blockedWorkers <= 1 ? 1 : blockedWorkers * 2);
+      for (let i = 0; i < target; i++) {
+        if (!spawnWorker()) {
+          return;
+        }
+      }
       return;
     }
     overflowTimer = setTimeout(
@@ -807,7 +820,11 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         case "dropping":
           armCancelGrace(entry);
           break;
-        default:
+        case "dead":
+          // terminateWorker already owns settling exec once entry.exited resolves.
+          break;
+        case "booting":
+        case "empty":
           finishExecution(exec);
           break;
       }
