@@ -1,6 +1,8 @@
 import type { Schema } from "effect";
 import type { Call, Program } from "./vm.js";
 
+export const notificationBytes = 32 * 1024;
+
 export interface WorkerInput {
   wasm: WebAssembly.Module;
   program: Program;

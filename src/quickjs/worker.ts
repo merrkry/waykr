@@ -2,6 +2,7 @@ import { on } from "node:events";
 import { parentPort, workerData } from "node:worker_threads";
 import type { MessagePort } from "node:worker_threads";
 import { parseJson } from "../json.js";
+import { notificationBytes } from "./protocol.js";
 import type { Message, WorkerInput } from "./protocol.js";
 import { ExecutionReference, runVm } from "./vm.js";
 import type { Reply } from "./vm.js";
@@ -32,8 +33,8 @@ async function run(port: MessagePort, { wasm, program, names, slots }: WorkerInp
       interrupted: () => Atomics.load(slots, 0) < 0,
       output(text, kind) {
         if (kind === "notify") {
-          if (Buffer.byteLength(text) > 4096) {
-            throw new RangeError("Notification exceeds 4096 bytes");
+          if (Buffer.byteLength(text) > notificationBytes) {
+            throw new RangeError("Notification exceeds 32 KiB");
           }
           reserve();
           post({ type: "notify", message: text });

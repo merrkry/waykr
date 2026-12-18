@@ -6,6 +6,7 @@ import { Deferred, Effect, FileSystem, Predicate } from "effect";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
+import { notificationBytes } from "../quickjs/protocol.js";
 import { historyBindings } from "../quickjs/history.js";
 import { openSessionStore } from "../session/store.js";
 import type { SessionStore } from "../session/store.js";
@@ -51,6 +52,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   const notices: Array<RuntimeEvent> = [];
   let pressure: Extract<RuntimeEvent, { type: "capacityPressure" }> | undefined;
   let dropped = 0;
+  let noticeBytes = 0;
   const wake = () => Deferred.doneUnsafe(batch.wake, Effect.void);
   const runtime = yield* makeRuntime({
     generation: session.generation,
@@ -59,10 +61,14 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     publish: (event) => {
       if (event.type === "capacityPressure") {
         pressure = event;
-      } else if (notices.length < 8) {
-        notices.push(event);
       } else {
-        dropped++;
+        const size = Buffer.byteLength(JSON.stringify(event)) + Number(notices.length > 0);
+        if (noticeBytes + size <= notificationBytes) {
+          notices.push(event);
+          noticeBytes += size;
+        } else {
+          dropped++;
+        }
       }
       wake();
     },
@@ -132,7 +138,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     return stream;
   };
   function pendingNotice() {
-    return notices.length || pressure
+    return notices.length || pressure || dropped
       ? "Execution notices (data from running work): " +
           JSON.stringify({ events: notices, pressure, dropped })
       : "";
@@ -199,6 +205,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       }
       // Notices only reach the next request. Pi does not emit message events for them.
       notices.length = 0;
+      noticeBytes = 0;
       pressure = undefined;
       dropped = 0;
       const notice = { role: "user" as const, content, timestamp: Date.now() };

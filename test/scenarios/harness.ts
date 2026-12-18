@@ -353,14 +353,27 @@ const scenario = Effect.gen(function* () {
   };
   const prompt = (s: string) => Effect.promise(() => h.prompt(s));
 
-  const note = yield* h.runtime.evaluate({ code: 'notify("idle message")' });
+  const note = yield* h.runtime.evaluate({
+    code: `
+      for (let i = 0; i < 12; i++) notify("idle message " + i)
+      notify("long " + "x".repeat(5000))
+      notify("escaped " + "\\u0000".repeat(6000))
+      notify("after overflow")
+    `,
+  });
   yield* h.runtime.result(note);
   assert.equal(faux.state.callCount, 0);
   faux.setResponses([capture, capture]);
   yield* prompt("next");
   yield* prompt("later");
   assert.equal(requests[0]?.[0]?.content, "Custom prompt");
-  assert.match(JSON.stringify(requests[0]), /idle message/);
+  const notices = requests[0]?.at(-1)?.content;
+  assert.ok(typeof notices === "string");
+  assert.match(notices, /idle message 11/);
+  assert.match(notices, /long x{5000}/);
+  assert.doesNotMatch(notices, /escaped /);
+  assert.match(notices, /after overflow/);
+  assert.match(notices, /"dropped":1/);
   assert.doesNotMatch(JSON.stringify(requests[1]), /idle message/);
 
   const fs = yield* FileSystem.FileSystem;
