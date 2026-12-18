@@ -1,4 +1,4 @@
-import type { AgentOptions } from "@earendil-works/pi-agent-core";
+import type { Generate } from "./provider.js";
 import { contentText, getSystemMessageText, normalizeContext } from "@earendil-works/pi-ai";
 import type { Api, Message, Model, UserMessage } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
@@ -85,12 +85,13 @@ function recentStart(entries: Array<ConversationEntry>, target: number) {
   return userStart ?? start;
 }
 
-interface Options extends Pick<AgentOptions, "streamFn" | "getApiKey"> {
+interface Options {
+  generate: Generate;
   model: Model<Api>;
 }
 
 // Use the same input estimate and safety margin as Pi's streamSimple adapters.
-function room(model: Model<Api>, messages: Array<Message>, notice: string) {
+export function room(model: Model<Api>, messages: Array<Message>, notice: string) {
   const context = normalizeContext({
     messages: notice
       ? [...messages, { role: "user", timestamp: Date.now(), content: notice }]
@@ -104,7 +105,6 @@ export async function compact(
   context: SessionContext,
   messages: Array<Message>,
   pendingNotice: () => string,
-  signal?: AbortSignal,
   force = false,
 ): Promise<Compaction | undefined> {
   const { model } = options;
@@ -121,13 +121,13 @@ export async function compact(
   const last = entries[start - 1];
   if (!first || !last || start === entries.length || !initial) {
     // A soft target must not reject an otherwise usable first request.
-    if (!force && available === 1 && model.maxTokens > 1) {
+    if (!force && room(model, messages, "") === 1 && model.maxTokens > 1) {
       throw new Error("No generation space left for the initial context and latest input");
     }
     return;
   }
   const maxTokens = Math.min(8192, model.maxTokens, Math.floor(window / 8));
-  const summary = await summarize(options, entries.slice(0, start), compaction, maxTokens, signal);
+  const summary = await summarize(options, entries.slice(0, start), compaction, maxTokens);
   const event: Compaction = {
     role: "compaction",
     timestamp: Date.now(),
@@ -136,7 +136,7 @@ export async function compact(
     summary,
   };
   const replaced = [initial, summaryMessage(event), ...entries.slice(start).map((e) => e.message)];
-  if (room(model, replaced, pendingNotice()) === 1 && model.maxTokens > 1) {
+  if (room(model, replaced, "") === 1 && model.maxTokens > 1) {
     throw new Error("Compacted conversation leaves no generation space");
   }
   return event;
@@ -156,7 +156,6 @@ async function summarize(
   entries: Array<ConversationEntry>,
   previous: Compaction | undefined,
   maxTokens: number,
-  signal?: AbortSignal,
 ) {
   const { model } = options;
   let summary = previous?.summary;
@@ -203,7 +202,7 @@ async function summarize(
       if (!text) {
         throw new Error("No space for additional history in the summary request");
       }
-      const result = await requestSummary(options, header + text, maxTokens, signal);
+      const result = await requestSummary(options, header + text, maxTokens);
       if (result !== undefined) {
         summary = result;
         offset = end === index ? offset + text.length : 0;
@@ -226,23 +225,9 @@ async function summarize(
   return summary;
 }
 
-async function requestSummary(
-  options: Options,
-  content: string,
-  maxTokens: number,
-  signal?: AbortSignal,
-) {
+async function requestSummary(options: Options, content: string, maxTokens: number) {
   const { model } = options;
-  signal?.throwIfAborted();
-  const apiKey = await options.getApiKey?.(model.provider);
-  signal?.throwIfAborted();
-  const stream = await options.streamFn(model, summaryContext(content), {
-    ...(apiKey && { apiKey }),
-    ...(signal && { signal }),
-    maxTokens,
-  });
-  const reply = await stream.result();
-  signal?.throwIfAborted();
+  const reply = await options.generate(summaryContext(content), maxTokens);
   if (reply.stopReason === "error" && isContextOverflow(reply, model.contextWindow)) {
     return;
   }

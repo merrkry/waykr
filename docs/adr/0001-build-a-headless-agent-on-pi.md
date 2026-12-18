@@ -12,13 +12,14 @@ An editor can provide its own interface for several agents. An application may c
 ## Considered options
 
 - Extend Pi's coding agent. This gives us a ready-made interactive application and ties integration to its session and tool lifecycle.
-- Build a headless agent from Pi libraries. This leaves Waykr in control of how a client interacts with ongoing work.
+- Use Pi's agent loop and model adapters. The loop retains every message until the current run finishes, even when the next request uses a compacted history.
+- Use Pi's model adapters with a Waykr loop. Waykr can release old messages after compaction and stop waiting for an unresponsive provider.
 - Implement the model integrations and agent loop ourselves. This gives us control over both at the cost of maintaining provider support.
 
 ## Decision outcome
 
-Build a headless agent with a programmatic session API first. Use [Pi](https://github.com/earendil-works/pi#packages) for model access through `pi-ai` and the agent loop through `pi-agent-core`. Expose the same agent to editors through the Agent Client Protocol (ACP). Applications can embed it directly.
+Build a headless agent with a programmatic session API first. Use [Pi](https://github.com/earendil-works/pi#packages) for model access through `pi-ai` and implement the agent loop in Waykr. Expose the same agent to editors through the Agent Client Protocol (ACP). Applications can embed it directly.
 
 ## Consequences
 
-Pi handles provider integrations and the agent loop. Waykr manages sessions, supplies tools and maintains the ACP adapter. Editors and other clients provide the user interface.
+Pi handles provider integrations. Waykr owns the active context, tool scheduling, interruption and recovery from context overflow. The loop derives each request from the current [session context](0006-assemble-and-reuse-model-context.md). The [supervisor](0004-give-each-agent-its-own-supervisor.md) can keep executions alive across runs.

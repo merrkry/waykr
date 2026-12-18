@@ -159,17 +159,7 @@ const help = new Map(
   ]),
 );
 
-export interface ApiQuery {
-  type: "apiQuery";
-  executionId: number;
-  timestamp: number;
-  query: string;
-  matched: boolean;
-}
-
-export type RecordQuery = (event: ApiQuery) => Effect.Effect<void, Error>;
-
-export function apiBinding(executionId: number, record?: RecordQuery) {
+export function apiBinding() {
   return binding(
     Schema.Tuple([Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256)))]),
     ([query = ""]) => {
@@ -180,19 +170,7 @@ export function apiBinding(executionId: number, record?: RecordQuery) {
         .toLowerCase();
       const match = key ? help.get(name) : index;
       const answer = match ?? "No matching built-in. Try one of these names.\n" + index;
-      if (!record) {
-        return Effect.succeed(answer);
-      }
-      return Effect.as(
-        record({
-          type: "apiQuery",
-          executionId,
-          timestamp: Date.now(),
-          query,
-          matched: match !== undefined,
-        }),
-        answer,
-      );
+      return Effect.succeed(answer);
     },
   );
 }

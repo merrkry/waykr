@@ -21,16 +21,16 @@ const estimatedImageTokens = estimateTextAndImageContentTokens([
 const textBudget = 32 * 1024;
 // Leave enough room to identify each outstanding call and tell the model how
 // to resume it. A batch with more calls than fit still needs one reply per ID.
-const continuationBytes = 256;
+export const continuationBytes = 256;
 
-export function newBatch(contextWindow: number): Batch {
+export function newBatch(contextWindow: number, tokens = contextWindow): Batch {
   return {
     wake: Deferred.makeUnsafe(),
-    bytes: textBudget,
+    bytes: Math.min(textBudget, Math.max(continuationBytes, tokens * 3)),
     pending: 0,
     imageBytes: maxImageBytes,
     // Small compressed files still consume context when the model sees them.
-    imageTokens: Math.max(estimatedImageTokens, Math.floor(contextWindow / 4)),
+    imageTokens: Math.min(tokens, Math.max(estimatedImageTokens, Math.floor(contextWindow / 4))),
   };
 }
 
@@ -106,6 +106,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
     const append = (data: unknown) => {
       const text = JSON.stringify(data);
       batch.bytes -= Buffer.byteLength(text);
+      batch.imageTokens -= estimateTextAndImageContentTokens([{ type: "text", text }]);
       content.push({ type: "text", text });
     };
     const visited = new Set<number>();
@@ -202,6 +203,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
         if (image) {
           batch.imageBytes -= image.data.length;
           batch.imageTokens -= estimatedImageTokens;
+          batch.bytes = Math.min(batch.bytes, batch.imageTokens * 3);
           content.push({
             type: "image",
             mimeType: image.mimeType,
@@ -234,7 +236,6 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
       }
       break;
     }
-    batch.pending--;
     return { content, details: { root, id } };
   });
 }

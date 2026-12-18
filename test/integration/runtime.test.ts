@@ -15,6 +15,7 @@ for (const scenario of [
   "management",
   "harness",
   "compaction",
+  "loop",
   "exec",
   "patch",
   "environment",

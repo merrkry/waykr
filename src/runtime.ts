@@ -8,7 +8,6 @@ import { processTools } from "./quickjs/process.js";
 import { makeLocalEnvironment } from "./environment.js";
 import type { Environment } from "./environment.js";
 import { apiBinding } from "./quickjs/api.js";
-import type { RecordQuery } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
 import type { Command, ProcessExecution } from "./process/backend.js";
 import { binding, quickjs } from "./quickjs/backend.js";
@@ -85,7 +84,6 @@ interface RuntimeOptions {
   environment?: Environment | undefined;
   limits?: Limits | undefined;
   publish?: Publish;
-  recordQuery?: RecordQuery | undefined;
 }
 
 export const makeRuntime = Effect.fn("makeRuntime")(function* ({
@@ -93,7 +91,6 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   limits = {},
   generation = 0,
   publish = () => {},
-  recordQuery,
 }: RuntimeOptions = {}) {
   const target = environment ?? (yield* makeLocalEnvironment());
   const host = yield* makeHost(target, limits, publish, generation);
@@ -108,7 +105,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
         return {
           ...extra,
           apply_patch: binding(Schema.Tuple([Schema.String]), ([patch]) => target.patch(patch)),
-          api: apiBinding(id, recordQuery),
+          api: apiBinding(),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
         };
@@ -125,11 +122,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const manage = (code: string) =>
     host.start(
       code,
-      quickjs(
-        { code },
-        (id) => ({ ...managementBindings(host), api: apiBinding(id, recordQuery) }),
-        notify,
-      ),
+      quickjs({ code }, () => ({ ...managementBindings(host), api: apiBinding() }), notify),
       "management",
     );
   return { ...host, evaluate, manage };

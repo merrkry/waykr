@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { Message, TranscriptContext } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
-import type { StreamFn } from "@earendil-works/pi-agent-core";
+import type { StreamFn } from "../../src/harness/provider.js";
 import { Deferred, Effect, Fiber } from "effect";
 import { makeHarness } from "../../src/harness/agent.js";
 import { platform } from "../../src/platform.js";
@@ -53,7 +53,7 @@ const scenario = Effect.gen(function* () {
     reply("Reviewed both results. Do not deploy [2]."),
     reply("continued"),
   ]);
-  const run = yield* Effect.forkChild(Effect.promise(() => h.prompt(old)));
+  const run = yield* Effect.forkChild(Effect.promise(() => h.run(old)));
   yield* Effect.promise(() => started.promise);
   assert.equal((yield* h.runtime.observe(job)).status, "running");
   const notify = yield* h.runtime.evaluate({ code: 'notify("arrived during summary")' });
@@ -81,7 +81,7 @@ const scenario = Effect.gen(function* () {
   assert.match(contentText(first.at(-1)!.content), /arrived during summary/);
   assert.deepEqual(getCurrentTools(first), getCurrentTools(requests[0]!.messages));
 
-  yield* Effect.promise(() => h.prompt("next"));
+  yield* Effect.promise(() => h.run("next"));
   assert.equal(requests.length, 5);
   assert.equal(h.cacheStats().requests, 5);
   const update = contentText(requests[3]!.messages.at(-1)!.content);
@@ -108,7 +108,7 @@ const scenario = Effect.gen(function* () {
   );
   assert.deepEqual(
     yield* store.query(
-      "SELECT json_extract(message,'$.content[0].text') AS original FROM events WHERE sequence=2",
+      "SELECT json_extract(message,'$.content') AS original FROM events WHERE sequence=2",
     ),
     [{ original: old }],
   );
@@ -126,7 +126,7 @@ const scenario = Effect.gen(function* () {
   for (const id of [sessionId, child]) {
     const resumed = yield* makeHarness({ ...options, store, sessionId: id });
     faux.appendResponses([reply("ok")]);
-    yield* Effect.promise(() => resumed.prompt("resume"));
+    yield* Effect.promise(() => resumed.run("resume"));
     const replay = requests.at(-1)!.messages;
     assert.deepEqual(replay.slice(0, 3), second);
     assert.equal(contentText(replay[3]!.content), "continued");
@@ -141,30 +141,21 @@ const scenario = Effect.gen(function* () {
 const failure = Effect.gen(function* () {
   const { faux, options, requests } = provider();
   const h = yield* makeHarness(options);
-  const failures: Array<string> = [];
-  h.subscribe((event) => {
-    if (
-      event.type === "message_end" &&
-      event.message.role === "assistant" &&
-      event.message.errorMessage
-    ) {
-      failures.push(event.message.errorMessage);
-    }
-  });
   faux.setResponses([
     reply("y".repeat(1000)),
     reply("partial", { stopReason: "length" }),
     reply("recovered"),
     reply("ok"),
   ]);
-  yield* Effect.promise(() => h.prompt(old));
+  yield* Effect.promise(() => h.run(old));
   // A failed summary must leave pending notices queued for the retry.
   const notification = yield* h.runtime.evaluate({ code: 'notify("ready" + "n".repeat(4000))' });
   yield* h.runtime.result(notification);
-  yield* Effect.promise(() => h.prompt("continue"));
-  assert.match(failures[0] ?? "", /Compaction failed: length/);
+  const result = yield* Effect.promise(() => h.run("continue"));
+  assert.equal(result.reason, "compaction_error");
+  assert.match(result.error, /Compaction failed: length/);
   assert.equal((yield* h.store.open(h.sessionId)).context.compaction, undefined);
-  yield* Effect.promise(() => h.prompt("retry"));
+  yield* Effect.promise(() => h.run("retry"));
   assert.match(contentText(requests[2]!.messages.at(-1)!.content), /Never deploy/);
   assert.match(contentText(requests[3]!.messages[1]!.content), /recovered/);
   assert.match(contentText(requests[3]!.messages.at(-1)!.content), /ready/);
@@ -194,14 +185,14 @@ const interrupted = Effect.gen(function* () {
     reply("complete"),
     reply("ok"),
   ]);
-  const run = yield* Effect.forkChild(Effect.promise(() => h.prompt("continue")));
+  const run = yield* Effect.forkChild(Effect.promise(() => h.run("continue")));
   yield* Effect.promise(() => stopped.promise);
   h.abort();
   yield* Fiber.join(run);
   assert.equal((yield* store.open(source.id)).context.compaction, undefined);
   assert.match(contentText(requests[1]!.messages.at(-1)!.content), /first pass[\s\S]*second/);
-  yield* Effect.promise(() => h.prompt("retry"));
-  assert.equal(h.cacheStats().requests, 5);
+  yield* Effect.promise(() => h.run("retry"));
+  assert.equal(h.cacheStats().requests, 4);
   assert.match(contentText(requests[4]!.messages[1]!.content), /complete/);
   assert.deepEqual(yield* store.query("SELECT count(*) AS n FROM events WHERE role='compaction'"), [
     { n: 1 },
@@ -212,18 +203,10 @@ const rejected = () => reply([], { stopReason: "error", errorMessage: "prompt is
 const overflow = Effect.gen(function* () {
   const { faux, options, requests } = provider();
   const h = yield* makeHarness(options);
-  const errors: Array<string> = [];
   let runs = 0;
   h.subscribe((event) => {
-    if (event.type === "tool_execution_start") {
+    if (event.type === "tool_start") {
       runs++;
-    }
-    if (
-      event.type === "message_end" &&
-      event.message.role === "assistant" &&
-      event.message.errorMessage
-    ) {
-      errors.push(event.message.errorMessage);
     }
   });
   faux.setResponses([
@@ -236,9 +219,9 @@ const overflow = Effect.gen(function* () {
     rejected(),
     reply("partial", { stopReason: "error", errorMessage: "prompt is too long" }),
   ]);
-  yield* Effect.promise(() => h.prompt("start"));
+  assert.equal((yield* Effect.promise(() => h.run("start"))).reason, "completed");
   assert.equal(runs, 1);
-  assert.deepEqual(errors, []);
+
   assert.equal(requests.length, 4);
   const retry = requests[3]!.messages;
   assert.match(contentText(retry[1]!.content), /sequences 2 through 2/);
@@ -247,12 +230,16 @@ const overflow = Effect.gen(function* () {
   assert.deepEqual(yield* h.store.query("SELECT count(*) AS n FROM events WHERE transient=1"), [
     { n: 1 },
   ]);
-  yield* Effect.promise(() => h.prompt("continue"));
+  assert.deepEqual(yield* Effect.promise(() => h.run("continue")), {
+    reason: "provider_error",
+    error: "prompt is too long",
+  });
   assert.equal(requests.length, 7);
-  assert.deepEqual(errors, ["prompt is too long"]);
-  yield* Effect.promise(() => h.prompt("partial"));
+  assert.deepEqual(yield* Effect.promise(() => h.run("partial")), {
+    reason: "provider_error",
+    error: "prompt is too long",
+  });
   assert.equal(requests.length, 8);
-  assert.deepEqual(errors, ["prompt is too long", "prompt is too long"]);
 });
 
 const oversized = Effect.gen(function* () {
@@ -263,7 +250,7 @@ const oversized = Effect.gen(function* () {
   yield* source.append({ role: "user", timestamp: 1, content: long });
   const h = yield* makeHarness({ ...options, store, sessionId: source.id });
   faux.setResponses([rejected(), reply("first fragment"), reply("complete"), reply("ok")]);
-  yield* Effect.promise(() => h.prompt("next"));
+  yield* Effect.promise(() => h.run("next"));
   assert.equal(requests.length, 4);
   const pieces = requests.slice(1, 3).map((ctx) => {
     assert.equal(clampMaxTokensToContext(options.model, ctx, 2048), 2048);

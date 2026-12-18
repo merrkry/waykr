@@ -56,12 +56,12 @@ const forkRequests = Effect.fnUntraced(function* () {
       }),
   } satisfies Parameters<typeof makeHarness>[0];
   const parent = yield* makeHarness(options);
-  yield* Effect.promise(() => parent.prompt("remember this"));
+  yield* Effect.promise(() => parent.run("remember this"));
   const id = yield* parent.store.fork(parent.sessionId);
-  yield* Effect.promise(() => parent.prompt("parent only"));
+  yield* Effect.promise(() => parent.run("parent only"));
   const child = yield* makeHarness({ ...options, store: parent.store, sessionId: id });
   assert.equal(child.cacheStats().requests, 0);
-  yield* Effect.promise(() => child.prompt("child only"));
+  yield* Effect.promise(() => child.run("child only"));
   assert.equal(parent.cacheStats().requests, 2);
   assert.equal(parent.cacheStats().hitRate, 0.4);
   const stats = child.cacheStats();
@@ -119,7 +119,7 @@ const scenario = Effect.gen(function* () {
         },
       }),
   });
-  yield* Effect.promise(() => h.prompt("Inspect the management slot"));
+  yield* Effect.promise(() => h.run("Inspect the management slot"));
   assert.equal(requests.length, 2);
   const [tool] = requests[0]!.tools;
   assert.equal(tool?.name, "exec");

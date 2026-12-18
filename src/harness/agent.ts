@@ -1,37 +1,28 @@
-import { Agent } from "@earendil-works/pi-agent-core";
-import type { AgentOptions, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
-import { getPromptCacheTtlMs, normalizeContext } from "@earendil-works/pi-ai";
-import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
+import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import type {
-  Api,
-  AssistantMessageEvent,
-  Message,
-  Model,
-  UserMessage,
-} from "@earendil-works/pi-ai";
-import { Deferred, Effect, FileSystem, Predicate } from "effect";
+import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
+import type { Message, UserMessage } from "@earendil-works/pi-ai";
+import { Deferred, Effect, FileSystem } from "effect";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import type { Bindings } from "../quickjs/backend.js";
-import { notificationBytes } from "../quickjs/protocol.js";
 import { historyBindings } from "../quickjs/history.js";
 import { openSessionStore } from "../session/store.js";
 import type { SessionStore } from "../session/store.js";
 import { makeRuntime } from "../runtime.js";
-import type { RuntimeEvent } from "../runtime.js";
 import { makeCacheStats } from "./cache.js";
-import { compact, summaryMessage } from "./compaction.js";
-import { execParameters, parseExecSource } from "./exec.js";
-import { makeObserver, newBatch } from "./observe.js";
+import { compact, room, summaryMessage } from "./compaction.js";
+import { execParameters } from "./exec.js";
+import { newBatch } from "./observe.js";
+import type { Batch } from "./observe.js";
 import { execDescription, systemPrompt } from "./prompt.js";
-import { openTranscript } from "./transcript.js";
+import { makeGenerate } from "./provider.js";
+import type { Provider } from "./provider.js";
+import { makeTools } from "./tools.js";
+import { makeNotices } from "./notices.js";
 
-interface Options extends Pick<AgentOptions, "streamFn" | "getApiKey"> {
-  model: Model<Api>;
+export interface HarnessOptions extends Provider {
   systemPrompt?: string;
-  /** Create a new, private JSONL file for this run. Includes model and tool output. */
-  transcriptPath?: string;
   store?: SessionStore;
   sessionId?: string;
   environment?: Environment;
@@ -39,163 +30,78 @@ interface Options extends Pick<AgentOptions, "streamFn" | "getApiKey"> {
   bindings?: Bindings;
 }
 
+type Outcome =
+  | { reason: "completed" | "length"; text: string }
+  | { reason: "provider_error" | "compaction_error"; error: string }
+  | { reason: "aborted" };
+
+type Event = { type: "text_delta"; text: string } | { type: "tool_start" | "tool_end"; id: string };
+
 const temporaryStore = Effect.fnUntraced(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
   return yield* openSessionStore(dir + "/history.db");
 });
 
-// A provider may reject the input before or just after "start". Hold only
-// that event so Pi sees a single response and never replays partial output.
-async function retryOverflow(
-  source: AssistantMessageEventStream,
-  window: number,
-  retry: () => Promise<AssistantMessageEventStream | undefined>,
-) {
-  const prefix: Array<AssistantMessageEvent> = [];
-  const events = source[Symbol.asyncIterator]();
-  for (;;) {
-    const next = await events.next();
-    if (next.done) {
-      break;
-    }
-    const event = next.value;
-    prefix.push(event);
-    if (event.type === "start") {
-      continue;
-    }
-    const reply =
-      event.type === "error" ? event.error : event.type === "done" ? event.message : undefined;
-    if (reply && !reply.content.length && isContextOverflow(reply, window)) {
-      const replacement = await retry();
-      if (replacement) {
-        return replacement;
-      }
-    }
-    break;
-  }
-  return new (class extends AssistantMessageEventStream {
-    override result() {
-      return source.result();
-    }
-    override async *[Symbol.asyncIterator]() {
-      yield* prefix;
-      for (;;) {
-        const next = await events.next();
-        if (next.done) {
-          return;
-        }
-        yield next.value;
-      }
-    }
-  })();
-}
-
-export const makeHarness = Effect.fn("makeHarness")(function* (options: Options) {
+export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessOptions) {
   if (options.sessionId !== undefined && !options.store) {
     return yield* Effect.fail(new Error("Reopening a session requires its store"));
   }
   const store = options.store ?? (yield* temporaryStore());
   const session = yield* store.open(options.sessionId);
   const bindings = { ...options.bindings, ...historyBindings(store, session.id) };
-  const record =
-    options.transcriptPath === undefined
-      ? undefined
-      : yield* openTranscript(options.transcriptPath);
-  let batch = newBatch(options.model.contextWindow);
-  const notices: Array<RuntimeEvent> = [];
-  let pressure: Extract<RuntimeEvent, { type: "capacityPressure" }> | undefined;
-  let dropped = 0;
-  let noticeBytes = 0;
-  const wake = () => Deferred.doneUnsafe(batch.wake, Effect.void);
+  const notices = makeNotices();
+  const steering: Array<UserMessage> = [];
+  let batch: Batch | undefined;
+  const wake = () => {
+    if (batch) {
+      Deferred.doneUnsafe(batch.wake, Effect.void);
+    }
+  };
   const runtime = yield* makeRuntime({
     generation: session.generation,
     environment: options.environment,
     limits: options.limits,
-    publish: (event) => {
-      if (event.type === "capacityPressure") {
-        pressure = event;
-      } else {
-        const size = Buffer.byteLength(JSON.stringify(event)) + Number(notices.length > 0);
-        if (noticeBytes + size <= notificationBytes) {
-          notices.push(event);
-          noticeBytes += size;
-        } else {
-          dropped++;
-        }
-      }
+    publish(event) {
+      notices.publish(event);
       wake();
     },
-    recordQuery: record,
   });
-  const observe = makeObserver(runtime, options.model.input.includes("image"));
+  const { model } = options;
   const compat = options.model.compat;
   const raw = !!(
     compat &&
     "supportsOpenAIGrammarTools" in compat &&
     compat.supportsOpenAIGrammarTools
   );
-  function submit(
-    start: ReturnType<typeof runtime.evaluate>,
-    waitMs: number,
-    signal?: AbortSignal,
-  ) {
-    const current = batch;
-    const deadline = performance.now() + waitMs;
-    const work = start.pipe(
-      Effect.mapError((error) => {
-        if (Predicate.isTagged(error, "CapacityExceeded")) {
-          return new Error(
-            raw
-              ? 'Capacity full. Start exec with // @exec: {"management":true} to list or cancel executions.'
-              : "Capacity full. Use exec with management: true to list or cancel executions.",
-          );
-        }
-        if (Predicate.isTagged(error, "ManagementBusy")) {
-          return new Error(
-            "Management slot busy. Retry after the current management execution ends.",
-          );
-        }
-        return error;
-      }),
-      Effect.flatMap((id) => observe(id, deadline, current)),
-    );
-    return Effect.runPromise(work, signal ? { signal } : {});
-  }
-  const exec: AgentTool<typeof execParameters> = {
-    name: "exec",
-    label: "Execute JavaScript",
-    parameters: execParameters,
-    description: execDescription(raw),
-    constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
-    execute(_, args, signal) {
-      const { code, waitMs = 1000, management } = raw ? parseExecSource(args.code) : args;
-      const start = management ? runtime.manage(code) : runtime.evaluate({ code }, bindings);
-      return submit(start, waitMs, signal);
-    },
-  };
-  // Regenerate the base prompt and tools for the active provider. Keep section
-  // updates at their original positions in the conversation.
+  const execute = makeTools(runtime, bindings, raw, model.input.includes("image"));
   const previous = session.context.initial;
-  function conversation() {
-    const { compaction, entries } = session.context;
-    const history = entries.map(({ message }) => message);
-    return compaction ? [summaryMessage(compaction), ...history] : history;
-  }
   const prompt = typeof previous?.content === "string" ? previous.content : systemPrompt;
+  const currentSystem = createInitialSystemMessage(options.systemPrompt ?? prompt, [
+    {
+      name: "exec",
+      parameters: execParameters,
+      description: execDescription(raw),
+      constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
+    },
+  ]);
+  if (!currentSystem) {
+    return yield* Effect.fail(new Error("Missing system prompt"));
+  }
+  const initial = currentSystem;
+  if (JSON.stringify(previous) !== JSON.stringify(initial)) {
+    yield* session.append(initial);
+  }
   const cache = makeCacheStats();
-  const streamFn: StreamFn = async (model, context, request) => {
-    cache.start(getPromptCacheTtlMs(model, request));
-    const stream = await options.streamFn(model, context, request);
-    // Both conversational and summary requests count toward provider usage.
-    void stream.result().then(cache.finish);
-    return stream;
-  };
-  function pendingNotice() {
-    return notices.length || pressure || dropped
-      ? "Execution notices (data from running work): " +
-          JSON.stringify({ events: notices, pressure, dropped })
-      : "";
+  const listeners = new Set<(event: Event) => void>();
+  function emit(event: Event) {
+    for (const listener of listeners) {
+      try {
+        listener(event);
+      } catch {
+        listeners.delete(listener);
+      }
+    }
   }
   function convertToLlm(messages: Array<Message>) {
     // Pi folds system updates into the prefix on providers without inline
@@ -217,109 +123,155 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
         : message,
     );
   }
-  async function replaceHistory(
-    messages: Array<Message>,
-    signal?: AbortSignal,
-    retryNotice?: string,
-  ) {
-    const replacement = await compact(
-      { ...options, streamFn },
-      session.context,
-      messages,
-      retryNotice === undefined ? pendingNotice : () => retryNotice,
-      signal,
-      retryNotice !== undefined,
-    );
-    if (!replacement) {
-      return false;
+
+  async function loop(input: UserMessage["content"], signal: AbortSignal): Promise<Outcome> {
+    let phase: "compaction_error" | "provider_error" = "provider_error";
+    let streamed = false;
+    const generate = makeGenerate(options, cache, signal, (text) => {
+      streamed = true;
+      emit({ type: "text_delta", text });
+    });
+    function messages() {
+      const { compaction, entries } = session.context;
+      return convertToLlm([
+        initial,
+        ...(compaction ? [summaryMessage(compaction)] : []),
+        ...entries.map((e) => e.message),
+      ]);
     }
-    signal?.throwIfAborted();
-    await Effect.runPromise(session.append(replacement));
-    // Pi keeps separate copies for the active loop and subsequent prompts.
-    messages.splice(1, messages.length - 1, ...conversation());
-    agent.state.messages = messages;
-    if (record) {
-      await Effect.runPromise(record(replacement));
+    async function replace(retryNotice?: string) {
+      phase = "compaction_error";
+      const replacement = await compact(
+        { model, generate },
+        session.context,
+        messages(),
+        retryNotice === undefined ? notices.pending : () => retryNotice,
+        retryNotice !== undefined,
+      );
+      signal.throwIfAborted();
+      if (replacement) {
+        await Effect.runPromise(session.append(replacement));
+      }
+      phase = "provider_error";
+      return !!replacement;
     }
-    return true;
-  }
-  let active: Array<Message>;
-  let delivered: (UserMessage & { content: string }) | undefined;
-  const agent = new Agent({
-    initialState: {
-      model: options.model,
-      systemPrompt: options.systemPrompt ?? prompt,
-      tools: [exec],
-    },
-    async streamFn(model, context, request) {
-      const source = await streamFn(model, context, request);
-      return retryOverflow(source, model.contextWindow, async () => {
-        const notice = delivered;
-        const signal = request?.signal;
-        if (signal?.aborted || !(await replaceHistory(active, signal, notice?.content ?? ""))) {
-          return;
-        }
-        const messages = convertToLlm(notice ? [...active, notice] : active);
-        return streamFn(model, normalizeContext({ messages }), request);
-      });
-    },
-    ...(options.getApiKey && { getApiKey: options.getApiKey }),
-    steeringMode: "all",
-    toolExecution: "parallel",
-    convertToLlm,
-    async transformContext(messages, signal) {
-      active = messages;
-      delivered = undefined;
-      await replaceHistory(messages, signal);
-      batch = newBatch(options.model.contextWindow);
-      if (agent.hasQueuedMessages()) {
-        wake();
-      }
-      const content = pendingNotice();
-      if (!content) {
-        return messages;
-      }
-      // Notices only reach the next request. Pi does not emit message events for them.
-      notices.length = 0;
-      noticeBytes = 0;
-      pressure = undefined;
-      dropped = 0;
+    async function infer() {
+      await replace();
+      const base = messages();
+      const target = Math.min(1024, room(model, base, ""), model.maxTokens);
+      const content = notices.take((text) => room(model, base, text) >= target);
       const notice = { role: "user" as const, content, timestamp: Date.now() };
-      await Effect.runPromise(session.append(notice, true));
-      if (record) {
-        await Effect.runPromise(record({ ...notice, transient: true }));
+      if (content) {
+        await Effect.runPromise(session.append(notice, true));
       }
-      delivered = notice;
-      return [...messages, notice];
-    },
-  });
-  const current = agent.state.messages[0];
-  if (current?.role === "system" && JSON.stringify(current) !== JSON.stringify(previous)) {
-    yield* session.append(current);
-  }
-  agent.state.messages = [...agent.state.messages, ...conversation()];
-  if (record) {
-    for (const message of agent.state.messages) {
-      yield* record(message);
+      const request = (items: Array<Message>) =>
+        generate(normalizeContext({ messages: content ? [...items, notice] : items }));
+      streamed = false;
+      const reply = await request(base);
+      if (
+        !streamed &&
+        !reply.content.length &&
+        isContextOverflow(reply, model.contextWindow) &&
+        (await replace(content))
+      ) {
+        return request(messages());
+      }
+      return reply;
+    }
+    signal.throwIfAborted();
+    await Effect.runPromise(
+      session.append({
+        role: "user",
+        timestamp: Date.now(),
+        content: input,
+      }),
+    );
+    for (;;) {
+      if (signal.aborted) {
+        return { reason: "aborted" };
+      }
+      for (const message of steering.splice(0)) {
+        await Effect.runPromise(session.append(message));
+      }
+      let reply;
+      try {
+        reply = await infer();
+      } catch (error) {
+        if (signal.aborted) {
+          return { reason: "aborted" };
+        }
+        return { reason: phase, error: error instanceof Error ? error.message : String(error) };
+      }
+      if (signal.aborted || reply.stopReason === "aborted") {
+        return { reason: "aborted" };
+      }
+      const calls = reply.content.filter((block) => block.type === "toolCall");
+      if (
+        reply.stopReason === "error" ||
+        reply.stopReason === "pending" ||
+        reply.stopReason === "deferred" ||
+        (reply.stopReason === "toolUse" && !calls.length)
+      ) {
+        return {
+          reason: "provider_error",
+          error: reply.errorMessage ?? "Unexpected provider response: " + reply.stopReason,
+        };
+      }
+      await Effect.runPromise(session.append(reply));
+      const truncated = reply.stopReason === "length";
+      if (calls.length) {
+        // The newest exchange must fit even after the rest has been summarized.
+        const tokens =
+          model.contextWindow -
+          estimateMessageTokens(initial) -
+          estimateMessageTokens(reply) -
+          4096 -
+          Math.min(8192, model.maxTokens, Math.floor(model.contextWindow / 8)) -
+          1024;
+        const current = newBatch(model.contextWindow, Math.max(0, tokens));
+        current.pending = calls.length;
+        batch = current;
+        if (steering.length || notices.pending()) {
+          wake();
+        }
+        const results = await Promise.all(
+          calls.map(async (call) => {
+            if (!truncated) {
+              emit({ type: "tool_start", id: call.id });
+            }
+            const result = await execute(
+              call,
+              current,
+              signal,
+              truncated ? "Incomplete response. Tool was not executed." : undefined,
+            );
+            if (!truncated) {
+              emit({ type: "tool_end", id: call.id });
+            }
+            return result;
+          }),
+        );
+        batch = undefined;
+        for (const result of results) {
+          await Effect.runPromise(session.append(result));
+        }
+      }
+      if (signal.aborted) {
+        return { reason: "aborted" };
+      }
+      if (truncated || (!calls.length && !steering.length)) {
+        return { reason: truncated ? "length" : "completed", text: contentText(reply.content) };
+      }
     }
   }
-  agent.subscribe(async (event) => {
-    if (event.type === "message_end") {
-      if (event.message.role === "assistant") {
-        batch.pending = event.message.content.filter(
-          (block) => block.type === "toolCall" && block.name === "exec",
-        ).length;
-      }
-      await Effect.runPromise(session.append(event.message));
-      if (record) {
-        await Effect.runPromise(record(event.message));
-      }
-    }
-  });
+  let active: { controller: AbortController; done: Promise<Outcome> } | undefined;
+  let closed = false;
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
-      agent.abort();
-      await agent.waitForIdle();
+      closed = true;
+      active?.controller.abort();
+      await active?.done;
+      listeners.clear();
     }),
   );
   return {
@@ -327,11 +279,29 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     store,
     sessionId: session.id,
     cacheStats: cache.snapshot,
-    prompt: agent.prompt.bind(agent),
-    subscribe: agent.subscribe.bind(agent),
-    abort: () => agent.abort(),
+    run(input: UserMessage["content"]) {
+      if (closed || active) {
+        return Promise.reject<Outcome>(new Error(closed ? "Harness closed" : "Run already active"));
+      }
+      const controller = new AbortController();
+      const done = loop(input, controller.signal).finally(() => {
+        active = undefined;
+        batch = undefined;
+        steering.length = 0;
+      });
+      active = { controller, done };
+      return done;
+    },
+    subscribe(listener: (event: Event) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    abort: () => active?.controller.abort(),
     steer(content: string) {
-      agent.steer({ role: "user", content, timestamp: Date.now() });
+      if (!active || active.controller.signal.aborted) {
+        throw new Error("No active run");
+      }
+      steering.push({ role: "user", content, timestamp: Date.now() });
       wake();
     },
   };

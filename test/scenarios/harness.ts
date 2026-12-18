@@ -44,8 +44,6 @@ const images = (messages: Array<Message>) =>
 
 const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const { faux, ...options } = provider();
-  const fs = yield* FileSystem.FileSystem;
-  const transcriptPath = (yield* fs.makeTempDirectoryScoped()) + "/run.jsonl";
   const reading = yield* Deferred.make<void>();
   const peerReady = yield* Deferred.make<void>();
   const issues = yield* Deferred.make<Array<number>>();
@@ -54,7 +52,6 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const allowReply = Promise.withResolvers<void>();
   const harness = yield* makeHarness({
     ...options,
-    transcriptPath,
     bindings: {
       issues: () => Effect.andThen(Deferred.succeed(reading, undefined), Deferred.await(issues)),
       peer: () => Effect.andThen(Deferred.succeed(peerReady, undefined), Deferred.await(peer)),
@@ -65,10 +62,10 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   let firstResponse = 0;
   let lastTool = 0;
   harness.subscribe((event) => {
-    if (event.type === "tool_execution_end") {
+    if (event.type === "tool_end") {
       lastTool = performance.now();
     }
-    if (event.type === "message_start" && event.message.role === "assistant" && lastTool) {
+    if (event.type === "text_delta" && lastTool) {
       firstResponse = performance.now();
     }
   });
@@ -82,7 +79,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
       return reply("received");
     },
   ]);
-  const run = yield* Effect.forkChild(Effect.promise(() => harness.prompt("join")));
+  const run = yield* Effect.forkChild(Effect.promise(() => harness.run("join")));
   yield* Deferred.await(reading);
   yield* Deferred.await(peerReady);
   const eventTime = performance.now();
@@ -119,34 +116,23 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   assert.equal(faux.state.callCount, 2);
   assert.ok(firstResponse >= lastTool);
   faux.setResponses([reply("done")]);
-  yield* Effect.promise(() => harness.prompt("finish"));
-  const transcript = (yield* fs.readFileString(transcriptPath))
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  const expected = messages.map((message, i) =>
-    by === "notification" && i === messages.length - 1 ? { ...message, transient: true } : message,
-  );
-  const serialized = JSON.stringify(expected);
-  assert.deepEqual(transcript.slice(0, messages.length), JSON.parse(serialized));
+  yield* Effect.promise(() => harness.run("finish"));
   assert.equal(messages[0]?.role, "system");
   assert.ok(messages[0].content.length);
   assert.deepEqual(
     messages[0].toolsAdded?.map((t) => t.name),
     ["exec"],
   );
-  assert.equal(transcript[2].content[0].thinking, "test\nplan");
-  assert.deepEqual(
-    transcript.slice(6).map((m) => m.role),
-    ["assistant", "user", "assistant"],
-  );
-  assert.equal(transcript[6].content[0].text, "received");
-  assert.ok(transcript[6].usage);
-  assert.equal(transcript[8].content[0].text, "done");
   const history = yield* harness.store.query(
     "select role, message, transient from events order by sequence",
   );
-  assert.equal(history.length, transcript.length);
+  assert.equal(history.length, 9);
+  assert.deepEqual(
+    history.slice(6).map((row) => row.role),
+    ["assistant", "user", "assistant"],
+  );
+  assert.match(String(history[6]?.message), /received/);
+  assert.match(String(history[8]?.message), /done/);
   assert.doesNotMatch(JSON.stringify(history), /thinking|test\\nplan/);
   assert.deepEqual(history[5], {
     role: "user",
@@ -163,7 +149,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
       return reply("done");
     },
   ]);
-  yield* Effect.promise(() => harness.prompt("continue the join"));
+  yield* Effect.promise(() => harness.run("continue the join"));
   const result = blocks(resumed);
   assert.equal(result.at(-2).id, a.id);
   assert.equal(result.at(-2).chunk, undefined);
@@ -172,9 +158,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
 
 const lookup = Effect.fnUntraced(function* () {
   const { faux, ...options } = provider();
-  const fs = yield* FileSystem.FileSystem;
-  const transcriptPath = (yield* fs.makeTempDirectoryScoped()) + "/lookup.jsonl";
-  const harness = yield* makeHarness({ ...options, transcriptPath });
+  const harness = yield* makeHarness(options);
   const code = `const child = await spawn({runtime: "quickjs", code: 'return api("Job.next()")'})
     const [index, miss, help] = await Promise.all([api(), api("missing"), child.result()])
     return {child: child.id, index, miss, help}`;
@@ -186,7 +170,7 @@ const lookup = Effect.fnUntraced(function* () {
       return reply("ok");
     },
   ]);
-  yield* Effect.promise(() => harness.prompt("look up next"));
+  yield* Effect.promise(() => harness.run("look up next"));
   assert.deepEqual(
     context.map((message) => message.role),
     ["system", "user", "assistant", "toolResult"],
@@ -199,17 +183,6 @@ const lookup = Effect.fnUntraced(function* () {
   assert.match(help, /next\(options.*Promise<Update>/);
   assert.match(help, /omittedBytes/);
   assert.doesNotMatch(help, /declare function bash/);
-  const entries = (yield* fs.readFileString(transcriptPath))
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  const queries = entries.filter((entry) => entry.type === "apiQuery");
-  assert.equal(queries.length, 3);
-  assert.deepEqual(Object.fromEntries(queries.map((q) => [q.query, [q.executionId, q.matched]])), {
-    "": [id, true],
-    missing: [id, false],
-    "Job.next()": [child, true],
-  });
 });
 
 const replay = Effect.fnUntraced(function* () {
@@ -236,7 +209,7 @@ const replay = Effect.fnUntraced(function* () {
           return reply("counted");
         },
       ]);
-      yield* Effect.promise(() => h.prompt("count the characters"));
+      yield* Effect.promise(() => h.run("count the characters"));
       assert.ok(previous > 0);
       return { id: h.sessionId, previous };
     }),
@@ -275,7 +248,7 @@ const replay = Effect.fnUntraced(function* () {
       return reply("found");
     },
   ]);
-  yield* Effect.promise(() => fork.prompt("search"));
+  yield* Effect.promise(() => fork.run("search"));
   assert.deepEqual(
     restored.map((m) => m.role),
     ["system", "user", "assistant", "toolResult", "assistant", "user", "user"],
@@ -298,7 +271,7 @@ const replay = Effect.fnUntraced(function* () {
     marker: "new environment",
   });
   faux.setResponses([reply("original")]);
-  yield* Effect.promise(() => resumed.prompt("continue here"));
+  yield* Effect.promise(() => resumed.run("continue here"));
   assert.equal(executions, 1);
   const all = yield* store.query("select * from events order by sequence");
   assert.doesNotMatch(JSON.stringify(all), /only the length should be visible/);
@@ -322,7 +295,7 @@ const replay = Effect.fnUntraced(function* () {
       return reply("continued");
     },
   ]);
-  yield* Effect.promise(() => reopened.prompt("continue the fork"));
+  yield* Effect.promise(() => reopened.run("continue the fork"));
   assert.deepEqual(context.slice(0, restored.length), restored);
   assert.equal(context.filter((m) => m.content === text).length, 1);
   const inherited = context.slice(1);
@@ -338,7 +311,7 @@ const replay = Effect.fnUntraced(function* () {
       return reply("ok");
     },
   ]);
-  yield* Effect.promise(() => nested.prompt("continue again"));
+  yield* Effect.promise(() => nested.run("continue again"));
   assert.equal(getCurrentSystemPrompt(context), "Nested prompt");
   assert.deepEqual(context.slice(1, 1 + inherited.length), inherited);
   assert.equal(context.filter((m) => m.content === text).length, 1);
@@ -361,7 +334,7 @@ const scenario = Effect.gen(function* () {
     requests.push(ctx.messages.slice());
     return reply("ok");
   };
-  const prompt = (s: string) => Effect.promise(() => h.prompt(s));
+  const prompt = (s: string) => Effect.promise(() => h.run(s));
 
   const note = yield* h.runtime.evaluate({
     code: `
