@@ -32,6 +32,11 @@ function blocks(messages: Array<Message>) {
     .flatMap((b) => (b.type === "text" ? [JSON.parse(b.text)] : []));
 }
 
+const responseBytes = (messages: Array<Message>) =>
+  messages
+    .flatMap((m) => (m.role === "toolResult" ? m.content : []))
+    .reduce((n, b) => n + (b.type === "text" ? Buffer.byteLength(b.text) : 0), 0);
+
 const images = (messages: Array<Message>) =>
   messages.flatMap((m) =>
     m.role === "toolResult" ? m.content.filter((b) => b.type === "image") : [],
@@ -419,8 +424,7 @@ const scenario = Effect.gen(function* () {
   faux.setResponses([calls(exec('return "x".repeat(20000)')), capture]);
   yield* prompt("large");
   const large = blocks(requests.at(-1)!).at(-1);
-  assert.equal(large.result.preview.length, 8192);
-  assert.equal(large.result.value, undefined);
+  assert.equal(large.result.value, "x".repeat(20_000));
   assert.deepEqual(yield* h.runtime.result(large.id), {
     status: "succeeded",
     value: json("x".repeat(20_000)),
@@ -474,19 +478,49 @@ const scenario = Effect.gen(function* () {
   const noisy = () => exec('text("a".repeat(20000));return "b".repeat(20000)');
   faux.setResponses([calls(noisy(), noisy()), capture]);
   yield* prompt("parallel output");
-  const output = blocks(requests.at(-1)!.slice(-2));
-  assert.equal(
-    output.reduce((n, x) => n + (x.chunk?.length ?? 0) + (x.result?.preview?.length ?? 0), 0),
-    32_768,
-  );
-  const clipped = output.find((x) => x.chunk);
-  assert.equal(clipped.eof, false);
-  faux.setResponses([calls(exec(`return execution(${clipped.id})`)), capture]);
+  const pairText = requests.at(-1)!.slice(-2);
+  assert.ok(responseBytes(pairText) <= 32_768);
+  assert.ok(responseBytes(pairText) > 32_000);
+  const output = blocks(pairText);
+  const clipped = output.find((x) => x.continueWith);
+  assert.ok(clipped);
+  faux.setResponses([calls(exec(clipped.continueWith)), capture]);
   yield* prompt("remaining output");
-  assert.equal(
-    blocks(requests.at(-1)!.slice(-1)).at(-2).chunk.length,
-    20_000 - clipped.chunk.length,
-  );
+  const rest = blocks(requests.at(-1)!.slice(-1)).find((x) => x.id === clipped.id && x.chunk);
+  assert.equal((clipped.chunk ?? "") + rest.chunk, "a".repeat(20_000));
+
+  faux.setResponses([calls(exec('text((String.fromCharCode(0) + "🍎").repeat(5000))')), capture]);
+  yield* prompt("escaped output");
+  const escaped = requests.at(-1)!.slice(-1);
+  assert.ok(responseBytes(escaped) <= 32_768);
+  const part = blocks(escaped)[0];
+  assert.equal(part.eof, false);
+  faux.setResponses([calls(exec(part.continueWith)), capture]);
+  yield* prompt("resume escaped output");
+  const tail = blocks(requests.at(-1)!.slice(-1)).find((x) => x.id === part.id && x.chunk);
+  assert.equal(part.chunk + tail.chunk, "\0🍎".repeat(5000));
+  assert.equal(tail.eof, true);
+
+  faux.setResponses([calls(exec('return (String.fromCharCode(34) + "🍎").repeat(8000)')), capture]);
+  yield* prompt("escaped preview");
+  const preview = requests.at(-1)!.slice(-1);
+  assert.ok(responseBytes(preview) <= 32_768);
+  const item = blocks(preview).at(-1);
+  const full = '"🍎'.repeat(8000);
+  assert.ok(item.result.preview.length > 0);
+  assert.ok(JSON.stringify(full).startsWith(item.result.preview));
+  assert.equal(item.result.byteLength, Buffer.byteLength(JSON.stringify(full)));
+  assert.deepEqual(yield* h.runtime.result(item.id), { status: "succeeded", value: json(full) });
+
+  let code = "return 42";
+  for (let i = 0; i < 18; i++) {
+    const id = yield* h.runtime.evaluate({ code });
+    yield* h.runtime.result(id);
+    code = `return execution(${id})`;
+  }
+  faux.setResponses([calls(exec(code)), capture]);
+  yield* prompt("follow handles");
+  assert.equal(blocks(requests.at(-1)!.slice(-1)).at(-1).result.value, 42);
 
   faux.setResponses([
     calls(exec("const me=(await list()).at(-1); return execution(me.id)")),

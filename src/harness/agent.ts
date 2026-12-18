@@ -305,6 +305,11 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   }
   agent.subscribe(async (event) => {
     if (event.type === "message_end") {
+      if (event.message.role === "assistant") {
+        batch.pending = event.message.content.filter(
+          (block) => block.type === "toolCall" && block.name === "exec",
+        ).length;
+      }
       await Effect.runPromise(session.append(event.message));
       if (record) {
         await Effect.runPromise(record(event.message));
