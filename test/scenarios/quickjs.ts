@@ -5,14 +5,12 @@ import { json } from "../../src/execution/result.js";
 import { WithBytes } from "../../src/quickjs/backend.js";
 import { makeQuickJSPool } from "../../src/quickjs/pool.js";
 import type { ExecutionMessage, QuickJSPool } from "../../src/quickjs/pool.js";
-import { loadWasm } from "../../src/quickjs/vm.js";
 import type { Program, Reply } from "../../src/quickjs/vm.js";
 import { makeRuntime } from "../../src/runtime.js";
 import { platform } from "../../src/platform.js";
 
 function submitPoolTask(
   pool: QuickJSPool,
-  wasm: WebAssembly.Module,
   program: Program,
   names: Array<string> = [],
   onCall?: (
@@ -21,7 +19,7 @@ function submitPoolTask(
   ) => void,
 ) {
   const done = Promise.withResolvers<ExecutionMessage>();
-  const handle = pool.submit(wasm, program, names, (message) => {
+  const handle = pool.submit(program, names, (message) => {
     if (message.type === "output" || message.type === "notify" || message.type === "image") {
       handle.ack(message.turnId);
       return;
@@ -51,7 +49,6 @@ const waitUntil = (check: () => boolean, label: string, timeoutMs = 5000) =>
   });
 
 const poolScenario = Effect.gen(function* () {
-  const wasm = yield* Effect.promise(loadWasm);
   const pool = yield* makeQuickJSPool({
     warmWorkers: 1,
     parkDelayMs: 15,
@@ -64,7 +61,6 @@ const poolScenario = Effect.gen(function* () {
   const tasks = Array.from({ length: 20 }, (_, i) =>
     submitPoolTask(
       pool,
-      wasm,
       { code: "return (await gate()) + input", input: i },
       ["gate"],
       (req, reply) => {
@@ -88,7 +84,7 @@ const poolScenario = Effect.gen(function* () {
   // 2. Hostile CPU and output loops overflow to dedicated workers without blocking
   //    unrelated or previously parked scripts, then shrink back after cancellation.
   let wakeParked: (() => void) | undefined;
-  const parked = submitPoolTask(pool, wasm, { code: "return await wait()" }, ["wait"], (req, r) => {
+  const parked = submitPoolTask(pool, { code: "return await wait()" }, ["wait"], (req, r) => {
     wakeParked = () => r({ id: req.id, value: "resumed" });
   });
   yield* waitUntil(() => wakeParked !== undefined && pool.stats().parked === 1, "parked waiter");
@@ -97,7 +93,6 @@ const poolScenario = Effect.gen(function* () {
   const floodStarted = yield* Deferred.make<void>();
   const spinner = submitPoolTask(
     pool,
-    wasm,
     { code: "await mark(); while (true) {}" },
     ["mark"],
     (req, reply) => {
@@ -107,7 +102,6 @@ const poolScenario = Effect.gen(function* () {
   );
   const flood = submitPoolTask(
     pool,
-    wasm,
     { code: 'await mark(); for (;;) { try { text("x".repeat(65536)) } catch {} }' },
     ["mark"],
     (req, reply) => {
@@ -120,7 +114,7 @@ const poolScenario = Effect.gen(function* () {
   // Ensure both hostile loops are actively occupying two workers before testing responsiveness.
   yield* waitUntil(() => pool.stats().busy === 2, "both hostile loops running");
 
-  const fresh = submitPoolTask(pool, wasm, { code: "return 42" });
+  const fresh = submitPoolTask(pool, { code: "return 42" });
   wakeParked!();
   const [freshDone, parkedDone] = yield* Effect.promise(() =>
     Promise.all([fresh.done, parked.done]),
@@ -136,13 +130,12 @@ const poolScenario = Effect.gen(function* () {
   // 3. Tight synchronous host-call loops must not starve queued work.
   const chattering = submitPoolTask(
     pool,
-    wasm,
     { code: "for (;;) await ping()" },
     ["ping"],
     (req, reply) => reply({ id: req.id, value: null }),
   );
   yield* Effect.sleep("30 millis");
-  const queued = submitPoolTask(pool, wasm, { code: "return 42" });
+  const queued = submitPoolTask(pool, { code: "return 42" });
   const queuedDone = yield* Effect.promise(() =>
     Promise.race([queued.done, delay(500).then(() => "timeout" as const)]),
   );
@@ -154,7 +147,7 @@ const poolScenario = Effect.gen(function* () {
   yield* Effect.promise(() => chattering.handle.cancel());
 
   // 4. Shutdown fails parked work cleanly and stops all workers.
-  const waiting = submitPoolTask(pool, wasm, { code: "return await never()" }, ["never"]);
+  const waiting = submitPoolTask(pool, { code: "return await never()" }, ["never"]);
   yield* waitUntil(() => pool.stats().parked === 1, "shutdown waiter to park");
   yield* pool.shutdown;
   const closedMsg = yield* Effect.promise(() => waiting.done);

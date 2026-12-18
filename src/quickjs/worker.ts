@@ -21,16 +21,18 @@ async function run(port: MessagePort, { wasm, slots }: WorkerBootstrap) {
 
   const isCancelled = () => Atomics.load(slots, 1) >= activeTurnId;
 
+  function dropSession() {
+    session?.dispose();
+    session = undefined;
+  }
+
   // Only this worker consumes credits; the host never blocks on guest output.
   function reserve() {
     for (;;) {
-      if (isCancelled()) {
+      if (isCancelled() || Atomics.load(slots, 0) < 0) {
         throw new Error("Interrupted");
       }
       const available = Atomics.load(slots, 0);
-      if (available < 0) {
-        throw new Error("Interrupted");
-      }
       if (available === 0) {
         Atomics.wait(slots, 0, 0);
         continue;
@@ -76,44 +78,49 @@ async function run(port: MessagePort, { wasm, slots }: WorkerBootstrap) {
     },
   };
 
-  function finishTurn(turnId: number, outcome: VmTurnOutcome) {
-    if (Atomics.load(slots, 1) >= turnId) {
-      session?.dispose();
+  async function runTurn(turnId: number, execute: () => Promise<VmTurnOutcome>) {
+    activeTurnId = turnId;
+    if (isCancelled()) {
+      dropSession();
+      post({ type: "cancelled", turnId });
+      return;
+    }
+    try {
+      const outcome = await execute();
+      if (Atomics.load(slots, 1) >= turnId) {
+        dropSession();
+        post({ type: "cancelled", turnId });
+        return;
+      }
+      if (outcome.status === "suspended") {
+        post({ type: "suspended", turnId });
+        return;
+      }
       session = undefined;
-      post({ type: "cancelled", turnId });
-      return;
+      if (outcome.status === "failed") {
+        post({
+          type: "failure",
+          turnId,
+          name: outcome.error.name,
+          message: outcome.error.message,
+        });
+        return;
+      }
+      // oxlint-disable-next-line @nkzw/no-instanceof -- A guest JSON object with an id is not a handle.
+      if (outcome.value instanceof ExecutionReference) {
+        post({ type: "reference", turnId, id: outcome.value.id });
+      } else {
+        post({ type: "complete", turnId, value: outcome.value });
+      }
+    } catch (error) {
+      dropSession();
+      if (Atomics.load(slots, 1) >= turnId) {
+        post({ type: "cancelled", turnId });
+        return;
+      }
+      const failure = error instanceof Error ? error : new Error(String(error));
+      post({ type: "failure", turnId, name: failure.name, message: failure.message });
     }
-    if (outcome.status === "suspended") {
-      post({ type: "suspended", turnId });
-      return;
-    }
-    session = undefined;
-    if (outcome.status === "failed") {
-      post({
-        type: "failure",
-        turnId,
-        name: outcome.error.name,
-        message: outcome.error.message,
-      });
-      return;
-    }
-    // oxlint-disable-next-line @nkzw/no-instanceof -- A guest JSON object with an id is not a handle.
-    if (outcome.value instanceof ExecutionReference) {
-      post({ type: "reference", turnId, id: outcome.value.id });
-    } else {
-      post({ type: "complete", turnId, value: outcome.value });
-    }
-  }
-
-  function failTurn(turnId: number, error: unknown) {
-    session?.dispose();
-    session = undefined;
-    if (Atomics.load(slots, 1) >= turnId) {
-      post({ type: "cancelled", turnId });
-      return;
-    }
-    const failure = error instanceof Error ? error : new Error(String(error));
-    post({ type: "failure", turnId, name: failure.name, message: failure.message });
   }
 
   const incoming = on(port, "message");
@@ -126,57 +133,28 @@ async function run(port: MessagePort, { wasm, slots }: WorkerBootstrap) {
   try {
     for await (const cmd of commands()) {
       switch (cmd.type) {
-        case "start": {
-          session?.dispose();
-          session = undefined;
-          activeTurnId = cmd.turnId;
-          if (isCancelled()) {
-            post({ type: "cancelled", turnId: cmd.turnId });
-            break;
-          }
-          try {
+        case "start":
+          dropSession();
+          await runTurn(cmd.turnId, async () => {
             session = await startVm(wasm, cmd.program, cmd.names, host);
-            finishTurn(cmd.turnId, await session.drain());
-          } catch (error) {
-            failTurn(cmd.turnId, error);
-          }
+            return session.drain();
+          });
           break;
-        }
-        case "restore": {
-          session?.dispose();
-          session = undefined;
-          activeTurnId = cmd.turnId;
-          if (isCancelled()) {
-            post({ type: "cancelled", turnId: cmd.turnId });
-            break;
-          }
-          try {
+        case "restore":
+          dropSession();
+          await runTurn(cmd.turnId, async () => {
             session = await restoreVm(wasm, cmd.parked, host);
-            finishTurn(cmd.turnId, await session.deliver(cmd.replies));
-          } catch (error) {
-            failTurn(cmd.turnId, error);
-          }
+            return session.deliver(cmd.replies);
+          });
           break;
-        }
-        case "deliver": {
-          activeTurnId = cmd.turnId;
-          if (isCancelled()) {
-            session?.dispose();
-            session = undefined;
-            post({ type: "cancelled", turnId: cmd.turnId });
-            break;
-          }
-          if (!session) {
-            failTurn(cmd.turnId, new Error("Missing VM session for delivery"));
-            break;
-          }
-          try {
-            finishTurn(cmd.turnId, await session.deliver(cmd.replies));
-          } catch (error) {
-            failTurn(cmd.turnId, error);
-          }
+        case "deliver":
+          await runTurn(cmd.turnId, () => {
+            if (!session) {
+              throw new Error("Missing VM session for delivery");
+            }
+            return session.deliver(cmd.replies);
+          });
           break;
-        }
         case "evict": {
           if (!session) {
             throw new Error("Missing VM session to park");
@@ -186,16 +164,14 @@ async function run(port: MessagePort, { wasm, slots }: WorkerBootstrap) {
           post({ type: "parked", parked }, [parked.snapshot.memory.buffer]);
           break;
         }
-        case "drop": {
-          session?.dispose();
-          session = undefined;
+        case "drop":
+          dropSession();
           post({ type: "dropped" });
           break;
-        }
       }
     }
   } finally {
-    session?.dispose();
+    dropSession();
     port.close();
   }
 }

@@ -150,18 +150,31 @@ function makeOutputHandler(vm: QuickJS, host: VmHost) {
   };
 }
 
-function makeSession(
-  vm: QuickJS,
-  main: JSValueHandle,
-  settle: JSValueHandle,
-  mainToken: number,
-  settleToken: number,
-  memoryLimit: number,
-  pending: Map<number, number>,
-  state: PendingState,
-  host: VmHost,
-  restored: boolean,
-): VmSession {
+interface SessionInit {
+  readonly vm: QuickJS;
+  readonly main: JSValueHandle;
+  readonly settle: JSValueHandle;
+  readonly mainToken: number;
+  readonly settleToken: number;
+  readonly memoryLimit: number;
+  readonly pending: Map<number, number>;
+  readonly state: PendingState;
+  readonly host: VmHost;
+  readonly restored: boolean;
+}
+
+function makeSession({
+  vm,
+  main,
+  settle,
+  mainToken,
+  settleToken,
+  memoryLimit,
+  pending,
+  state,
+  host,
+  restored,
+}: SessionInit): VmSession {
   let disposed = false;
   let handlesDisposed = false;
 
@@ -347,7 +360,7 @@ export async function startVm(
         settleToken: vm.exportHandle(settle),
       };
     });
-    return makeSession(
+    return makeSession({
       vm,
       main,
       settle,
@@ -357,8 +370,8 @@ export async function startVm(
       pending,
       state,
       host,
-      false,
-    );
+      restored: false,
+    });
   } catch (error) {
     const normalized = normalizeVmError(error);
     vm.dispose();
@@ -393,18 +406,18 @@ export async function restoreVm(
     vm.registerHostCallback("output", makeOutputHandler(vm, host));
     const main = vm.importHandle(parked.mainToken);
     const settle = vm.importHandle(parked.settleToken);
-    return makeSession(
+    return makeSession({
       vm,
       main,
       settle,
-      parked.mainToken,
-      parked.settleToken,
-      parked.memoryLimit,
+      mainToken: parked.mainToken,
+      settleToken: parked.settleToken,
+      memoryLimit: parked.memoryLimit,
       pending,
       state,
       host,
-      true,
-    );
+      restored: true,
+    });
   } catch (error) {
     const normalized = normalizeVmError(error);
     vm.dispose();
