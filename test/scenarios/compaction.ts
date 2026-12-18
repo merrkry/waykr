@@ -203,12 +203,6 @@ const rejected = () => reply([], { stopReason: "error", errorMessage: "prompt is
 const overflow = Effect.gen(function* () {
   const { faux, options, requests } = provider();
   const h = yield* makeHarness(options);
-  let runs = 0;
-  h.subscribe((event) => {
-    if (event.type === "tool_start") {
-      runs++;
-    }
-  });
   faux.setResponses([
     reply(fauxToolCall("exec", { code: 'notify("done");return 42' }), { stopReason: "toolUse" }),
     rejected(),
@@ -219,8 +213,9 @@ const overflow = Effect.gen(function* () {
     rejected(),
     reply("partial", { stopReason: "error", errorMessage: "prompt is too long" }),
   ]);
-  assert.equal((yield* Effect.promise(() => h.run("start"))).reason, "completed");
-  assert.equal(runs, 1);
+  const outcome = yield* Effect.promise(() => h.run("start"));
+  assert.equal(outcome.reason, "completed");
+  assert.equal(outcome.toolCalls, 1);
 
   assert.equal(requests.length, 4);
   const retry = requests[3]!.messages;

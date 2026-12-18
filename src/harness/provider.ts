@@ -7,6 +7,7 @@ import type {
   SimpleStreamOptions,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { interruptible } from "./run.js";
 import type { Run } from "./run.js";
 import type { makeCacheStats } from "./cache.js";
 import type { RequestSpec } from "../session/runs.js";
@@ -25,22 +26,6 @@ export type Generate = (
   spec: RequestSpec,
 ) => Promise<{ reply: AssistantMessage; streamed: boolean }>;
 
-// Stop waiting even when an adapter ignores cancellation. A late resolution
-// cannot publish a message, start a tool or change the next request's counters.
-async function interruptible<A>(work: Promise<A>, signal: AbortSignal) {
-  const stop = Promise.withResolvers<never>();
-  const abort = () => stop.reject(signal.reason);
-  signal.addEventListener("abort", abort, { once: true });
-  if (signal.aborted) {
-    abort();
-  }
-  try {
-    return await Promise.race([work, stop.promise]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
-}
-
 export function makeGenerate(
   provider: Provider,
   cache: ReturnType<typeof makeCacheStats>,
@@ -50,7 +35,7 @@ export function makeGenerate(
   const { model } = provider;
   return async (context, spec) => {
     signal.throwIfAborted();
-    const start = run.request(spec);
+    const start = await run.request(spec);
     let reply: AssistantMessage | undefined;
     let httpResponses = 0;
     let lastHttpStatus: number | undefined;
@@ -112,7 +97,8 @@ export function makeGenerate(
       ) {
         streamed = true;
         if (event.type === "text_delta") {
-          run.emit({ type: "text_delta", text: event.delta });
+          await run.emit({ type: "text_delta", text: event.delta });
+          signal.throwIfAborted();
         }
       }
       if (event.type === "done" || event.type === "error") {

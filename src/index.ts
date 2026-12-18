@@ -30,13 +30,12 @@ export async function openAgent({ database, cwd, ...options }: AgentOptions) {
         return yield* makeHarness({ ...options, environment, ...(store && { store }) });
       }).pipe(Effect.provide(services), Scope.provide(scope)),
     );
-    const { sessionId, run, steer, abort, subscribe, cacheStats, store } = harness;
+    const { sessionId, run, steer, abort, cacheStats, store } = harness;
     return {
       sessionId,
       run,
       steer,
       abort,
-      subscribe,
       cacheStats,
       getRun: (id: string) => Effect.runPromise(store.runs.get(id)),
       getRequests: (id: string, after?: number, limit?: number) =>

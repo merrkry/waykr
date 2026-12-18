@@ -10,6 +10,7 @@ import {
 import type { TranscriptContext, Message } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { json } from "../../src/execution/result.js";
+import type { RunEvent } from "../../src/index.js";
 import { makeHarness } from "../../src/harness/agent.js";
 import { openSessionStore } from "../../src/session/store.js";
 import { makeLocalEnvironment } from "../../src/environment.js";
@@ -69,14 +70,14 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
     'const commits=[7,9]; text("joining");return (await file("issues").json()).filter(id=>commits.includes(id))';
   let firstResponse = 0;
   let lastTool = 0;
-  harness.subscribe((event) => {
+  function onEvent(event: RunEvent) {
     if (event.type === "tool_end") {
       lastTool = performance.now();
     }
     if (event.type === "text_delta" && lastTool) {
       firstResponse = performance.now();
     }
-  });
+  }
   faux.setResponses([
     reply(
       [
@@ -94,7 +95,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
       return reply("received");
     },
   ]);
-  const run = yield* Effect.forkChild(Effect.promise(() => harness.run("join")));
+  const run = yield* Effect.forkChild(Effect.promise(() => harness.run("join", { onEvent })));
   yield* Deferred.await(reading);
   yield* Deferred.await(peerReady);
   const eventTime = performance.now();

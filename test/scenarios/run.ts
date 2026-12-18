@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import {
   createAssistantMessageEventStream,
   createModels,
@@ -22,20 +23,18 @@ async function scored(cwd: string) {
   const database = join(cwd, "history.db");
   const agent = await openAgent({ ...options, cwd, database });
   const events: Array<RunEvent> = [];
-  const unsubscribe = agent.subscribe((event) => {
-    events.push(event);
-  });
-  agent.subscribe(() => {
-    throw new Error("broken subscriber");
-  });
   faux.setResponses([
     reply(edit, { stopReason: "toolUse" }),
     reply([], { stopReason: "error", errorMessage: "prompt is too long" }),
     reply("The command has already run."),
     reply("done"),
   ]);
-  const result = await agent.run("Append hello once.");
-  unsubscribe();
+  const result = await agent.run("Append hello once.", {
+    async onEvent(event) {
+      await setImmediate();
+      events.push(event);
+    },
+  });
   assert.equal(result.reason, "completed");
   assert.equal(result.text, "done");
   assert.equal(result.toolCalls, 1);
@@ -82,7 +81,14 @@ async function scored(cwd: string) {
   assert.doesNotMatch(JSON.stringify(requests), /prompt is too long|Append hello|answer/);
   await using stale = await openAgent({ ...options, cwd, database, sessionId: result.sessionId });
   faux.setResponses([reply(edit, { stopReason: "length" })]);
-  const incomplete = await resumed.run("try another edit");
+  let delivered = 0;
+  const incomplete = await resumed.run("try another edit", {
+    onEvent() {
+      delivered++;
+      return Promise.reject(new Error("broken consumer"));
+    },
+  });
+  assert.equal(delivered, 1);
   assert.equal(incomplete.reason, "length");
   assert.equal(incomplete.toolCalls, 0);
   // Only the input and the truncated reply occurred. There is no tool observation.
@@ -169,6 +175,46 @@ async function interrupt() {
   await assert.rejects(agent.run("after close"), /closed/i);
 }
 
+async function progress() {
+  await using agent = await openAgent(options);
+  const started = Promise.withResolvers<void>();
+  const run = agent.run("stop waiting", {
+    onEvent() {
+      started.resolve();
+      return new Promise<never>(() => {});
+    },
+  });
+  await started.promise;
+  agent.abort();
+  const stopped = await run;
+  assert.equal(stopped.reason, "aborted");
+  assert.equal(stopped.requests, 0);
+  const text = { type: "text" as const, text: "original" };
+  let seen: Array<unknown> = [];
+  faux.setResponses([
+    ({ messages }) => {
+      seen = messages.map((m) => m.content);
+      return reply("ok");
+    },
+    ({ messages }) => {
+      seen = messages.map((m) => m.content);
+      return reply("done");
+    },
+  ]);
+  const next = agent.run([text]);
+  text.text = "changed";
+  assert.equal((await next).reason, "completed");
+  assert.equal(seen.at(-1), "original");
+  const parts = [text, { type: "text" as const, text: "part two" }];
+  const last = agent.run(parts);
+  text.text = "changed again";
+  assert.equal((await last).reason, "completed");
+  assert.deepEqual(seen.at(-1), [
+    { type: "text", text: "changed" },
+    { type: "text", text: "part two" },
+  ]);
+}
+
 async function shutdown(cwd: string) {
   const entered = Promise.withResolvers<void>();
   let request = 0;
@@ -205,6 +251,7 @@ const cwd = await mkdtemp(join(tmpdir(), "waykr-run-"));
 try {
   await scored(cwd);
   await interrupt();
+  await progress();
   await shutdown(cwd);
 } finally {
   await rm(cwd, { recursive: true, force: true });

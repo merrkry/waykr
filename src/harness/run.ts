@@ -22,9 +22,28 @@ export function persist<A, E>(write: Effect.Effect<A, E>) {
   return Effect.runPromise(Effect.mapError(write, (cause) => new StorageError({ cause })));
 }
 
+// Stop waiting even when a consumer or provider ignores cancellation. A late resolution
+// cannot publish a message, start a tool or change the next request's counters.
+export async function interruptible<A>(work: Promise<A>, signal: AbortSignal) {
+  const stop = Promise.withResolvers<never>();
+  const abort = () => stop.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) {
+    abort();
+  }
+  try {
+    return await Promise.race([work, stop.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export interface RunOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Events are delivered in order. A failure detaches this callback.
+   * Cancellation stops waiting for it. The run result is authoritative. */
+  onEvent?: (event: RunEvent) => void | Promise<void>;
 }
 
 type Progress =
@@ -37,8 +56,6 @@ type Progress =
   | { type: "run_end"; reason: Outcome["reason"]; stats: RunStats };
 
 export type RunEvent = Progress & { runId: string; sessionId: string };
-/** Listeners run synchronously. A throw or a returned promise detaches the listener. */
-export type Listener = (event: RunEvent) => undefined;
 
 function addUsage(total: Usage, usage: Usage) {
   for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
@@ -60,8 +77,8 @@ export function trackRun(
   session: { id: string; sequence: number },
   model: Model<Api>,
   store: SessionStore,
-  listeners: Set<Listener>,
-  timeoutMs?: number,
+  signal: AbortSignal,
+  { timeoutMs, onEvent }: RunOptions,
 ) {
   const runId = randomUUID();
   const sessionId = session.id;
@@ -87,34 +104,41 @@ export function trackRun(
   let toolCalls = 0;
   let compactions = 0;
 
-  // Synchronous delivery in emission order. Never queue a second transcript
-  // for a client. Detach failed listeners without interrupting the run.
+  // Producers await delivery, so only concurrent calls in one tool batch can queue.
+  let pending = Promise.resolve();
   function emit(progress: Progress) {
-    if (progress.type === "tool_start") {
-      toolCalls++;
+    if (!onEvent) {
+      return;
     }
-    for (const listener of listeners) {
+    pending = pending.then(async () => {
+      if (!onEvent) {
+        return;
+      }
       try {
-        const result: unknown = listener(structuredClone({ ...progress, runId, sessionId }));
+        const result = onEvent(structuredClone({ ...progress, runId, sessionId }));
         if (Predicate.isPromise(result)) {
-          listeners.delete(listener);
-          void result.catch(() => {});
+          await interruptible(result, signal);
         }
       } catch {
-        listeners.delete(listener);
+        onEvent = undefined;
       }
-    }
+    });
+    return pending;
   }
   return {
     emit,
+    toolStarted(id: string) {
+      toolCalls++;
+      return emit({ type: "tool_start", id });
+    },
     async begin() {
       await persist(store.runs.start(start));
-      emit({ type: "run_start", start });
+      await emit({ type: "run_start", start });
     },
     compacted() {
       compactions++;
     },
-    request(spec: RequestSpec) {
+    async request(spec: RequestSpec) {
       const request: RequestStart = {
         runId,
         index: ++requests,
@@ -124,7 +148,7 @@ export function trackRun(
       if (spec.attempt > 1) {
         retries++;
       }
-      emit({ type: "request_start", request });
+      await emit({ type: "request_start", request });
       return request;
     },
     async record(request: RequestRecord) {
@@ -132,7 +156,7 @@ export function trackRun(
         addUsage(usage, request.usage);
       }
       await persist(store.runs.record(request));
-      emit({ type: "request_end", request });
+      await emit({ type: "request_end", request });
     },
     async finish(outcome: Outcome): Promise<RunResult> {
       const stats = {
@@ -145,7 +169,7 @@ export function trackRun(
         usage,
       };
       await persist(store.runs.finish({ ...start, ...stats, reason: outcome.reason }));
-      emit({ type: "run_end", reason: outcome.reason, stats });
+      await emit({ type: "run_end", reason: outcome.reason, stats });
       return { ...start, ...stats, ...outcome };
     },
   };

@@ -21,7 +21,7 @@ import { makeGenerate } from "./provider.js";
 import type { Provider } from "./provider.js";
 import { makeTools } from "./tools.js";
 import { persist, trackRun } from "./run.js";
-import type { Listener, Run, RunOptions } from "./run.js";
+import type { Run, RunOptions } from "./run.js";
 
 export interface AgentConfig extends Provider {
   systemPrompt?: string;
@@ -91,7 +91,6 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     yield* session.append(initial);
   }
   const cache = makeCacheStats();
-  const listeners = new Set<Listener>();
   function convertToLlm(messages: Array<Message>) {
     // Pi folds system updates into the prefix on providers without inline
     // support. Adapt only the outgoing request so history keeps the real role.
@@ -225,9 +224,9 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         }
         const results = await Promise.all(
           calls.map(async (call) => {
-            run.emit({ type: "tool_start", id: call.id });
+            await run.toolStarted(call.id);
             const { message, executionId } = await execute(call, current, signal);
-            run.emit({
+            await run.emit({
               type: "tool_end",
               id: call.id,
               isError: message.isError,
@@ -260,7 +259,6 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       try {
         await active?.done;
       } finally {
-        listeners.clear();
         session.context.entries.length = 0;
         delete session.context.compaction;
       }
@@ -284,6 +282,14 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       ) {
         return Promise.reject(new RangeError("timeoutMs must fit a nonnegative timer interval"));
       }
+      // Take ownership before the first asynchronous write. Only a plain text
+      // block has the same meaning as a string.
+      const content =
+        typeof input === "string"
+          ? input
+          : input.length === 1 && input[0]?.type === "text" && input[0].textSignature === undefined
+            ? input[0].text
+            : structuredClone(input);
       const controller = new AbortController();
       const cancel = () => controller.abort();
       const timeout = new Error("Run timed out");
@@ -296,14 +302,14 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         expire();
       }
       const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
-      const run = trackRun(session, model, store, listeners, timeoutMs);
+      const run = trackRun(session, model, store, controller.signal, settings);
       async function drive() {
         await run.begin();
         let outcome: Outcome;
         try {
           outcome = controller.signal.aborted
             ? { reason: "aborted" }
-            : await loop(input, controller.signal, run);
+            : await loop(content, controller.signal, run);
           if (controller.signal.reason === timeout) {
             outcome = { reason: "timeout" };
           }
@@ -328,13 +334,6 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       });
       active = { controller, done, accepting: true };
       return done;
-    },
-    subscribe(this: void, listener: Listener) {
-      if (closed) {
-        throw new Error("Harness closed");
-      }
-      listeners.add(listener);
-      return () => listeners.delete(listener);
     },
     abort: () => active?.controller.abort(),
     steer(this: void, content: string) {
