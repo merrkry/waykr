@@ -9,7 +9,7 @@ export interface NextOptions {
   maxBytes?: number;
 }
 
-interface Update {
+export interface Update {
   chunk: string;
   omittedBytes: number;
   eof: boolean;
@@ -49,10 +49,18 @@ function update(output: Output, offset: number, maxBytes: number) {
 export function makeOutputConsumer() {
   // Entries own their output. A consumer must not keep released executions alive.
   const positions = new WeakMap<Output, number>();
-  return function take(output: Output, maxBytes: number) {
-    // Read and advance synchronously so concurrent calls cannot claim the same update.
-    const { item, next } = update(output, positions.get(output) ?? 0, maxBytes);
-    positions.set(output, next);
-    return item;
+  return function peek(output: Output, maxBytes: number) {
+    const offset = positions.get(output) ?? 0;
+    const { item, next } = update(output, offset, maxBytes);
+    // Rendering a reference may suspend. Only one concurrent observation
+    // can claim the page, and a deferred image stays at the same position.
+    function commit() {
+      if ((positions.get(output) ?? 0) !== offset) {
+        return false;
+      }
+      positions.set(output, next);
+      return true;
+    }
+    return { item, commit, more: next > offset && next < output.info().bytes };
   };
 }

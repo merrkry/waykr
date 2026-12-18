@@ -32,6 +32,11 @@ function blocks(messages: Array<Message>) {
     .flatMap((b) => (b.type === "text" ? [JSON.parse(b.text)] : []));
 }
 
+const images = (messages: Array<Message>) =>
+  messages.flatMap((m) =>
+    m.role === "toolResult" ? m.content.filter((b) => b.type === "image") : [],
+  );
+
 const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const { faux, ...options } = provider();
   const fs = yield* FileSystem.FileSystem;
@@ -428,14 +433,43 @@ const scenario = Effect.gen(function* () {
     input: [...Buffer.from(png, "base64")],
   });
   yield* h.runtime.result(pixels);
-  faux.setResponses([calls(exec(`image({type:"result", id:${pixels}})`)), capture]);
-  yield* prompt("image");
-  const shown = requests.at(-1)!.at(-1)!;
-  assert.equal(shown.role, "toolResult");
+  const pixel = `image({type:"result", id:${pixels}})`;
+  faux.setResponses([calls(exec(`${pixel};text("between");${pixel}`), exec(pixel)), capture]);
+  yield* prompt("compare images");
+  const shown = requests
+    .at(-1)!
+    .slice(-2)
+    .flatMap((m) => (m.role === "toolResult" ? m.content : []));
   assert.deepEqual(
-    shown.content.find((b) => b.type === "image"),
-    { type: "image", mimeType: "image/png", data: png },
+    shown.filter((b) => b.type === "image"),
+    Array.from({ length: 3 }, () => ({ type: "image", mimeType: "image/png", data: png })),
   );
+  assert.deepEqual(
+    shown
+      .flatMap((b) => (b.type === "image" ? ["image"] : [JSON.parse(b.text).chunk]))
+      .filter(Boolean),
+    ["image", "between", "image", "image"],
+  );
+
+  // Both fit separately, but only one can be delivered in this batch.
+  const path = file + ".png";
+  yield* fs.writeFile(
+    path,
+    Buffer.concat([Buffer.from(png, "base64"), Buffer.alloc(2 * 1024 * 1024)]),
+  );
+  const largeImage = `image(file(${JSON.stringify(path)}))`;
+  faux.setResponses([calls(exec(largeImage), exec(largeImage)), capture]);
+  yield* prompt("compare large images");
+  const pair = requests.at(-1)!.slice(-2);
+  assert.equal(images(pair).length, 1);
+  const deferred = blocks(pair).find((b) => b.continueWith);
+  assert.ok(deferred);
+  faux.setResponses([calls(exec(deferred.continueWith)), capture]);
+  yield* prompt("show remaining image");
+  assert.equal(images(requests.at(-1)!.slice(-1)).length, 1);
+  faux.setResponses([calls(exec(deferred.continueWith)), capture]);
+  yield* prompt("check for duplicates");
+  assert.equal(images(requests.at(-1)!.slice(-1)).length, 0);
 
   const noisy = () => exec('text("a".repeat(20000));return "b".repeat(20000)');
   faux.setResponses([calls(noisy(), noisy()), capture]);

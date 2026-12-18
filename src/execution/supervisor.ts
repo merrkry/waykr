@@ -311,7 +311,27 @@ export const makeSupervisor = <B extends Execution = Execution>(
     });
 
     function makeConsumer() {
-      const take = makeOutputConsumer();
+      const read = makeOutputConsumer();
+      const page = (entry: Entry<B>, maxBytes: number) =>
+        Effect.try({
+          try: () => {
+            const { output } = entry.execution;
+            if (output) {
+              return read(output, maxBytes);
+            }
+            return {
+              item: { chunk: "", omittedBytes: 0, eof: entry.state.status !== "running" },
+              commit: () => true,
+              more: false,
+            };
+          },
+          catch: asInputError,
+        });
+      const peek = Effect.fnUntraced(function* (id: number, maxBytes: number) {
+        const entry = yield* lookup(id);
+        const pending = yield* page(entry, maxBytes);
+        return { ...summary(entry), ...pending };
+      });
       const next = Effect.fnUntraced(function* (
         id: number,
         { waitMs = 1000, maxBytes = 4096 }: NextOptions = {},
@@ -329,13 +349,10 @@ export const makeSupervisor = <B extends Execution = Execution>(
           const entry = yield* lookup(id);
           const { output } = entry.execution;
           const seen = output?.info().bytes ?? 0;
-          const item = yield* Effect.try({
-            try: () =>
-              output
-                ? take(output, maxBytes)
-                : { chunk: "", omittedBytes: 0, eof: entry.state.status !== "running" },
-            catch: asInputError,
-          });
+          const { item, commit } = yield* page(entry, maxBytes);
+          if (!commit()) {
+            continue;
+          }
           const state = { ...summary(entry), ...item };
           if (
             !waitMs ||
@@ -359,7 +376,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
           yield* Effect.timeoutOption(ready, remaining);
         }
       });
-      return { next };
+      return { next, peek };
     }
 
     const result = Effect.fnUntraced(function* (id: number) {

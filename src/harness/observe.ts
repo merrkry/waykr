@@ -1,17 +1,30 @@
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
-import { Deferred, Effect } from "effect";
+import { estimateTextAndImageContentTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { Cause, Deferred, Effect } from "effect";
+import type { Schema } from "effect";
 import type { Payload } from "../execution/result.js";
-import { renderImage } from "../image.js";
+import { maxImageBytes, renderImage } from "../image.js";
 import type { Runtime } from "../runtime.js";
 
 export interface Batch {
   wake: Deferred.Deferred<void>;
   bytes: number;
-  images: number;
+  imageBytes: number;
+  imageTokens: number;
 }
 
-export function newBatch(): Batch {
-  return { wake: Deferred.makeUnsafe(), bytes: 32 * 1024, images: 1 };
+const estimatedImageTokens = estimateTextAndImageContentTokens([
+  { type: "image", mimeType: "image/png", data: "" },
+]);
+
+export function newBatch(contextWindow: number): Batch {
+  return {
+    wake: Deferred.makeUnsafe(),
+    bytes: 32 * 1024,
+    imageBytes: maxImageBytes,
+    // Small compressed files still consume context when the model sees them.
+    imageTokens: Math.max(estimatedImageTokens, Math.floor(contextWindow / 4)),
+  };
 }
 
 function describe(error: unknown) {
@@ -41,6 +54,30 @@ function present(payload: Payload, id: number, batch: Batch) {
 export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
   const consumer = runtime.makeConsumer();
 
+  const loadImage = Effect.fnUntraced(function* (
+    reference: Schema.JsonObject,
+    batch: Batch,
+    waitMs: number,
+  ) {
+    if (!imagesSupported) {
+      return { error: "Model accepts text only" };
+    }
+    if (!batch.imageBytes || batch.imageTokens < estimatedImageTokens) {
+      return { deferred: "Batch image budget reached" };
+    }
+    const image = yield* Effect.raceFirst(
+      renderImage(runtime, reference).pipe(Effect.timeout(waitMs), Effect.result),
+      Effect.as(Deferred.await(batch.wake), undefined),
+    );
+    if (!image || (image._tag === "Failure" && Cause.isTimeoutError(image.failure))) {
+      return { deferred: "Observation interrupted" };
+    }
+    if (image._tag === "Failure") {
+      return { error: describe(image.failure) };
+    }
+    return { image: image.success };
+  });
+
   return Effect.fnUntraced(function* (root: number, deadline: number, batch: Batch) {
     const content: Array<TextContent | ImageContent> = [];
     const append = (data: unknown) => content.push({ type: "text", text: JSON.stringify(data) });
@@ -66,64 +103,77 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
         );
       }
 
+      const resume = `return execution(${id})`;
       if (batch.bytes < 4) {
         const current = yield* Effect.result(runtime.observe(id, { maxBytes: 0 }));
         if (current._tag === "Failure") {
           append({ id, error: describe(current.failure) });
         } else {
-          append({
-            id,
-            status: current.success.status,
-            kind: current.success.kind,
-            output: "Batch output limit reached. Return this handle again to continue.",
-          });
+          const { kind, status } = current.success;
+          append({ id, kind, status, output: "Batch output limit reached", continueWith: resume });
         }
         break;
       }
-      const page = yield* Effect.result(
-        consumer.next(id, { waitMs: 0, maxBytes: Math.min(batch.bytes, 16_384) }),
-      );
-      if (page._tag === "Failure") {
-        append({ id, error: describe(page.failure) });
-        break;
-      }
-      const { kind, status, chunk, omittedBytes, lossy, reference, eof } = page.success;
-      batch.bytes = Math.max(0, batch.bytes - Buffer.byteLength(chunk));
-      append({
-        id,
-        kind,
-        status,
-        continueWith: status === "running" ? `return execution(${id})` : undefined,
-        chunk: chunk || undefined,
-        omittedBytes: omittedBytes || undefined,
-        lossy,
-        eof,
-      });
-
-      if (reference) {
-        if (!imagesSupported || !batch.images) {
+      let available = Math.min(batch.bytes, 16_384);
+      let finished = false;
+      for (;;) {
+        const page = yield* Effect.result(consumer.peek(id, available));
+        if (page._tag === "Failure") {
+          append({ id, error: describe(page.failure) });
+          break;
+        }
+        const { item, commit, more, kind, status } = page.success;
+        finished = status === "succeeded" || status === "failed";
+        const { chunk, omittedBytes, lossy, reference, eof } = item;
+        const loaded = reference ? yield* loadImage(reference, batch, remaining()) : undefined;
+        const image = loaded?.image;
+        // Other tool calls share the batch and may finish during this read.
+        const overBudget =
+          image &&
+          (image.data.length > batch.imageBytes || batch.imageTokens < estimatedImageTokens);
+        if (loaded?.deferred || overBudget) {
           append({
-            image: imagesSupported ? "Batch image limit reached" : "Model accepts text only",
             id,
+            kind,
+            status,
+            image: loaded?.deferred ?? "Batch image budget reached",
+            continueWith: resume,
           });
-        } else {
-          batch.images--;
-          const image = yield* Effect.raceFirst(
-            renderImage(runtime, reference).pipe(Effect.timeout(remaining()), Effect.result),
-            Effect.as(wake, undefined),
-          );
-          if (!image || image._tag === "Failure") {
-            append({ id, imageError: image ? describe(image.failure) : "Observation interrupted" });
-          } else {
-            content.push({
-              type: "image",
-              mimeType: image.success.mimeType,
-              data: Buffer.from(image.success.data).toString("base64"),
-            });
-          }
+          break;
+        }
+        if (!commit()) {
+          append({ id, kind, status, output: "Consumed by a concurrent observation" });
+          break;
+        }
+        const size = Buffer.byteLength(chunk);
+        batch.bytes = Math.max(0, batch.bytes - size);
+        available = Math.min(available - size, batch.bytes);
+        const readMore = more && available >= 4 && !loaded?.error;
+        append({
+          id,
+          kind,
+          status,
+          continueWith: status === "running" || (!eof && !readMore) ? resume : undefined,
+          chunk: chunk || undefined,
+          omittedBytes: omittedBytes || undefined,
+          lossy,
+          eof,
+          imageError: loaded?.error,
+        });
+        if (image) {
+          batch.imageBytes -= image.data.length;
+          batch.imageTokens -= estimatedImageTokens;
+          content.push({
+            type: "image",
+            mimeType: image.mimeType,
+            data: Buffer.from(image.data).toString("base64"),
+          });
+        }
+        if (!readMore) {
+          break;
         }
       }
-      if (status === "running" || status === "cancelled") {
+      if (!finished) {
         break;
       }
       const result = yield* Effect.result(runtime.result(id));

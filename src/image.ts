@@ -5,7 +5,7 @@ import { collectBytes } from "./execution/io.js";
 import { ImageSource } from "./execution/source.js";
 import type { Runtime } from "./runtime.js";
 
-const maxImageBytes = 4 * 1024 * 1024;
+export const maxImageBytes = 4 * 1024 * 1024;
 
 const Image = Schema.Struct({ type: Schema.Literal("image"), source: ImageSource });
 

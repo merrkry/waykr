@@ -138,7 +138,7 @@ The global read(p.stdout) reads available output immediately, starting at offset
 declare function text(value: Json): void
 declare function image(source: FileSource | Snapshot): void  // image(file("plot.png"))
 declare function notify(message: string): void               // note for the next inference`,
-    details: `text(value) emits a string or JSON. image(await snapshot(p.stdout)) displays image bytes from a process. notify("ready") can end a current observation early and adds a notice to the next model request. The script keeps running.`,
+    details: `text(value) emits a string or JSON. image(await snapshot(p.stdout)) displays image bytes from a process. If images exceed the batch budget, use continueWith to read the remaining output. notify("ready") can end an observation early while the script keeps running. Queued notices share 32 KiB per request. Excess notices are counted as dropped.`,
   },
 ];
 

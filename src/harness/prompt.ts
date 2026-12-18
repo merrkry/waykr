@@ -41,7 +41,7 @@ Call apply_patch in JavaScript. Use one section per file. In each @@ hunk, prefi
 
 ## Continue running work
 
-Work continues when the wait ends. If a reply says running, copy its continueWith code into another exec. This reads more output without restarting the work. For ID 42, run this code.
+Work continues when the wait ends. If work is running or output remains unread, copy the reply’s continueWith code into another exec. This reads more output without restarting the work. For ID 42, run this code.
 
     return execution(42)
 

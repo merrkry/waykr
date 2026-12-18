@@ -48,7 +48,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     options.transcriptPath === undefined
       ? undefined
       : yield* openTranscript(options.transcriptPath);
-  let batch = newBatch();
+  let batch = newBatch(options.model.contextWindow);
   const notices: Array<RuntimeEvent> = [];
   let pressure: Extract<RuntimeEvent, { type: "capacityPressure" }> | undefined;
   let dropped = 0;
@@ -195,7 +195,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
       return { context: { ...context, messages } };
     },
     async transformContext(messages) {
-      batch = newBatch();
+      batch = newBatch(options.model.contextWindow);
       if (agent.hasQueuedMessages()) {
         wake();
       }
