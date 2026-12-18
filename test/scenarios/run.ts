@@ -84,8 +84,20 @@ async function scored(cwd: string) {
   const incomplete = await resumed.run("try another edit");
   assert.equal(incomplete.reason, "length");
   assert.equal(incomplete.toolCalls, 0);
+  // Only the input and the truncated reply occurred. There is no tool observation.
+  assert.equal(incomplete.throughSequence - incomplete.afterSequence, 2);
   assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
 
+  await using replay = await openAgent({ ...options, cwd, database, sessionId: result.sessionId });
+  let tail: string[] = [];
+  faux.setResponses([
+    ({ messages }) => {
+      tail = messages.slice(-2).map((m) => String(m.content));
+      return reply("ok");
+    },
+  ]);
+  assert.equal((await replay.run("continue")).reason, "completed");
+  assert.deepEqual(tail, ["try another edit", "continue"]);
   const conflict = await stale.run("do not merge two continuations");
   assert.equal(conflict.reason, "storage_error");
   assert.equal(conflict.requests, 0);
@@ -97,9 +109,20 @@ async function scored(cwd: string) {
     }),
     ({ messages }) => reply(JSON.stringify(messages.at(-1)?.content)),
   ]);
-  const denied = await resumed.run("inspect diagnostics");
+  const denied = await replay.run("inspect diagnostics");
   assert.equal(denied.reason, "completed");
   assert.match(denied.text, /not authorized|prohibited/i);
+  faux.setResponses([
+    reply(fauxToolCall("exec", { ...edit.arguments, management: "false" }), {
+      stopReason: "toolUse",
+    }),
+    ({ messages }) => reply(JSON.stringify(messages.at(-1))),
+  ]);
+  const invalid = await replay.run("Invalid tool arguments");
+  assert.equal(invalid.reason, "completed");
+  assert.match(invalid.text, /management/);
+  assert.match(invalid.text, /"isError":true/);
+  assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
 }
 
 async function interrupt() {

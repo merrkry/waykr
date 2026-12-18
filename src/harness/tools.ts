@@ -7,7 +7,7 @@ import { execParameters, parseExecSource } from "./exec.js";
 import { continuationBytes, makeObserver } from "./observe.js";
 import type { Batch } from "./observe.js";
 
-const validator = compile(execParameters, { coerce: true });
+const validator = compile(execParameters);
 
 function parse(call: ToolCall, raw: boolean) {
   if (call.name !== "exec") {
@@ -16,7 +16,7 @@ function parse(call: ToolCall, raw: boolean) {
   if (call.argumentsError) {
     throw new Error(call.argumentsError);
   }
-  const args = validator.parse(structuredClone(call.arguments));
+  const args = validator.validate(call.arguments);
   if (!args.ok) {
     throw new Error(args.errors.map((e) => [e.path, e.message].join(" ")).join(", "));
   }
@@ -29,22 +29,18 @@ export function makeTools(runtime: Runtime, bindings: Bindings, raw: boolean, im
     call: ToolCall,
     batch: Batch,
     signal: AbortSignal,
-    skip?: string,
-  ): Promise<ToolResultMessage> => {
+  ): Promise<{ message: ToolResultMessage; executionId?: number }> => {
     const base = { role: "toolResult" as const, toolName: call.name, toolCallId: call.id };
     try {
-      if (skip) {
-        throw new Error(skip);
-      }
       signal.throwIfAborted();
       const { code, management, waitMs = 1000 } = parse(call, raw);
       const deadline = performance.now() + waitMs;
       const start = management ? runtime.manage(code) : runtime.evaluate({ code }, bindings);
-      const result = await Effect.runPromise(
+      const { content, executionId } = await Effect.runPromise(
         start.pipe(Effect.flatMap((id) => observe(id, deadline, batch))),
         { signal },
       );
-      return { ...base, ...result, isError: false, timestamp: Date.now() };
+      return { executionId, message: { ...base, content, isError: false, timestamp: Date.now() } };
     } catch (error) {
       let text = error instanceof Error ? error.message : String(error);
       if (Predicate.isTagged(error, "CapacityExceeded")) {
@@ -62,7 +58,14 @@ export function makeTools(runtime: Runtime, bindings: Bindings, raw: boolean, im
         text = "Tool call failed. Check arguments and remaining output budget.";
       }
       batch.bytes -= Buffer.byteLength(text);
-      return { ...base, isError: true, content: [{ type: "text", text }], timestamp: Date.now() };
+      return {
+        message: {
+          ...base,
+          isError: true,
+          content: [{ type: "text", text }],
+          timestamp: Date.now(),
+        },
+      };
     } finally {
       batch.pending--;
     }

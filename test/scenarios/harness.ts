@@ -123,9 +123,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
     messages[0].toolsAdded?.map((t) => t.name),
     ["exec"],
   );
-  const history = yield* harness.store.query(
-    "select role, message, transient from events order by sequence",
-  );
+  const history = yield* harness.store.query("select role, message from events order by sequence");
   assert.equal(history.length, 9);
   assert.deepEqual(
     history.slice(6).map((row) => row.role),
@@ -135,9 +133,8 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   assert.match(String(history[8]?.message), /done/);
   assert.doesNotMatch(JSON.stringify(history), /thinking|test\\nplan/);
   assert.deepEqual(history[5], {
-    role: "user",
-    message: JSON.stringify(messages[5]),
-    transient: Number(by === "notification"),
+    role: by === "notification" ? "notice" : "user",
+    message: JSON.stringify({ ...messages[5], role: by === "notification" ? "notice" : "user" }),
   });
   assert.deepEqual(yield* harness.runtime.result(b.id), { status: "succeeded", value: json(42) });
 

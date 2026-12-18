@@ -236,6 +236,6 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
       }
       break;
     }
-    return { content, details: { root, id } };
+    return { content, executionId: id };
   });
 }

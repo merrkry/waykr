@@ -12,7 +12,7 @@ const scenario = Effect.gen(function* () {
       const store = yield* openSessionStore(path);
       const session = yield* store.open();
       yield* session.append({ role: "user", timestamp: 1, content: "first" });
-      yield* session.append({ role: "user", timestamp: 2, content: "notice" }, true);
+      yield* session.append({ role: "notice", timestamp: 2, content: "notice" });
       yield* session.append({ role: "user", timestamp: 3, content: "later" });
       const child = yield* store.fork(session.id, 2);
       yield* session.append({ role: "user", timestamp: 4, content: "after fork" });
@@ -42,12 +42,12 @@ const scenario = Effect.gen(function* () {
   );
   assert.equal(conflict._tag, "SqlError");
   const query =
-    "select sequence, json_extract(message, '$.content') as body, transient from events where session_id = ? order by sequence";
+    "select sequence, json_extract(message, '$.content') as body, role from events where session_id = ? order by sequence";
   assert.deepEqual(yield* store.query(query, [child]), [
-    { sequence: 1, body: "first", transient: 0 },
-    { sequence: 2, body: "notice", transient: 1 },
-    { sequence: 3, body: notice.content, transient: 0 },
-    { sequence: 4, body: "branch", transient: 0 },
+    { sequence: 1, body: "first", role: "user" },
+    { sequence: 2, body: "notice", role: "notice" },
+    { sequence: 3, body: notice.content, role: "system" },
+    { sequence: 4, body: "branch", role: "user" },
   ]);
   assert.deepEqual(yield* store.query("select count(*) as n from sessions"), [{ n: 2 }]);
   for (const sql of [

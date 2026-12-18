@@ -69,7 +69,7 @@ Use execution(id).result() to wait for a value in code, even when the previous c
 Use history.schema() for the current session ID and table definitions. Queries can read every session in this store. To find the last five user messages in this session, run
 
     const {sessionId} = await history.schema()
-    return history.query("SELECT sequence, message FROM events WHERE session_id = ? AND role = 'user' AND transient = 0 ORDER BY sequence DESC LIMIT 5", [sessionId])
+    return history.query("SELECT sequence, message FROM events WHERE session_id = ? AND role = 'user' ORDER BY sequence DESC LIMIT 5", [sessionId])
 
 A restored conversation can mention work from another supervisor. Check await list() for current IDs.
 

@@ -10,7 +10,7 @@ declare const history: {
   schema(): Promise<{sessionId: string, sql: string}>
   query(sql: string, params?: (string | number | null)[]): Promise<Record<string, Json>[]>
 }`,
-    details: `Use one read-only SQLite statement with ? parameters. Results are limited to 1 MiB and 3 seconds. Use json_extract(message, '$.content') for message content. Notifications have transient=1. Check list() for live executions before using an ID from history.`,
+    details: `Use one read-only SQLite statement with ? parameters. Results are limited to 1 MiB and 3 seconds. Use json_extract(message, '$.content') for message content. Execution notices have role 'notice'. Check list() for live executions before using an ID from history.`,
   },
   {
     names: "apply_patch",

@@ -154,7 +154,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       const content = notices.take((text) => room(model, base, text) >= target);
       const notice = { role: "user" as const, content, timestamp: Date.now() };
       if (content) {
-        await persist(session.append(notice, true));
+        await persist(session.append({ ...notice, role: "notice" }));
       }
       const request = (items: Array<Message>, attempt: number) =>
         generate(normalizeContext({ messages: content ? [...items, notice] : items }), attempt);
@@ -213,7 +213,9 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         };
       }
       await persist(session.append(reply));
-      const truncated = reply.stopReason === "length";
+      if (reply.stopReason === "length") {
+        return { reason: "length", text: contentText(reply.content) };
+      }
       if (calls.length) {
         const current = newBatch(model.contextWindow, observationBudget(model, initial, reply));
         current.pending = calls.length;
@@ -223,27 +225,15 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         }
         const results = await Promise.all(
           calls.map(async (call) => {
-            if (!truncated) {
-              run.emit({ type: "tool_start", id: call.id });
-            }
-            const result = await execute(
-              call,
-              current,
-              signal,
-              truncated ? "Incomplete response. Tool was not executed." : undefined,
-            );
-            if (!truncated) {
-              const details = result.details;
-              const executionId =
-                details && typeof details === "object" && "id" in details ? details.id : undefined;
-              run.emit({
-                type: "tool_end",
-                id: call.id,
-                isError: result.isError,
-                ...(typeof executionId === "number" && { executionId }),
-              });
-            }
-            return result;
+            run.emit({ type: "tool_start", id: call.id });
+            const { message, executionId } = await execute(call, current, signal);
+            run.emit({
+              type: "tool_end",
+              id: call.id,
+              isError: message.isError,
+              ...(executionId !== undefined && { executionId }),
+            });
+            return message;
           }),
         );
         batch = undefined;
@@ -254,8 +244,8 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       if (signal.aborted) {
         return { reason: "aborted" };
       }
-      if (truncated || (!calls.length && !steering.length)) {
-        return { reason: truncated ? "length" : "completed", text: contentText(reply.content) };
+      if (!calls.length && !steering.length) {
+        return { reason: "completed", text: contentText(reply.content) };
       }
     }
   }

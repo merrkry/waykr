@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import type { Message } from "@earendil-works/pi-ai";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -8,7 +7,7 @@ import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../execution/history.js";
 import { makeRunStore } from "./runs.js";
 import { decodeMessage, encodeMessage, forkNotice, project } from "./messages.js";
-import type { Compaction, SessionContext } from "./messages.js";
+import type { SessionContext, SessionEvent } from "./messages.js";
 
 const tables = [
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -17,7 +16,7 @@ const tables = [
   ) STRICT`,
   `CREATE TABLE IF NOT EXISTS events (
     session_id TEXT NOT NULL REFERENCES sessions(id), sequence INTEGER NOT NULL,
-    timestamp INTEGER NOT NULL, role TEXT NOT NULL, transient INTEGER NOT NULL,
+    timestamp INTEGER NOT NULL, role TEXT NOT NULL,
     message TEXT NOT NULL CHECK(json_valid(message)), PRIMARY KEY(session_id,sequence)
   ) STRICT`,
 ];
@@ -83,14 +82,9 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     }
     return row.sequence;
   });
-  const insert = (
-    id: string,
-    sequence: number,
-    message: Message | Compaction,
-    transient = false,
-  ) => sql`
-    INSERT INTO events (session_id, sequence, timestamp, role, transient, message)
-    VALUES (${id}, ${sequence}, ${message.timestamp}, ${message.role}, ${Number(transient)}, ${encodeMessage(message)})
+  const insert = (id: string, sequence: number, message: SessionEvent) => sql`
+    INSERT INTO events (session_id, sequence, timestamp, role, message)
+    VALUES (${id}, ${sequence}, ${message.timestamp}, ${message.role}, ${encodeMessage(message)})
   `;
   const fork = (source: string, through?: number) =>
     sql.withTransaction(
@@ -104,7 +98,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
         const now = Date.now();
         yield* sql`INSERT INTO sessions VALUES (${id},${now},${source},${sequence})`;
         yield* sql`
-          INSERT INTO events SELECT ${id}, sequence, timestamp, role, transient, message
+          INSERT INTO events SELECT ${id}, sequence, timestamp, role, message
           FROM events WHERE session_id = ${source} AND sequence <= ${sequence}
         `;
         yield* insert(id, sequence + 1, forkNotice(source, sequence, now));
@@ -128,7 +122,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
             FROM events WHERE session_id = ${id} AND role = 'compaction'
             ORDER BY sequence DESC LIMIT 1
           )
-          SELECT sequence, message FROM events WHERE session_id = ${id} AND transient = 0 AND (
+          SELECT sequence, message FROM events WHERE session_id = ${id} AND role != 'notice' AND (
             (sequence > coalesce((SELECT cutoff FROM latest), 0) AND role != 'compaction')
             OR sequence = (SELECT sequence FROM latest)
             OR (role = 'system' AND json_extract(message, '$.sections') IS NULL)
@@ -151,16 +145,11 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           return yield* invalid("Missing supervisor allocator");
         }
         // A competing writer cannot silently merge a different continuation.
-        const append = Effect.fnUntraced(function* (
-          message: Message | Compaction,
-          transient: boolean = false,
-        ) {
+        const append = Effect.fnUntraced(function* (message: SessionEvent) {
           const next = sequence + 1;
-          yield* insert(id, next, message, transient);
+          yield* insert(id, next, message);
           sequence = next;
-          if (!transient) {
-            project(context, next, message);
-          }
+          project(context, next, message);
         });
         return {
           id,

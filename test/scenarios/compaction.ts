@@ -227,7 +227,7 @@ const overflow = Effect.gen(function* () {
   assert.match(contentText(retry[1]!.content), /sequences 2 through 2/);
   assert.deepEqual(retry.slice(2), requests[1]!.messages.slice(2));
   assert.match(contentText(retry.at(-1)!.content), /done/);
-  assert.deepEqual(yield* h.store.query("SELECT count(*) AS n FROM events WHERE transient=1"), [
+  assert.deepEqual(yield* h.store.query("SELECT count(*) AS n FROM events WHERE role='notice'"), [
     { n: 1 },
   ]);
   for (const [index, prompt] of ["continue", "partial"].entries()) {

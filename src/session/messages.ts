@@ -8,6 +8,15 @@ export interface Compaction {
   summary: string;
 }
 
+// Only the provider adapter presents a notice as user-role input.
+export interface Notice {
+  role: "notice";
+  timestamp: number;
+  content: string;
+}
+
+export type SessionEvent = Message | Compaction | Notice;
+
 export interface ConversationEntry {
   sequence: number;
   message: Message;
@@ -19,7 +28,18 @@ export interface SessionContext {
   entries: Array<ConversationEntry>;
 }
 
-export function project(context: SessionContext, sequence: number, message: Message | Compaction) {
+export function project(context: SessionContext, sequence: number, message: SessionEvent) {
+  if (message.role === "notice") {
+    return;
+  }
+  if (message.role === "assistant" && message.stopReason === "length") {
+    // Archive the partial reply, but never send unexecuted calls as pending work.
+    const content = message.content.filter((block) => block.type === "text");
+    if (content.length) {
+      context.entries.push({ sequence, message: { ...message, content } });
+    }
+    return;
+  }
   if (message.role === "compaction") {
     context.compaction = message;
     context.entries = context.entries.filter((entry) => entry.sequence > message.throughSequence);
@@ -45,7 +65,7 @@ export function forkNotice(source: string, sequence: number, timestamp: number):
 
 // Only keep what the conversation needs. Provider diagnostics, private thinking,
 // tool implementation details and nested calls belong to separate tracing.
-export function encodeMessage(message: Message | Compaction) {
+export function encodeMessage(message: SessionEvent) {
   switch (message.role) {
     case "assistant": {
       const { role, api, provider, model, timestamp, stopReason } = message;
@@ -72,10 +92,11 @@ export function encodeMessage(message: Message | Compaction) {
 // Pi requires usage even for historical replies that incur no new charges.
 type StoredMessage =
   | Compaction
+  | Notice
   | Exclude<Message, AssistantMessage>
   | Omit<AssistantMessage, "usage">;
 const decode: (text: string) => StoredMessage = JSON.parse;
-export function decodeMessage(text: string): Message | Compaction {
+export function decodeMessage(text: string): SessionEvent {
   const message = decode(text);
   if (message.role !== "assistant") {
     return message;
