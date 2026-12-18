@@ -139,14 +139,14 @@ function makeCallHandler(
     pending.set(id, bytes);
     state.bytes = total;
     host.call({ id, name: nameHandle.toString(), args: params });
-    return vm.undefined;
+    return vm.getUndefined();
   };
 }
 
 function makeOutputHandler(vm: QuickJS, host: VmHost) {
   return (value: JSValueHandle, kind?: JSValueHandle) => {
     host.output(value.toString(), kind?.toString() ?? "text");
-    return vm.undefined;
+    return vm.getUndefined();
   };
 }
 
@@ -238,7 +238,10 @@ function makeSession(
       pending.delete(reply.id);
       state.bytes -= bytes;
       try {
+        // Use scoped primitive handles rather than vm.undefined/true/false
+        // singletons, whose WASM boxes would leak across repeated restores.
         vm.withScope(() => {
+          const recv = vm.getUndefined();
           if ("error" in reply) {
             const error = vm.newError(reply.error);
             if (reply.name) {
@@ -247,18 +250,18 @@ function makeSession(
             for (const [key, number] of Object.entries(reply.details ?? {})) {
               error.setProp(key, vm.newNumber(number));
             }
-            vm.callFunction(settle, vm.undefined, vm.newNumber(reply.id), vm.false, error);
+            vm.callFunction(settle, recv, vm.newNumber(reply.id), vm.getFalse(), error);
             return;
           }
           const metadata = vm.newString(JSON.stringify(reply.value));
           if (!reply.bytes) {
-            vm.callFunction(settle, vm.undefined, vm.newNumber(reply.id), vm.true, metadata);
+            vm.callFunction(settle, recv, vm.newNumber(reply.id), vm.getTrue(), metadata);
             return;
           }
           const result = vm.newObject();
           result.setProp("metadata", metadata);
           result.setProp("bytes", vm.newArrayBuffer(reply.bytes));
-          vm.callFunction(settle, vm.undefined, vm.newNumber(reply.id), vm.true, result);
+          vm.callFunction(settle, recv, vm.newNumber(reply.id), vm.getTrue(), result);
         });
       } catch (error) {
         const normalized = normalizeVmError(error);
@@ -328,7 +331,7 @@ export async function startVm(
       const output = vm.newFunction("output", makeOutputHandler(vm, host));
       const handles = vm.callFunction(
         vm.evalCode(bootstrap),
-        vm.undefined,
+        vm.getUndefined(),
         vm.newString(program.code),
         vm.newString(JSON.stringify(program.input ?? null)),
         vm.newString(JSON.stringify(names)),

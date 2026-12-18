@@ -4,6 +4,7 @@ import type { Output } from "../execution/consumer.js";
 import { asInputError } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
+import { cloneProgram } from "./pool.js";
 import type { ExecutionMessage, PoolPriority, QuickJSPool } from "./pool.js";
 import { loadWasm } from "./vm.js";
 import type { Call, Program, Reply } from "./vm.js";
@@ -73,9 +74,21 @@ export function quickjs(
   priority: PoolPriority = "normal",
 ): Prepare<QuickJSExecution> {
   return (open, id) => {
+    // Capture caller-owned program inputs synchronously before async startup or queueing.
+    let snapshot: Program | undefined;
+    let snapshotError: Error | undefined;
+    try {
+      snapshot = cloneProgram(program);
+    } catch (error) {
+      snapshotError = error instanceof Error ? error : new Error(String(error));
+    }
     const bindings = bind(id);
     const output = open();
     const run = Effect.gen(function* () {
+      if (snapshotError || !snapshot) {
+        return yield* Effect.fail(snapshotError ?? new Error("Invalid QuickJS program"));
+      }
+      const captured = snapshot;
       const wasm = yield* Effect.tryPromise(loadWasm);
       const inbox = yield* Queue.unbounded<ExecutionMessage>();
       const names = Object.keys(bindings);
@@ -83,7 +96,7 @@ export function quickjs(
         Effect.sync(() =>
           pool.submit(
             wasm,
-            program,
+            captured,
             names,
             (message) => {
               Queue.offerUnsafe(inbox, message);

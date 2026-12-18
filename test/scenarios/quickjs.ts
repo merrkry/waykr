@@ -275,7 +275,41 @@ const scenario = Effect.gen(function* () {
   );
   assert.deepEqual(yield* runtime.result(isolated), { status: "succeeded", value: json([1, 2]) });
 
-  // Management work runs promptly even when all normal slots are occupied by CPU loops.
+  // Non-cloneable host replies fail the execution cleanly and leave workers reusable.
+  for (const broken of [
+    new Proxy({ x: 1 }, {}),
+    {
+      get x(): number {
+        throw new Error("broken getter");
+      },
+    },
+  ]) {
+    const failed = yield* runtime.evaluate(
+      { code: "return await lookup()" },
+      { lookup: () => Effect.succeed(broken) },
+    );
+    assert.equal((yield* runtime.result(failed)).status, "failed");
+  }
+  assert.deepEqual(yield* runtime.result(yield* runtime.evaluate({ code: "return 7" })), {
+    status: "succeeded",
+    value: json(7),
+  });
+
+  // Program input is captured at submission even when dispatch waits for worker startup.
+  const mutableInput = { x: 1 };
+  const freshRuntime = yield* makeRuntime();
+  const captured = yield* freshRuntime.evaluate({ code: "return input.x", input: mutableInput });
+  mutableInput.x = 2;
+  assert.deepEqual(yield* freshRuntime.result(captured), { status: "succeeded", value: json(1) });
+  const badInput = yield* freshRuntime.evaluate({
+    code: "return input",
+    input: new Proxy({ x: 1 }, {}),
+  });
+  assert.equal((yield* freshRuntime.result(badInput)).status, "failed");
+  yield* freshRuntime.shutdown;
+
+  // Management work runs promptly even when all normal slots are occupied by CPU loops
+  // or when a holding VM retains a large heap that is slow to snapshot.
   const saturated = yield* makeRuntime({ limits: { maxRunning: 8, managementTimeoutMs: 250 } });
   yield* saturated.result(yield* saturated.evaluate({ code: "return 1" }));
   for (let i = 0; i < 8; i++) {
@@ -285,6 +319,23 @@ const scenario = Effect.gen(function* () {
   const managed = yield* saturated.manage("return 42");
   assert.deepEqual(yield* saturated.result(managed), { status: "succeeded", value: json(42) });
   yield* saturated.shutdown;
+
+  const heavyHold = yield* makeRuntime({ limits: { managementTimeoutMs: 120 } });
+  const held = yield* Deferred.make<void>();
+  const bigVm = yield* heavyHold.evaluate(
+    {
+      code: "const a = []; for (let i = 0; i < 600000; i++) a.push({ x: i }); await gate(); return a.length",
+    },
+    { gate: () => Effect.andThen(Deferred.succeed(held, undefined), Effect.never) },
+  );
+  yield* Deferred.await(held);
+  yield* Effect.sleep("5 millis");
+  const fastManage = yield* heavyHold.manage("return 42");
+  const fastNormal = yield* heavyHold.evaluate({ code: "return 43" });
+  assert.deepEqual(yield* heavyHold.result(fastManage), { status: "succeeded", value: json(42) });
+  assert.deepEqual(yield* heavyHold.result(fastNormal), { status: "succeeded", value: json(43) });
+  yield* heavyHold.cancel(bigVm);
+  yield* heavyHold.shutdown;
 
   // Forced cancellation waits for the terminated worker thread to exit before settling.
   if (!process.versions.bun) {

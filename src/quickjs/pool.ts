@@ -11,8 +11,12 @@ export type PoolPriority = "normal" | "management";
 export interface PoolOptions {
   /** Number of warm empty workers retained while idle. */
   warmWorkers?: number;
-  /** Idle hold time before snapshotting a suspended VM to free its worker. */
+  /** Idle hold time before snapshotting a suspended VM when no other work is queued. */
   parkDelayMs?: number;
+  /** Brief hot-reply grace window while normal work is queued within a VM's affinity quantum. */
+  queuedHoldMs?: number;
+  /** Maximum continuous worker affinity for a chattering VM while normal work is queued. */
+  quantumMs?: number;
   /** Wait threshold before spawning an overflow worker for normal queued work. */
   overflowDelayMs?: number;
   /** Idle time before terminating excess empty workers above warmWorkers. */
@@ -53,10 +57,10 @@ interface ExecutionEntry {
 type WorkerState =
   | { kind: "booting" }
   | { kind: "empty" }
-  | { kind: "busy"; exec: ExecutionEntry; turnId: number; busySince: number }
-  | { kind: "holding"; exec: ExecutionEntry }
-  | { kind: "evicting"; exec: ExecutionEntry }
-  | { kind: "dropping"; exec: ExecutionEntry }
+  | { kind: "busy"; exec: ExecutionEntry; turnId: number; since: number }
+  | { kind: "holding"; exec: ExecutionEntry; since: number; shortHold: boolean }
+  | { kind: "evicting"; exec: ExecutionEntry; since: number }
+  | { kind: "dropping"; exec: ExecutionEntry; since: number }
   | { kind: "dead" };
 
 interface PoolWorker {
@@ -64,6 +68,7 @@ interface PoolWorker {
   readonly slots: Int32Array<SharedArrayBuffer>;
   readonly exited: Promise<void>;
   state: WorkerState;
+  quantumStart: number;
   nextTurnId: number;
   parkTimer: ReturnType<typeof setTimeout> | undefined;
   shrinkTimer: ReturnType<typeof setTimeout> | undefined;
@@ -73,6 +78,8 @@ interface PoolWorker {
 const defaults: Required<PoolOptions> = {
   warmWorkers: 1,
   parkDelayMs: 50,
+  queuedHoldMs: 2,
+  quantumMs: 10,
   overflowDelayMs: 15,
   idleShrinkMs: 1000,
   cancelGraceMs: 500,
@@ -86,6 +93,19 @@ function clearTimer(timer: ReturnType<typeof setTimeout> | undefined) {
 }
 
 // Snapshot mutable host payloads at handoff, matching immediate postMessage ownership.
+export function cloneProgram(program: Program): Program {
+  return {
+    code: String(program.code),
+    ...(program.input !== undefined && {
+      input:
+        program.input !== null && typeof program.input === "object"
+          ? structuredClone(program.input)
+          : program.input,
+    }),
+    ...(program.memoryLimit !== undefined && { memoryLimit: program.memoryLimit }),
+  };
+}
+
 function cloneReply(reply: Reply): Reply {
   if ("error" in reply) {
     return {
@@ -301,14 +321,14 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     }
     const { exec } = entry.state;
     clearWorkerTimers(entry);
-    entry.state = { kind: "evicting", exec };
+    entry.state = { kind: "evicting", exec, since: performance.now() };
     exec.state = { status: "evicting", worker: entry };
     postCommand(entry, { type: "evict" });
   }
 
   function dropWorker(entry: PoolWorker, exec: ExecutionEntry) {
     clearWorkerTimers(entry);
-    entry.state = { kind: "dropping", exec };
+    entry.state = { kind: "dropping", exec, since: performance.now() };
     entry.cancelTimer = setTimeout(() => {
       entry.cancelTimer = undefined;
       void killWorker(entry);
@@ -317,12 +337,33 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     postCommand(entry, { type: "drop" });
   }
 
+  function schedulePark(
+    entry: PoolWorker,
+    exec: ExecutionEntry,
+    delayMs: number,
+    shortHold: boolean,
+  ) {
+    entry.parkTimer = clearTimer(entry.parkTimer);
+    if (entry.state.kind === "holding") {
+      entry.state.shortHold = shortHold;
+    }
+    entry.parkTimer = setTimeout(() => {
+      entry.parkTimer = undefined;
+      if (entry.state.kind === "holding" && entry.state.exec === exec) {
+        evictWorker(entry);
+      }
+    }, delayMs);
+    entry.parkTimer.unref?.();
+  }
+
   function dispatch(entry: PoolWorker, exec: ExecutionEntry) {
     clearWorkerTimers(entry);
+    const now = performance.now();
     const turnId = ++entry.nextTurnId;
     Atomics.store(entry.slots, 0, outputCredits);
     const previous = exec.state;
-    entry.state = { kind: "busy", exec, turnId, busySince: performance.now() };
+    entry.quantumStart = now;
+    entry.state = { kind: "busy", exec, turnId, since: now };
     exec.state = { status: "running", worker: entry, turnId };
     exec.readyForReplies = false;
 
@@ -343,21 +384,26 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     }
   }
 
+  function quantumExpired(entry: PoolWorker, now: number) {
+    return now - entry.quantumStart >= config.quantumMs;
+  }
+
   function maybeDeliver(exec: ExecutionEntry) {
     if (!exec.readyForReplies || !exec.pendingReplies.length) {
       return;
     }
     if (exec.state.status === "holding") {
-      if (hasQueued()) {
-        evictWorker(exec.state.worker);
+      const { worker: entry } = exec.state;
+      const now = performance.now();
+      if (priorityQueue.length > 0 || (runQueue.length > 0 && quantumExpired(entry, now))) {
+        evictWorker(entry);
         return;
       }
-      const { worker: entry } = exec.state;
       clearWorkerTimers(entry);
       const replies = exec.pendingReplies.splice(0);
       const turnId = ++entry.nextTurnId;
       Atomics.store(entry.slots, 0, outputCredits);
-      entry.state = { kind: "busy", exec, turnId, busySince: performance.now() };
+      entry.state = { kind: "busy", exec, turnId, since: now };
       exec.state = { status: "running", worker: entry, turnId };
       exec.readyForReplies = false;
       postCommand(entry, { type: "deliver", turnId, replies });
@@ -404,20 +450,17 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
           dropWorker(entry, exec);
           return;
         }
-        entry.state = { kind: "holding", exec };
+        const now = performance.now();
+        entry.state = { kind: "holding", exec, since: now, shortHold: false };
         exec.state = { status: "holding", worker: entry };
-        if (hasQueued()) {
-          // Give waiting work the worker before notifying the suspending guest,
-          // so immediate synchronous replies cannot starve queued executions.
+        if (priorityQueue.length > 0 || (runQueue.length > 0 && quantumExpired(entry, now))) {
           evictWorker(entry);
+        } else if (runQueue.length > 0) {
+          // Allow an immediate reply to stay hot within this VM's quantum without
+          // thrashing snapshots, but park quickly if the host call is genuinely slow.
+          schedulePark(entry, exec, config.queuedHoldMs, true);
         } else {
-          entry.parkTimer = setTimeout(() => {
-            entry.parkTimer = undefined;
-            if (entry.state.kind === "holding" && entry.state.exec === exec) {
-              evictWorker(entry);
-            }
-          }, config.parkDelayMs);
-          entry.parkTimer.unref?.();
+          schedulePark(entry, exec, config.parkDelayMs, false);
         }
         exec.onMessage(message);
         schedule();
@@ -500,6 +543,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       slots,
       exited: exited.promise,
       state: { kind: "booting" },
+      quantumStart: performance.now(),
       nextTurnId: 0,
       parkTimer: undefined,
       shrinkTimer: undefined,
@@ -545,56 +589,67 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       return;
     }
 
-    // 2. Evict idle holding workers to snapshots before spawning new threads.
-    let pendingWorkers = 0;
+    let bootingWorkers = 0;
     for (const w of workers) {
-      if (
-        w.state.kind === "booting" ||
-        w.state.kind === "evicting" ||
-        w.state.kind === "dropping"
-      ) {
-        pendingWorkers++;
-      }
-    }
-    const totalQueued = priorityQueue.length + runQueue.length;
-    let needed = totalQueued - pendingWorkers;
-    for (const w of workers) {
-      if (needed <= 0) {
-        break;
-      }
-      if (w.state.kind === "holding") {
-        evictWorker(w);
-        pendingWorkers++;
-        needed--;
+      if (w.state.kind === "booting") {
+        bootingWorkers++;
       }
     }
 
-    // 3. Management work obtains a worker immediately rather than waiting behind
-    //    ordinary CPU-bound backlog or overflow timers.
-    if (priorityQueue.length > pendingWorkers) {
+    // 2. Management work gets independent capacity immediately instead of
+    //    waiting on ordinary CPU loops or potentially slow large-heap evictions.
+    if (priorityQueue.length > bootingWorkers) {
       spawnWorker();
       return;
     }
-    if (pendingWorkers > 0 || !runQueue.length) {
+    if (bootingWorkers > 0 || !runQueue.length) {
       return;
     }
 
-    // 4. First worker spawns immediately; overflow workers spawn once either the
-    //    head of the queue or every busy worker has waited overflowDelayMs.
+    // 3. First worker spawns immediately; otherwise prompt idle holding workers
+    //    to park (respecting short hot-reply affinity within their quantum).
     if (workers.size === 0) {
       spawnWorker();
       return;
     }
     const now = performance.now();
-    let minBusyMs = Infinity;
+    let evictingOrDropping = 0;
     for (const w of workers) {
-      if (w.state.kind === "busy") {
-        minBusyMs = Math.min(minBusyMs, now - w.state.busySince);
+      if (w.state.kind === "evicting" || w.state.kind === "dropping") {
+        evictingOrDropping++;
+      }
+    }
+    let toPrompt = runQueue.length - evictingOrDropping;
+    for (const w of workers) {
+      if (toPrompt <= 0) {
+        break;
+      }
+      if (w.state.kind === "holding") {
+        if (quantumExpired(w, now)) {
+          evictWorker(w);
+        } else if (!w.state.shortHold) {
+          schedulePark(w, w.state.exec, config.queuedHoldMs, true);
+        }
+        toPrompt--;
+      }
+    }
+
+    // 4. Keep the overflow timer active even during eviction so a huge snapshot
+    //    or busy loop cannot stall unrelated queued work past overflowDelayMs.
+    let minBlockedMs = Infinity;
+    for (const w of workers) {
+      if (
+        w.state.kind === "busy" ||
+        w.state.kind === "evicting" ||
+        w.state.kind === "dropping" ||
+        w.state.kind === "holding"
+      ) {
+        minBlockedMs = Math.min(minBlockedMs, now - w.state.since);
       }
     }
     const headWaitMs = headWaitingSince === undefined ? 0 : now - headWaitingSince;
     const remaining = Math.min(
-      config.overflowDelayMs - minBusyMs,
+      config.overflowDelayMs - minBlockedMs,
       config.overflowDelayMs - headWaitMs,
     );
     if (remaining <= 0) {
@@ -619,20 +674,80 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     priority: PoolPriority = "normal",
   ): ExecutionHandle {
     cachedWasm ??= wasm;
+    let snapshot: Program | undefined;
+    let cloneError: string | undefined;
+    if (!closed) {
+      try {
+        snapshot = cloneProgram(program);
+      } catch (error) {
+        cloneError = String(error);
+      }
+    }
     const exec: ExecutionEntry = {
       priority,
-      state: { status: "queued_start", program, names },
+      state:
+        snapshot !== undefined
+          ? { status: "queued_start", program: snapshot, names: [...names] }
+          : { status: "done" },
       pendingReplies: [],
       readyForReplies: false,
       onMessage,
     };
     if (closed) {
-      exec.state = { status: "done" };
       onMessage({ type: "failure", turnId: 0, message: "QuickJS worker pool closed" });
+    } else if (cloneError !== undefined) {
+      onMessage({ type: "failure", turnId: 0, message: cloneError });
     } else {
       executions.add(exec);
       enqueue(exec);
       schedule();
+    }
+
+    function cancel(): Promise<void> {
+      const current = exec.state;
+      if (current.status === "done") {
+        return Promise.resolve();
+      }
+      if (current.status === "cancelling") {
+        return current.done.promise;
+      }
+      if (current.status === "queued_start" || current.status === "queued_restore") {
+        removeQueued(exec);
+        finishExecution(exec);
+        return Promise.resolve();
+      }
+      if (current.status === "parked") {
+        finishExecution(exec);
+        return Promise.resolve();
+      }
+      const done = Promise.withResolvers<void>();
+      exec.state = { status: "cancelling", done };
+      exec.pendingReplies.length = 0;
+
+      if (current.status === "holding") {
+        dropWorker(current.worker, exec);
+        return done.promise;
+      }
+      if (current.status === "evicting") {
+        const entry = current.worker;
+        entry.cancelTimer = setTimeout(() => {
+          entry.cancelTimer = undefined;
+          void killWorker(entry);
+        }, config.cancelGraceMs);
+        entry.cancelTimer.unref?.();
+        return done.promise;
+      }
+      // Running on a worker: interrupt cooperatively via Atomics, with hard terminate fallback.
+      const { worker: entry, turnId } = current;
+      Atomics.store(entry.slots, 1, turnId);
+      Atomics.store(entry.slots, 0, -1);
+      Atomics.notify(entry.slots, 0);
+      entry.cancelTimer = setTimeout(() => {
+        entry.cancelTimer = undefined;
+        void killWorker(entry);
+      }, config.cancelGraceMs);
+      entry.cancelTimer.unref?.();
+      return done.promise;
     }
 
     return {
@@ -640,7 +755,15 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         if (exec.state.status === "done" || exec.state.status === "cancelling") {
           return;
         }
-        exec.pendingReplies.push(cloneReply(reply));
+        let cloned: Reply;
+        try {
+          cloned = cloneReply(reply);
+        } catch (error) {
+          onMessage({ type: "failure", turnId: 0, message: String(error) });
+          void cancel();
+          return;
+        }
+        exec.pendingReplies.push(cloned);
         maybeDeliver(exec);
       },
       ack(turnId: number) {
@@ -655,52 +778,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         exec.readyForReplies = true;
         maybeDeliver(exec);
       },
-      cancel(): Promise<void> {
-        const current = exec.state;
-        if (current.status === "done") {
-          return Promise.resolve();
-        }
-        if (current.status === "cancelling") {
-          return current.done.promise;
-        }
-        if (current.status === "queued_start" || current.status === "queued_restore") {
-          removeQueued(exec);
-          finishExecution(exec);
-          return Promise.resolve();
-        }
-        if (current.status === "parked") {
-          finishExecution(exec);
-          return Promise.resolve();
-        }
-        const done = Promise.withResolvers<void>();
-        exec.state = { status: "cancelling", done };
-        exec.pendingReplies.length = 0;
-
-        if (current.status === "holding") {
-          dropWorker(current.worker, exec);
-          return done.promise;
-        }
-        if (current.status === "evicting") {
-          const entry = current.worker;
-          entry.cancelTimer = setTimeout(() => {
-            entry.cancelTimer = undefined;
-            void killWorker(entry);
-          }, config.cancelGraceMs);
-          entry.cancelTimer.unref?.();
-          return done.promise;
-        }
-        // Running on a worker: interrupt cooperatively via Atomics, with hard terminate fallback.
-        const { worker: entry, turnId } = current;
-        Atomics.store(entry.slots, 1, turnId);
-        Atomics.store(entry.slots, 0, -1);
-        Atomics.notify(entry.slots, 0);
-        entry.cancelTimer = setTimeout(() => {
-          entry.cancelTimer = undefined;
-          void killWorker(entry);
-        }, config.cancelGraceMs);
-        entry.cancelTimer.unref?.();
-        return done.promise;
-      },
+      cancel,
     };
   }
 

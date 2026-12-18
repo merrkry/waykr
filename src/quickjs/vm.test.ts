@@ -1,6 +1,8 @@
+import { zstdDecompressSync } from "node:zlib";
+import { QuickJS } from "quickjs-wasi";
 import { expect, it } from "vitest";
 import { ExecutionReference, loadWasm, restoreVm, runVm, startVm } from "./vm.js";
-import type { Call, Reply } from "./vm.js";
+import type { Call, ParkedVm, Reply } from "./vm.js";
 
 const wasm = await loadWasm();
 const noCalls = () => ({
@@ -307,4 +309,40 @@ it("drains after each delivered reply so race order, early exit, and heap reuse 
     status: "completed",
     value: [700_000, 700_000, 700_000, 700_000, 700_000],
   });
+});
+
+it("does not grow WASM heap allocations across repeated park and restore cycles", async () => {
+  async function allocatedBytes(parked: ParkedVm) {
+    const memory = parked.compressed
+      ? new Uint8Array(zstdDecompressSync(parked.snapshot.memory))
+      : parked.snapshot.memory;
+    using vm = await QuickJS.restore({ ...parked.snapshot, memory }, { wasm });
+    return vm.getAllocatedSize();
+  }
+
+  let callId = 0;
+  const host = {
+    call: (request: Call) => {
+      callId = request.id;
+    },
+    output() {},
+    interrupted: () => false,
+  };
+  let session = await startVm(wasm, { code: "for (;;) await go()" }, ["go"], host);
+  expect(await session.drain()).toEqual({ status: "suspended" });
+  let after10 = 0;
+  let after110 = 0;
+  for (let i = 0; i <= 110; i++) {
+    const parked = session.park();
+    if (i === 10) {
+      after10 = await allocatedBytes(parked);
+    }
+    if (i === 110) {
+      after110 = await allocatedBytes(parked);
+    }
+    session = await restoreVm(wasm, parked, host);
+    expect(await session.deliver([{ id: callId, value: 1 }])).toEqual({ status: "suspended" });
+  }
+  session.dispose();
+  expect(after110).toBe(after10);
 });
