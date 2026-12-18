@@ -1,5 +1,6 @@
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentOptions, AgentTool } from "@earendil-works/pi-agent-core";
+import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import type { Api, Message, Model, SystemMessage } from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Predicate } from "effect";
 import type { Environment } from "../environment.js";
@@ -10,6 +11,7 @@ import { openSessionStore } from "../session/store.js";
 import type { SessionStore } from "../session/store.js";
 import { makeRuntime } from "../runtime.js";
 import type { RuntimeEvent } from "../runtime.js";
+import { makeCacheStats } from "./cache.js";
 import { execParameters, parseExecSource } from "./exec.js";
 import { makeObserver, newBatch } from "./observe.js";
 import { execDescription, systemPrompt } from "./prompt.js";
@@ -123,13 +125,17 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     }
   }
   const prompt = typeof previous?.content === "string" ? previous.content : systemPrompt;
+  const cache = makeCacheStats();
   const agent = new Agent({
     initialState: {
       model: options.model,
       systemPrompt: options.systemPrompt ?? prompt,
       tools: [exec],
     },
-    streamFn: options.streamFn,
+    streamFn(model, context, request) {
+      cache.start(getPromptCacheTtlMs(model, request));
+      return options.streamFn(model, context, request);
+    },
     ...(options.getApiKey && { getApiKey: options.getApiKey }),
     steeringMode: "all",
     toolExecution: "parallel",
@@ -187,6 +193,9 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   }
   agent.subscribe(async (event) => {
     if (event.type === "message_end") {
+      if (event.message.role === "assistant") {
+        cache.finish(event.message);
+      }
       await Effect.runPromise(session.append(event.message));
       if (record) {
         await Effect.runPromise(record(event.message));
@@ -203,6 +212,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
     runtime,
     store,
     sessionId: session.id,
+    cacheStats: cache.snapshot,
     prompt: agent.prompt.bind(agent),
     subscribe: agent.subscribe.bind(agent),
     abort: () => agent.abort(),

@@ -23,13 +23,13 @@ function response(input?: string) {
   });
 }
 
-const forkPrefix = Effect.fnUntraced(function* () {
+const forkRequests = Effect.fnUntraced(function* () {
   const models = createModels();
   models.setProvider(opencodeGoProvider());
   const model = models.getModel("opencode-go", "deepseek-v4.1-flash")!;
   const requests: Array<{ messages: Array<unknown>; tools: Array<unknown> }> = [];
   const options = {
-    model,
+    model: { ...model, promptCache: { short: 300, long: 300 } },
     getApiKey: () => "test",
     streamFn: (m, context, options) =>
       models.streamSimple(m, context, {
@@ -37,6 +37,14 @@ const forkPrefix = Effect.fnUntraced(function* () {
         fetch: async (_, init) => {
           requests.push(JSON.parse(String(init?.body)));
           const chunk = {
+            usage: {
+              prompt_tokens: 3000,
+              completion_tokens: 10,
+              prompt_tokens_details: {
+                cached_tokens: requests.length === 1 ? 0 : 2400,
+                cache_write_tokens: 100,
+              },
+            },
             choices: [
               { index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" },
             ],
@@ -52,7 +60,25 @@ const forkPrefix = Effect.fnUntraced(function* () {
   const id = yield* parent.store.fork(parent.sessionId);
   yield* Effect.promise(() => parent.prompt("parent only"));
   const child = yield* makeHarness({ ...options, store: parent.store, sessionId: id });
+  assert.equal(child.cacheStats().requests, 0);
   yield* Effect.promise(() => child.prompt("child only"));
+  assert.equal(parent.cacheStats().requests, 2);
+  assert.equal(parent.cacheStats().hitRate, 0.4);
+  const stats = child.cacheStats();
+  assert.equal(stats.requests, 1);
+  assert.equal(stats.promptTokens, 3000);
+  assert.equal(stats.cacheRead, 2400);
+  assert.equal(stats.cacheWrite, 100);
+  assert.equal(stats.hitRate, 0.8);
+  assert.equal(stats.recent[0]?.estimatedTtlMs, 300_000);
+  assert.deepEqual(
+    yield* parent.store.query(
+      "SELECT count(*) AS n FROM events WHERE json_type(message, '$.usage') IS NOT NULL",
+    ),
+    [{ n: 0 }],
+  );
+  const resumed = yield* makeHarness({ ...options, store: parent.store, sessionId: id });
+  assert.equal(resumed.cacheStats().requests, 0);
   const [, original, fork] = requests;
   assert.ok(original && fork);
   const prefix = original.messages.slice(0, -1);
@@ -64,7 +90,7 @@ const forkPrefix = Effect.fnUntraced(function* () {
 });
 
 const scenario = Effect.gen(function* () {
-  yield* forkPrefix();
+  yield* forkRequests();
   const models = createModels();
   models.setProvider(openaiProvider());
   const model = models.getModel("openai", "gpt-5.2")!;
