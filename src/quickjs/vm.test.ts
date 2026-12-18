@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { loadWasm, runVm } from "./vm.js";
+import { ExecutionReference, loadWasm, restoreVm, runVm, startVm } from "./vm.js";
 import type { Call, Reply } from "./vm.js";
 
 const wasm = await loadWasm();
@@ -133,4 +133,114 @@ it("bounds all pending argument data together and restores capacity after replie
     ),
   ).resolves.toEqual([1, 2]);
   expect(requests).toHaveLength(2);
+});
+
+it("parks and restores suspended closures across multiple turns while preserving limits", async () => {
+  const calls: Array<Call> = [];
+  const outputs: Array<string> = [];
+  let interrupted = false;
+  const host = {
+    call: (request: Call) => calls.push(request),
+    output: (text: string) => outputs.push(text),
+    interrupted: () => interrupted,
+  };
+  const code = `
+    let total = input.seed
+    for (let i = 0; i < 6; i++) {
+      text("step-" + i)
+      total += await add(i)
+    }
+    return new Uint8Array([total, input.seed])
+  `;
+  let session = await startVm(
+    wasm,
+    { code, input: { seed: 5 }, memoryLimit: 8 * 1024 * 1024 },
+    ["add"],
+    host,
+  );
+  let outcome = await session.drain();
+  for (let i = 0; i < 6; i++) {
+    expect(outcome).toEqual({ status: "suspended" });
+    expect(calls[i]).toMatchObject({ name: "add", args: [i] });
+    const parked = session.park();
+    expect(parked.compressed).toBe(true);
+    session = await restoreVm(wasm, parked, host);
+    outcome = await session.deliver([{ id: calls[i]!.id, value: i + 1 }]);
+  }
+  expect(outcome).toEqual({ status: "completed", value: Uint8Array.of(26, 5) });
+  expect(outputs).toEqual(["step-0", "step-1", "step-2", "step-3", "step-4", "step-5"]);
+
+  // Interrupt handler and memory limit stay enforced after restore.
+  calls.length = 0;
+  let loopSession = await startVm(
+    wasm,
+    { code: "await go(); while (true) {}", memoryLimit: 4 * 1024 * 1024 },
+    ["go"],
+    host,
+  );
+  expect(await loopSession.drain()).toEqual({ status: "suspended" });
+  const parkedLoop = loopSession.park();
+  let ticks = 0;
+  loopSession = await restoreVm(wasm, parkedLoop, {
+    ...host,
+    interrupted: () => ++ticks > 3,
+  });
+  const stopped = await loopSession.deliver([{ id: calls[0]!.id, value: null }]);
+  expect(stopped.status).toBe("failed");
+  if (stopped.status === "failed") {
+    expect(stopped.error.message).toMatch(/interrupt/i);
+  }
+  interrupted = false;
+
+  // Pending host call argument budget survives parking and restores capacity on reply.
+  calls.length = 0;
+  let budgetSession = await startVm(
+    wasm,
+    {
+      code: `
+        const arg = "é".repeat(4 * 1024 * 1024)
+        const first = lookup(arg)
+        try { await lookup(arg) } catch {}
+        await gate()
+        try {
+          await lookup(arg)
+          return "should-not-fit"
+        } catch (e) {
+          if (!e.message.includes("Pending host arguments")) throw e
+          return [await first, await lookup(arg)]
+        }
+      `,
+    },
+    ["lookup", "gate"],
+    host,
+  );
+  expect(await budgetSession.drain()).toEqual({ status: "suspended" });
+  expect(calls.map((c) => c.name)).toEqual(["lookup", "gate"]);
+  const parkedBudget = budgetSession.park();
+  budgetSession = await restoreVm(wasm, parkedBudget, host);
+  // Resolving gate while the first 8 MiB lookup is still pending must keep rejecting a second one.
+  expect(await budgetSession.deliver([{ id: calls[1]!.id, value: null }])).toEqual({
+    status: "suspended",
+  });
+  expect(calls).toHaveLength(2);
+  // Resolving the first lookup frees the budget so the next lookup succeeds.
+  expect(await budgetSession.deliver([{ id: calls[0]!.id, value: 11 }])).toEqual({
+    status: "suspended",
+  });
+  expect(calls).toHaveLength(3);
+  const done = await budgetSession.deliver([{ id: calls[2]!.id, value: 22 }]);
+  expect(done).toEqual({ status: "completed", value: [11, 22] });
+
+  // Bare execution handles survive restore when returned after suspension.
+  calls.length = 0;
+  let refSession = await startVm(
+    wasm,
+    { code: "await gate(); return execution(42)" },
+    ["gate", "execution.cancel"],
+    host,
+  );
+  expect(await refSession.drain()).toEqual({ status: "suspended" });
+  refSession = await restoreVm(wasm, refSession.park(), host);
+  const refDone = await refSession.deliver([{ id: calls[0]!.id, value: null }]);
+  expect(refDone).toEqual({ status: "completed", value: new ExecutionReference(42) });
 });

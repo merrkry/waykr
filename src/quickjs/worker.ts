@@ -3,71 +3,199 @@ import { parentPort, workerData } from "node:worker_threads";
 import type { MessagePort } from "node:worker_threads";
 import { parseJson } from "../json.js";
 import { notificationBytes } from "./protocol.js";
-import type { Message, WorkerInput } from "./protocol.js";
-import { ExecutionReference, runVm } from "./vm.js";
-import type { Reply } from "./vm.js";
+import type { HostCommand, WorkerBootstrap, WorkerMessage } from "./protocol.js";
+import { ExecutionReference, restoreVm, startVm } from "./vm.js";
+import type { VmHost, VmSession, VmTurnOutcome } from "./vm.js";
 
-async function run(port: MessagePort, { wasm, program, names, slots }: WorkerInput) {
-  const post = (message: Message) => port.postMessage(message);
-  const encoder = new TextEncoder();
-  const messages = on(port, "message");
-  async function* replies(): AsyncGenerator<Reply> {
-    for await (const [reply] of messages) {
-      yield reply;
-    }
-  }
-  // Only this worker can consume a slot. The supervisor never blocks on a write.
-  function reserve() {
-    while (Atomics.load(slots, 0) === 0) {
-      Atomics.wait(slots, 0, 0);
-    }
-    if (Atomics.sub(slots, 0, 1) < 0) {
-      throw new Error("Interrupted");
-    }
-  }
-  try {
-    const value = await runVm(wasm, program, {
-      names,
-      call: (request) => post({ type: "call", request }),
-      replies: replies(),
-      interrupted: () => Atomics.load(slots, 0) < 0,
-      output(text, kind) {
-        if (kind === "notify") {
-          if (Buffer.byteLength(text) > notificationBytes) {
-            throw new RangeError("Notification exceeds 32 KiB");
-          }
-          reserve();
-          post({ type: "notify", message: text });
-          return;
-        }
-        if (kind === "image") {
-          if (Buffer.byteLength(text) > 16_384) {
-            throw new RangeError("Image reference is too large");
-          }
-          reserve();
-          post({ type: "image", source: parseJson(text) });
-          return;
-        }
-        for (let i = 0; i < text.length;) {
-          reserve();
-          const buffer = new Uint8Array(Math.min(65_536, 3 * (text.length - i)));
-          const { read, written } = encoder.encodeInto(text.slice(i), buffer);
-          i += read;
-          const data = buffer.subarray(0, written);
-          port.postMessage({ type: "output", data } satisfies Message, [data.buffer]);
-        }
-      },
-    });
-    // oxlint-disable-next-line @nkzw/no-instanceof -- A guest JSON object with an id is not a handle.
-    if (value instanceof ExecutionReference) {
-      post({ type: "reference", id: value.id });
+async function run(port: MessagePort, { wasm, slots }: WorkerBootstrap) {
+  const post = (message: WorkerMessage, transfer?: Array<ArrayBuffer>) => {
+    if (transfer) {
+      port.postMessage(message, transfer);
     } else {
-      post({ type: "complete", value });
+      port.postMessage(message);
     }
-  } catch (error) {
+  };
+  const encoder = new TextEncoder();
+  let session: VmSession | undefined;
+  let activeTurnId = 0;
+
+  const isCancelled = () => Atomics.load(slots, 1) >= activeTurnId;
+
+  // Only this worker consumes credits; the host never blocks on guest output.
+  function reserve() {
+    for (;;) {
+      if (isCancelled()) {
+        throw new Error("Interrupted");
+      }
+      const available = Atomics.load(slots, 0);
+      if (available < 0) {
+        throw new Error("Interrupted");
+      }
+      if (available === 0) {
+        Atomics.wait(slots, 0, 0);
+        continue;
+      }
+      if (Atomics.compareExchange(slots, 0, available, available - 1) === available) {
+        return;
+      }
+    }
+  }
+
+  const host: VmHost = {
+    call: (request) => {
+      if (!isCancelled()) {
+        post({ type: "call", turnId: activeTurnId, request });
+      }
+    },
+    interrupted: isCancelled,
+    output(text, kind) {
+      if (kind === "notify") {
+        if (Buffer.byteLength(text) > notificationBytes) {
+          throw new RangeError("Notification exceeds 32 KiB");
+        }
+        reserve();
+        post({ type: "notify", turnId: activeTurnId, message: text });
+        return;
+      }
+      if (kind === "image") {
+        if (Buffer.byteLength(text) > 16_384) {
+          throw new RangeError("Image reference is too large");
+        }
+        reserve();
+        post({ type: "image", turnId: activeTurnId, source: parseJson(text) });
+        return;
+      }
+      for (let i = 0; i < text.length;) {
+        reserve();
+        const buffer = new Uint8Array(Math.min(65_536, 3 * (text.length - i)));
+        const { read, written } = encoder.encodeInto(text.slice(i), buffer);
+        i += read;
+        const data = buffer.subarray(0, written);
+        post({ type: "output", turnId: activeTurnId, data }, [data.buffer]);
+      }
+    },
+  };
+
+  function finishTurn(turnId: number, outcome: VmTurnOutcome) {
+    if (Atomics.load(slots, 1) >= turnId) {
+      session?.dispose();
+      session = undefined;
+      post({ type: "cancelled", turnId });
+      return;
+    }
+    if (outcome.status === "suspended") {
+      post({ type: "suspended", turnId });
+      return;
+    }
+    session = undefined;
+    if (outcome.status === "failed") {
+      post({
+        type: "failure",
+        turnId,
+        name: outcome.error.name,
+        message: outcome.error.message,
+      });
+      return;
+    }
+    // oxlint-disable-next-line @nkzw/no-instanceof -- A guest JSON object with an id is not a handle.
+    if (outcome.value instanceof ExecutionReference) {
+      post({ type: "reference", turnId, id: outcome.value.id });
+    } else {
+      post({ type: "complete", turnId, value: outcome.value });
+    }
+  }
+
+  function failTurn(turnId: number, error: unknown) {
+    session?.dispose();
+    session = undefined;
+    if (Atomics.load(slots, 1) >= turnId) {
+      post({ type: "cancelled", turnId });
+      return;
+    }
     const failure = error instanceof Error ? error : new Error(String(error));
-    post({ type: "failure", name: failure.name, message: failure.message });
+    post({ type: "failure", turnId, name: failure.name, message: failure.message });
+  }
+
+  const incoming = on(port, "message");
+  async function* commands(): AsyncGenerator<HostCommand> {
+    for await (const [cmd] of incoming) {
+      yield cmd;
+    }
+  }
+  post({ type: "ready" });
+  try {
+    for await (const cmd of commands()) {
+      switch (cmd.type) {
+        case "start": {
+          session?.dispose();
+          session = undefined;
+          activeTurnId = cmd.turnId;
+          if (isCancelled()) {
+            post({ type: "cancelled", turnId: cmd.turnId });
+            break;
+          }
+          try {
+            session = await startVm(wasm, cmd.program, cmd.names, host);
+            finishTurn(cmd.turnId, await session.drain());
+          } catch (error) {
+            failTurn(cmd.turnId, error);
+          }
+          break;
+        }
+        case "restore": {
+          session?.dispose();
+          session = undefined;
+          activeTurnId = cmd.turnId;
+          if (isCancelled()) {
+            post({ type: "cancelled", turnId: cmd.turnId });
+            break;
+          }
+          try {
+            session = await restoreVm(wasm, cmd.parked, host);
+            finishTurn(cmd.turnId, await session.deliver(cmd.replies));
+          } catch (error) {
+            failTurn(cmd.turnId, error);
+          }
+          break;
+        }
+        case "deliver": {
+          activeTurnId = cmd.turnId;
+          if (isCancelled()) {
+            session?.dispose();
+            session = undefined;
+            post({ type: "cancelled", turnId: cmd.turnId });
+            break;
+          }
+          if (!session) {
+            failTurn(cmd.turnId, new Error("Missing VM session for delivery"));
+            break;
+          }
+          try {
+            finishTurn(cmd.turnId, await session.deliver(cmd.replies));
+          } catch (error) {
+            failTurn(cmd.turnId, error);
+          }
+          break;
+        }
+        case "evict": {
+          if (!session) {
+            throw new Error("Missing VM session to park");
+          }
+          const parked = session.park();
+          session = undefined;
+          post({ type: "parked", parked }, [parked.snapshot.memory.buffer]);
+          break;
+        }
+        case "drop": {
+          session?.dispose();
+          session = undefined;
+          post({ type: "dropped" });
+          break;
+        }
+      }
+    }
   } finally {
+    session?.dispose();
     port.close();
   }
 }
@@ -75,5 +203,5 @@ async function run(port: MessagePort, { wasm, program, names, slots }: WorkerInp
 if (!parentPort) {
   throw new Error("QuickJS requires a worker");
 }
-// oxlint-disable-next-line typescript/no-unsafe-argument -- launch passes WorkerInput through Node’s untyped workerData.
+// oxlint-disable-next-line typescript/no-unsafe-argument -- launch passes WorkerBootstrap through Node’s untyped workerData.
 await run(parentPort, workerData);

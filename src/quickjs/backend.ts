@@ -1,11 +1,10 @@
-import { Worker } from "node:worker_threads";
 import { Cause, Effect, Exit, Predicate, Queue, Schema } from "effect";
 import { ImageSource } from "../execution/source.js";
 import type { Output } from "../execution/consumer.js";
 import { asInputError } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
-import type { Message, WorkerInput } from "./protocol.js";
+import type { ExecutionMessage, QuickJSPool } from "./pool.js";
 import { loadWasm } from "./vm.js";
 import type { Call, Program, Reply } from "./vm.js";
 
@@ -66,43 +65,8 @@ const invoke = Effect.fnUntraced(function* (
   return { id, name: error.name, error: error.message || error.name, details };
 });
 
-function launch(input: WorkerInput, inbox: Queue.Queue<Message>) {
-  // Node rejects --input-type when loading a worker from a file.
-  const inline = process.execArgv.some(
-    (arg) => arg === "--input-type" || arg.startsWith("--input-type="),
-  );
-  const worker = new Worker(new URL("./worker.js", import.meta.url), {
-    workerData: input,
-    ...(inline && { execArgv: [] }),
-  });
-  const receive = (message: Message) => Queue.offerUnsafe(inbox, message);
-  worker.on("message", receive);
-  worker.once("error", (error) => receive({ type: "failure", message: String(error) }));
-  const exited = new Promise<void>((resolve) => {
-    worker.once("exit", (code) => {
-      receive({ type: "failure", message: `QuickJS worker exited before completion (${code})` });
-      resolve();
-    });
-  });
-  return {
-    reply: (reply: Reply) => {
-      try {
-        worker.postMessage(reply);
-      } catch (error) {
-        receive({ type: "failure", message: String(error) });
-      }
-    },
-    async stop() {
-      // Interrupt synchronous computation and wake a writer waiting for space.
-      Atomics.store(input.slots, 0, -1);
-      Atomics.notify(input.slots, 0);
-      await worker.terminate();
-      await exited;
-    },
-  };
-}
-
 export function quickjs(
+  pool: QuickJSPool,
   program: Program,
   bind: (id: number) => Bindings,
   notify: (id: number, message: string) => void,
@@ -112,13 +76,15 @@ export function quickjs(
     const output = open();
     const run = Effect.gen(function* () {
       const wasm = yield* Effect.tryPromise(loadWasm);
-      const inbox = yield* Queue.unbounded<Message>();
-      const slots = new Int32Array(new SharedArrayBuffer(4));
-      slots[0] = 16;
+      const inbox = yield* Queue.unbounded<ExecutionMessage>();
       const names = Object.keys(bindings);
-      const worker = yield* Effect.acquireRelease(
-        Effect.try(() => launch({ wasm, program, names, slots }, inbox)),
-        (worker) => Effect.promise(() => worker.stop()),
+      const handle = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          pool.submit(wasm, program, names, (message) => {
+            Queue.offerUnsafe(inbox, message);
+          }),
+        ),
+        (execution) => Effect.promise(() => execution.cancel()),
       );
 
       for (;;) {
@@ -138,8 +104,10 @@ export function quickjs(
             } else {
               output.append(message.data);
             }
-            Atomics.add(slots, 0, 1);
-            Atomics.notify(slots, 0);
+            handle.ack(message.turnId);
+            break;
+          case "suspended":
+            handle.onSuspended();
             break;
           case "reference":
             return { type: "execution" as const, value: message.id };
@@ -156,7 +124,7 @@ export function quickjs(
           }
           case "call":
             // Calls live only as long as this VM. Executions they submit belong to the supervisor.
-            yield* Effect.forkScoped(Effect.map(invoke(bindings, message.request), worker.reply));
+            yield* Effect.forkScoped(Effect.map(invoke(bindings, message.request), handle.reply));
             break;
         }
       }

@@ -12,6 +12,7 @@ import { processBindings } from "./quickjs/bash.js";
 import type { Command, ProcessExecution } from "./process/backend.js";
 import { binding, quickjs } from "./quickjs/backend.js";
 import type { QuickJSExecution, Bindings } from "./quickjs/backend.js";
+import { makeQuickJSPool } from "./quickjs/pool.js";
 import { executionBindings, managementBindings } from "./quickjs/executions.js";
 import type { Program } from "./quickjs/vm.js";
 
@@ -93,6 +94,8 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   publish = () => {},
 }: RuntimeOptions = {}) {
   const target = environment ?? (yield* makeLocalEnvironment());
+  // Register pool shutdown before supervisor so scope close stops executions first.
+  const pool = yield* makeQuickJSPool();
   const host = yield* makeHost(target, limits, publish, generation);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
@@ -112,7 +115,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
       };
       return host.start(
         child.code,
-        quickjs(vm, bind, notify),
+        quickjs(pool, vm, bind, notify),
         parent === undefined ? "normal" : { parent },
       );
     }
@@ -122,10 +125,10 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const manage = (code: string) =>
     host.start(
       code,
-      quickjs({ code }, () => ({ ...managementBindings(host), api: apiBinding() }), notify),
+      quickjs(pool, { code }, () => ({ ...managementBindings(host), api: apiBinding() }), notify),
       "management",
     );
-  return { ...host, evaluate, manage };
+  return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate, manage };
 });
 
 export type Runtime = Effect.Success<ReturnType<typeof makeRuntime>>;

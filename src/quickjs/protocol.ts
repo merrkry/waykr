@@ -1,21 +1,33 @@
 import type { Schema } from "effect";
-import type { Call, Program } from "./vm.js";
+import type { Call, ParkedVm, Program, Reply } from "./vm.js";
 
 export const notificationBytes = 32 * 1024;
+export const outputCredits = 16;
 
-export interface WorkerInput {
+export interface WorkerBootstrap {
   wasm: WebAssembly.Module;
-  program: Program;
-  names: Array<string>;
-  // Available output slots. A negative count asks the VM to stop.
+  // slots[0]: available output credits (0..outputCredits, or -1 on cancel)
+  // slots[1]: highest cancelled turnId on this worker (monotonic)
   slots: Int32Array<SharedArrayBuffer>;
 }
 
-export type Message =
-  | { type: "call"; request: Call }
-  | { type: "output"; data: Uint8Array }
-  | { type: "notify"; message: string }
-  | { type: "image"; source: Schema.Json }
-  | { type: "reference"; id: number }
-  | { type: "complete"; value: Schema.Json | Uint8Array }
-  | { type: "failure"; name?: string; message: string };
+export type HostCommand =
+  | { type: "start"; turnId: number; program: Program; names: Array<string> }
+  | { type: "restore"; turnId: number; parked: ParkedVm; replies: Array<Reply> }
+  | { type: "deliver"; turnId: number; replies: Array<Reply> }
+  | { type: "evict" }
+  | { type: "drop" };
+
+export type WorkerMessage =
+  | { type: "ready" }
+  | { type: "call"; turnId: number; request: Call }
+  | { type: "output"; turnId: number; data: Uint8Array }
+  | { type: "notify"; turnId: number; message: string }
+  | { type: "image"; turnId: number; source: Schema.Json }
+  | { type: "suspended"; turnId: number }
+  | { type: "reference"; turnId: number; id: number }
+  | { type: "complete"; turnId: number; value: Schema.Json | Uint8Array }
+  | { type: "failure"; turnId: number; name?: string; message: string }
+  | { type: "cancelled"; turnId: number }
+  | { type: "parked"; parked: ParkedVm }
+  | { type: "dropped" };
