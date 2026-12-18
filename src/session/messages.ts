@@ -1,5 +1,35 @@
 import type { AssistantMessage, Message, SystemMessage } from "@earendil-works/pi-ai";
 
+export interface Compaction {
+  role: "compaction";
+  timestamp: number;
+  fromSequence: number;
+  throughSequence: number;
+  summary: string;
+}
+
+export interface ConversationEntry {
+  sequence: number;
+  message: Message;
+}
+
+export interface SessionContext {
+  initial?: SystemMessage;
+  compaction?: Compaction;
+  entries: Array<ConversationEntry>;
+}
+
+export function project(context: SessionContext, sequence: number, message: Message | Compaction) {
+  if (message.role === "compaction") {
+    context.compaction = message;
+    context.entries = context.entries.filter((entry) => entry.sequence > message.throughSequence);
+  } else if (message.role === "system" && !message.sections) {
+    context.initial = message;
+  } else {
+    context.entries.push({ sequence, message });
+  }
+}
+
 export function forkNotice(source: string, sequence: number, timestamp: number): SystemMessage {
   return {
     role: "system",
@@ -15,7 +45,7 @@ export function forkNotice(source: string, sequence: number, timestamp: number):
 
 // Only keep what the conversation needs. Provider diagnostics, private thinking,
 // tool implementation details and nested calls belong to separate tracing.
-export function encodeMessage(message: Message) {
+export function encodeMessage(message: Message | Compaction) {
   switch (message.role) {
     case "assistant": {
       const { role, api, provider, model, timestamp, stopReason } = message;
@@ -40,9 +70,12 @@ export function encodeMessage(message: Message) {
 }
 
 // Pi requires usage even for historical replies that incur no new charges.
-type StoredMessage = Exclude<Message, AssistantMessage> | Omit<AssistantMessage, "usage">;
+type StoredMessage =
+  | Compaction
+  | Exclude<Message, AssistantMessage>
+  | Omit<AssistantMessage, "usage">;
 const decode: (text: string) => StoredMessage = JSON.parse;
-export function decodeMessage(text: string): Message {
+export function decodeMessage(text: string): Message | Compaction {
   const message = decode(text);
   if (message.role !== "assistant") {
     return message;

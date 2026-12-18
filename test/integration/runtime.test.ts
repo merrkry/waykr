@@ -14,6 +14,7 @@ for (const scenario of [
   "python",
   "management",
   "harness",
+  "compaction",
   "exec",
   "patch",
   "environment",

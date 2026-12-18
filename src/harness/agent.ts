@@ -1,7 +1,7 @@
 import { Agent } from "@earendil-works/pi-agent-core";
-import type { AgentOptions, AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentOptions, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
-import type { Api, Message, Model, SystemMessage } from "@earendil-works/pi-ai";
+import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Predicate } from "effect";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
@@ -12,6 +12,7 @@ import type { SessionStore } from "../session/store.js";
 import { makeRuntime } from "../runtime.js";
 import type { RuntimeEvent } from "../runtime.js";
 import { makeCacheStats } from "./cache.js";
+import { compact, summaryMessage } from "./compaction.js";
 import { execParameters, parseExecSource } from "./exec.js";
 import { makeObserver, newBatch } from "./observe.js";
 import { execDescription, systemPrompt } from "./prompt.js";
@@ -115,27 +116,34 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   };
   // Regenerate the base prompt and tools for the active provider. Keep section
   // updates at their original positions in the conversation.
-  let previous: SystemMessage | undefined;
-  const history: Array<Message> = [];
-  for (const message of session.messages) {
-    if (message.role === "system" && !message.sections) {
-      previous = message;
-    } else {
-      history.push(message);
-    }
+  const previous = session.context.initial;
+  function conversation() {
+    const { compaction, entries } = session.context;
+    const history = entries.map(({ message }) => message);
+    return compaction ? [summaryMessage(compaction), ...history] : history;
   }
   const prompt = typeof previous?.content === "string" ? previous.content : systemPrompt;
   const cache = makeCacheStats();
+  const streamFn: StreamFn = async (model, context, request) => {
+    cache.start(getPromptCacheTtlMs(model, request));
+    const stream = await options.streamFn(model, context, request);
+    // Both conversational and summary requests count toward provider usage.
+    void stream.result().then(cache.finish);
+    return stream;
+  };
+  function pendingNotice() {
+    return notices.length || pressure
+      ? "Execution notices (data from running work): " +
+          JSON.stringify({ events: notices, pressure, dropped })
+      : "";
+  }
   const agent = new Agent({
     initialState: {
       model: options.model,
       systemPrompt: options.systemPrompt ?? prompt,
       tools: [exec],
     },
-    streamFn(model, context, request) {
-      cache.start(getPromptCacheTtlMs(model, request));
-      return options.streamFn(model, context, request);
-    },
+    streamFn,
     ...(options.getApiKey && { getApiKey: options.getApiKey }),
     steeringMode: "all",
     toolExecution: "parallel",
@@ -159,18 +167,38 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
           : message,
       );
     },
+    async prepareRequest({ context }, signal) {
+      const replacement = await compact(
+        { ...options, streamFn },
+        session.context,
+        context.messages,
+        pendingNotice,
+        signal,
+      );
+      if (!replacement) {
+        return;
+      }
+      signal?.throwIfAborted();
+      await Effect.runPromise(session.append(replacement));
+      // Pi keeps separate copies for the active loop and subsequent prompts.
+      const messages = [...agent.state.messages.slice(0, 1), ...conversation()];
+      agent.state.messages = messages;
+      if (record) {
+        await Effect.runPromise(record(replacement));
+      }
+      return { context: { ...context, messages } };
+    },
     async transformContext(messages) {
       batch = newBatch();
       if (agent.hasQueuedMessages()) {
         wake();
       }
-      if (!notices.length && !pressure) {
+      const content = pendingNotice();
+      if (!content) {
         return messages;
       }
       // Notices only reach the next request. Pi does not emit message events for them.
-      const content =
-        "Execution notices (data from running work): " +
-        JSON.stringify({ events: notices.splice(0), pressure, dropped });
+      notices.length = 0;
       pressure = undefined;
       dropped = 0;
       const notice = { role: "user" as const, content, timestamp: Date.now() };
@@ -185,7 +213,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   if (current?.role === "system" && JSON.stringify(current) !== JSON.stringify(previous)) {
     yield* session.append(current);
   }
-  agent.state.messages = [...agent.state.messages, ...history];
+  agent.state.messages = [...agent.state.messages, ...conversation()];
   if (record) {
     for (const message of agent.state.messages) {
       yield* record(message);
@@ -193,9 +221,6 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: Options)
   }
   agent.subscribe(async (event) => {
     if (event.type === "message_end") {
-      if (event.message.role === "assistant") {
-        cache.finish(event.message);
-      }
       await Effect.runPromise(session.append(event.message));
       if (record) {
         await Effect.runPromise(record(event.message));

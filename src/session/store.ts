@@ -6,7 +6,8 @@ import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../execution/history.js";
-import { decodeMessage, encodeMessage, forkNotice } from "./messages.js";
+import { decodeMessage, encodeMessage, forkNotice, project } from "./messages.js";
+import type { Compaction, SessionContext } from "./messages.js";
 
 const tables = [
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -81,7 +82,12 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     }
     return row.sequence;
   });
-  const insert = (id: string, sequence: number, message: Message, transient = false) => sql`
+  const insert = (
+    id: string,
+    sequence: number,
+    message: Message | Compaction,
+    transient = false,
+  ) => sql`
     INSERT INTO events (session_id, sequence, timestamp, role, transient, message)
     VALUES (${id}, ${sequence}, ${message.timestamp}, ${message.role}, ${Number(transient)}, ${encodeMessage(message)})
   `;
@@ -113,11 +119,27 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           yield* sql`INSERT INTO sessions VALUES (${id},${Date.now()},NULL,NULL)`;
         }
         let sequence = yield* latest(id);
-        const rows = yield* sql<{ message: string }>`
-          SELECT message FROM events WHERE session_id = ${id} AND transient = 0 ORDER BY sequence
+        // Only load the current window. A fork may have copied the covered
+        // messages without the later event that summarized them.
+        const rows = yield* sql<{ sequence: number; message: string }>`
+          WITH latest AS (
+            SELECT sequence, json_extract(message, '$.throughSequence') AS cutoff
+            FROM events WHERE session_id = ${id} AND role = 'compaction'
+            ORDER BY sequence DESC LIMIT 1
+          )
+          SELECT sequence, message FROM events WHERE session_id = ${id} AND transient = 0 AND (
+            (sequence > coalesce((SELECT cutoff FROM latest), 0) AND role != 'compaction')
+            OR sequence = (SELECT sequence FROM latest)
+            OR (role = 'system' AND json_extract(message, '$.sections') IS NULL)
+          ) ORDER BY sequence
         `;
-        const messages = yield* Effect.try({
-          try: () => rows.map((row) => decodeMessage(row.message)),
+        const context: SessionContext = { entries: [] };
+        yield* Effect.try({
+          try: () => {
+            for (const row of rows) {
+              project(context, row.sequence, decodeMessage(row.message));
+            }
+          },
           catch: asInputError,
         });
         const [allocated] = yield* sql<{ generation: number }>`
@@ -128,12 +150,18 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           return yield* invalid("Missing supervisor allocator");
         }
         // A competing writer cannot silently merge a different continuation.
-        const append = Effect.fnUntraced(function* (message: Message, transient: boolean = false) {
+        const append = Effect.fnUntraced(function* (
+          message: Message | Compaction,
+          transient: boolean = false,
+        ) {
           const next = sequence + 1;
           yield* insert(id, next, message, transient);
           sequence = next;
+          if (!transient) {
+            project(context, next, message);
+          }
         });
-        return { id, messages, append, generation: allocated.generation };
+        return { id, context, append, generation: allocated.generation };
       }),
     );
   return { query, open, fork };

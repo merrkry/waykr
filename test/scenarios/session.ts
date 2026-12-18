@@ -25,14 +25,14 @@ const scenario = Effect.gen(function* () {
   const reopened = yield* store.open(parent);
   const fork = yield* store.open(child);
   assert.notEqual(fork.id, parent);
-  assert.equal(fork.messages.length, 2);
-  assert.equal(fork.messages[0]?.content, "first");
-  const notice = fork.messages[1];
+  assert.equal(fork.context.entries.length, 2);
+  assert.equal(fork.context.entries[0]?.message.content, "first");
+  const notice = fork.context.entries[1]?.message;
   assert.equal(notice?.role, "system");
   assert.ok(getSystemMessageText(notice).includes(parent));
   assert.match(getSystemMessageText(notice), /through sequence 2\b/);
   assert.deepEqual(
-    reopened.messages.map((m) => m.content),
+    reopened.context.entries.map((entry) => entry.message.content),
     ["first", "later", "after fork"],
   );
   const stale = yield* store.open(child);
