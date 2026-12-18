@@ -1,0 +1,138 @@
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import type { Message } from "@earendil-works/pi-ai";
+import { SqliteClient } from "@effect/sql-sqlite-node";
+import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { Reactivity } from "effect/reactivity";
+import { asInputError, invalid } from "../execution/history.js";
+import { decodeMessage, encodeMessage } from "./messages.js";
+
+const tables = [
+  `CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, created_at INTEGER NOT NULL,
+    forked_from TEXT REFERENCES sessions(id), fork_sequence INTEGER
+  ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS events (
+    session_id TEXT NOT NULL REFERENCES sessions(id), sequence INTEGER NOT NULL,
+    timestamp INTEGER NOT NULL, role TEXT NOT NULL, transient INTEGER NOT NULL,
+    message TEXT NOT NULL CHECK(json_valid(message)), PRIMARY KEY(session_id,sequence)
+  ) STRICT`,
+];
+export const historySchema = tables.join(";\n");
+
+const value = Schema.Union([Schema.Null, Schema.String, Schema.Finite]);
+const rowsOrError = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Union([Schema.String, Schema.Array(Schema.Record(Schema.String, value))]),
+  ),
+);
+const makeReader = Effect.fnUntraced(function* (path: string) {
+  const spawn = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const pool = yield* Semaphore.make(2);
+  const script = fileURLToPath(new URL("./query.js", import.meta.url));
+  const read = Effect.fnUntraced(function* (
+    sql: string,
+    params: ReadonlyArray<string | number | null>,
+  ) {
+    const input = JSON.stringify({ path, sql, params });
+    const child = yield* spawn.spawn(
+      ChildProcess.make(process.execPath, [script], {
+        stdin: Stream.make(new TextEncoder().encode(input)),
+        stderr: "inherit",
+        forceKillAfter: "100 millis",
+      }),
+    );
+    const response = yield* child.stdout.pipe(Stream.decodeText(), Stream.mkString);
+    if ((yield* child.exitCode) !== 0) {
+      return yield* invalid("History reader exited unexpectedly");
+    }
+    const rows = yield* rowsOrError(response);
+    if (typeof rows === "string") {
+      return yield* invalid(rows);
+    }
+    return rows;
+  });
+  return (sql: string, params: ReadonlyArray<string | number | null> = []) =>
+    Effect.scoped(read(sql, params)).pipe(Effect.timeout("3 seconds"), pool.withPermits(1));
+});
+
+export const openSessionStore = Effect.fn("openSessionStore")(function* (filename: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = (yield* Path.Path).resolve(filename);
+  yield* Effect.scoped(fs.open(path, { flag: "a", mode: 0o600 }));
+  const sql = yield* SqliteClient.make({ filename: path, busyTimeout: "100 millis" }).pipe(
+    Effect.provide(Reactivity.layer),
+  );
+  for (const table of tables) {
+    yield* sql.unsafe(table);
+  }
+  // One disjoint range of execution IDs for each supervisor attached to this store.
+  yield* sql`CREATE TABLE IF NOT EXISTS allocator (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL) STRICT`;
+  yield* sql`INSERT OR IGNORE INTO allocator VALUES (1,0)`;
+  const query = yield* makeReader(path);
+  const latest = Effect.fnUntraced(function* (id: string) {
+    const [row] = yield* sql<{ sequence: number }>`
+      SELECT coalesce((SELECT max(sequence) FROM events WHERE session_id = ${id}), 0) AS sequence
+      FROM sessions WHERE id = ${id}
+    `;
+    if (!row) {
+      return yield* invalid("Unknown session");
+    }
+    return row.sequence;
+  });
+  const fork = (source: string, through?: number) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const end = yield* latest(source);
+        const sequence = through ?? end;
+        if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > end) {
+          return yield* invalid("Invalid fork sequence");
+        }
+        const id = randomUUID();
+        yield* sql`INSERT INTO sessions VALUES (${id},${Date.now()},${source},${sequence})`;
+        yield* sql`
+          INSERT INTO events SELECT ${id}, sequence, timestamp, role, transient, message
+          FROM events WHERE session_id = ${source} AND sequence <= ${sequence}
+        `;
+        return id;
+      }),
+    );
+
+  const open = (existing?: string) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const id = existing ?? randomUUID();
+        if (existing === undefined) {
+          yield* sql`INSERT INTO sessions VALUES (${id},${Date.now()},NULL,NULL)`;
+        }
+        let sequence = yield* latest(id);
+        const rows = yield* sql<{ message: string }>`
+          SELECT message FROM events WHERE session_id = ${id} AND transient = 0 ORDER BY sequence
+        `;
+        const messages = yield* Effect.try({
+          try: () => rows.map((row) => decodeMessage(row.message)),
+          catch: asInputError,
+        });
+        const [allocated] = yield* sql<{ generation: number }>`
+          UPDATE allocator SET generation = generation + 1 WHERE id = 1
+          RETURNING generation - 1 AS generation
+        `;
+        if (!allocated) {
+          return yield* invalid("Missing supervisor allocator");
+        }
+        // A competing writer cannot silently merge a different continuation.
+        const append = Effect.fnUntraced(function* (message: Message, transient: boolean = false) {
+          const next = sequence + 1;
+          yield* sql`
+            INSERT INTO events (session_id, sequence, timestamp, role, transient, message)
+            VALUES (${id}, ${next}, ${message.timestamp}, ${message.role}, ${Number(transient)}, ${encodeMessage(message)})
+          `;
+          sequence = next;
+        });
+        return { id, messages, append, generation: allocated.generation };
+      }),
+    );
+  return { query, open, fork };
+});
+export type SessionStore = Effect.Success<ReturnType<typeof openSessionStore>>;

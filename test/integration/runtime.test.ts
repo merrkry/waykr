@@ -17,6 +17,7 @@ for (const scenario of [
   "exec",
   "patch",
   "environment",
+  "session",
 ]) {
   it.live.each(["node", "bun"])(
     `%s runs the ${scenario} scenario`,
