@@ -6,12 +6,14 @@ import type { ParkedVm, Program, Reply } from "./vm.js";
 
 const maxTurnIdBeforeRecycle = 1_000_000_000;
 
+export type PoolPriority = "normal" | "management";
+
 export interface PoolOptions {
   /** Number of warm empty workers retained while idle. */
   warmWorkers?: number;
   /** Idle hold time before snapshotting a suspended VM to free its worker. */
   parkDelayMs?: number;
-  /** Continuous busy time across all workers before spawning an overflow worker. */
+  /** Wait threshold before spawning an overflow worker for normal queued work. */
   overflowDelayMs?: number;
   /** Idle time before terminating excess empty workers above warmWorkers. */
   idleShrinkMs?: number;
@@ -41,6 +43,7 @@ type ExecutionState =
   | { status: "done" };
 
 interface ExecutionEntry {
+  readonly priority: PoolPriority;
   state: ExecutionState;
   pendingReplies: Array<Reply>;
   readyForReplies: boolean;
@@ -82,6 +85,24 @@ function clearTimer(timer: ReturnType<typeof setTimeout> | undefined) {
   return undefined;
 }
 
+// Snapshot mutable host payloads at handoff, matching immediate postMessage ownership.
+function cloneReply(reply: Reply): Reply {
+  if ("error" in reply) {
+    return {
+      ...reply,
+      ...(reply.details && { details: { ...reply.details } }),
+    };
+  }
+  return {
+    id: reply.id,
+    value:
+      reply.value !== null && typeof reply.value === "object"
+        ? structuredClone(reply.value)
+        : reply.value,
+    ...(reply.bytes && { bytes: new Uint8Array(reply.bytes) }),
+  };
+}
+
 function releaseCredit(slots: Int32Array<SharedArrayBuffer>) {
   for (;;) {
     const current = Atomics.load(slots, 0);
@@ -98,12 +119,18 @@ function releaseCredit(slots: Int32Array<SharedArrayBuffer>) {
 export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: PoolOptions = {}) {
   const config = { ...defaults, ...options };
   const workers = new Set<PoolWorker>();
+  const terminating = new Set<Promise<void>>();
+  const priorityQueue: Array<ExecutionEntry> = [];
   const runQueue: Array<ExecutionEntry> = [];
   const executions = new Set<ExecutionEntry>();
   let cachedWasm: WebAssembly.Module | undefined;
+  // Tracks how long the current front of runQueue has stalled without a dispatch.
+  let headWaitingSince: number | undefined;
   let overflowTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let closing: Promise<void> | undefined;
+
+  const hasQueued = () => priorityQueue.length > 0 || runQueue.length > 0;
 
   function clearWorkerTimers(entry: PoolWorker) {
     entry.parkTimer = clearTimer(entry.parkTimer);
@@ -113,6 +140,43 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
 
   function clearOverflowTimer() {
     overflowTimer = clearTimer(overflowTimer);
+  }
+
+  function enqueue(exec: ExecutionEntry) {
+    if (exec.priority === "management") {
+      priorityQueue.push(exec);
+    } else {
+      if (!runQueue.length) {
+        headWaitingSince = performance.now();
+      }
+      runQueue.push(exec);
+    }
+  }
+
+  function dequeue(): ExecutionEntry | undefined {
+    const urgent = priorityQueue.shift();
+    if (urgent) {
+      return urgent;
+    }
+    const next = runQueue.shift();
+    headWaitingSince = runQueue.length ? performance.now() : undefined;
+    return next;
+  }
+
+  function removeQueued(exec: ExecutionEntry) {
+    const queue = exec.priority === "management" ? priorityQueue : runQueue;
+    const index = queue.indexOf(exec);
+    if (index < 0) {
+      return;
+    }
+    queue.splice(index, 1);
+    if (queue === runQueue) {
+      headWaitingSince = runQueue.length
+        ? index === 0
+          ? performance.now()
+          : headWaitingSince
+        : undefined;
+    }
   }
 
   function finishExecution(exec: ExecutionEntry, message?: ExecutionMessage) {
@@ -155,28 +219,58 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     Atomics.store(entry.slots, 1, 2_147_483_647);
     Atomics.store(entry.slots, 0, -1);
     Atomics.notify(entry.slots, 0);
-    if (
-      previous.kind === "busy" ||
-      previous.kind === "holding" ||
-      previous.kind === "evicting" ||
-      previous.kind === "dropping"
-    ) {
-      const { exec } = previous;
-      if (exec.state.status === "cancelling") {
-        finishExecution(exec);
-      } else if (exec.state.status !== "done") {
-        finishExecution(exec, {
-          type: "failure",
-          turnId: previous.kind === "busy" ? previous.turnId : 0,
-          message: reason ?? "QuickJS worker terminated unexpectedly",
-        });
-      }
+
+    const failureReason = reason ?? "QuickJS worker terminated unexpectedly";
+    // A worker that died before reaching ready indicates a bootstrap failure.
+    // Fail currently queued work instead of respawning in an infinite loop.
+    const failedQueued =
+      previous.kind === "booting" && !closed
+        ? [...priorityQueue.splice(0), ...runQueue.splice(0)]
+        : [];
+    if (failedQueued.length) {
+      headWaitingSince = undefined;
     }
-    const terminated = entry.worker.terminate().then(
-      () => entry.exited,
-      () => entry.exited,
-    );
-    schedule();
+
+    const terminated = entry.worker
+      .terminate()
+      .then(
+        () => entry.exited,
+        () => entry.exited,
+      )
+      .finally(() => {
+        terminating.delete(terminated);
+      });
+    terminating.add(terminated);
+
+    const settleAfterExit = () => {
+      for (const queued of failedQueued) {
+        if (queued.state.status !== "done") {
+          finishExecution(queued, { type: "failure", turnId: 0, message: failureReason });
+        }
+      }
+      if (
+        previous.kind === "busy" ||
+        previous.kind === "holding" ||
+        previous.kind === "evicting" ||
+        previous.kind === "dropping"
+      ) {
+        const { exec } = previous;
+        if (exec.state.status === "cancelling") {
+          finishExecution(exec);
+        } else if (exec.state.status !== "done") {
+          finishExecution(exec, {
+            type: "failure",
+            turnId: previous.kind === "busy" ? previous.turnId : 0,
+            message: failureReason,
+          });
+        }
+      }
+    };
+    void terminated.then(settleAfterExit);
+
+    if (!failedQueued.length) {
+      schedule();
+    }
     return terminated;
   }
 
@@ -254,6 +348,10 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       return;
     }
     if (exec.state.status === "holding") {
+      if (hasQueued()) {
+        evictWorker(exec.state.worker);
+        return;
+      }
       const { worker: entry } = exec.state;
       clearWorkerTimers(entry);
       const replies = exec.pendingReplies.splice(0);
@@ -267,7 +365,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     }
     if (exec.state.status === "parked") {
       exec.state = { status: "queued_restore", parked: exec.state.parked };
-      runQueue.push(exec);
+      enqueue(exec);
       schedule();
     }
   }
@@ -308,14 +406,20 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         }
         entry.state = { kind: "holding", exec };
         exec.state = { status: "holding", worker: entry };
+        if (hasQueued()) {
+          // Give waiting work the worker before notifying the suspending guest,
+          // so immediate synchronous replies cannot starve queued executions.
+          evictWorker(entry);
+        } else {
+          entry.parkTimer = setTimeout(() => {
+            entry.parkTimer = undefined;
+            if (entry.state.kind === "holding" && entry.state.exec === exec) {
+              evictWorker(entry);
+            }
+          }, config.parkDelayMs);
+          entry.parkTimer.unref?.();
+        }
         exec.onMessage(message);
-        entry.parkTimer = setTimeout(() => {
-          entry.parkTimer = undefined;
-          if (entry.state.kind === "holding" && entry.state.exec === exec) {
-            evictWorker(entry);
-          }
-        }, config.parkDelayMs);
-        entry.parkTimer.unref?.();
         schedule();
         return;
       }
@@ -376,10 +480,20 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       (arg) => arg === "--input-type" || arg.startsWith("--input-type="),
     );
     const workerData: WorkerBootstrap = { wasm: cachedWasm, slots };
-    const worker = new Worker(new URL("./worker.js", import.meta.url), {
-      workerData,
-      ...(inline && { execArgv: [] }),
-    });
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("./worker.js", import.meta.url), {
+        workerData,
+        ...(inline && { execArgv: [] }),
+      });
+    } catch (error) {
+      const queued = [...priorityQueue.splice(0), ...runQueue.splice(0)];
+      headWaitingSince = undefined;
+      for (const exec of queued) {
+        finishExecution(exec, { type: "failure", turnId: 0, message: String(error) });
+      }
+      return;
+    }
     const exited = Promise.withResolvers<void>();
     const entry: PoolWorker = {
       worker,
@@ -406,12 +520,12 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
 
   function schedule() {
     clearOverflowTimer();
-    if (closed || !runQueue.length) {
+    if (closed || !hasQueued()) {
       return;
     }
 
-    // 1. Reuse any empty warm workers immediately.
-    while (runQueue.length) {
+    // 1. Reuse any empty warm workers immediately, serving management work first.
+    while (hasQueued()) {
       let empty: PoolWorker | undefined;
       for (const w of workers) {
         if (w.state.kind === "empty") {
@@ -422,12 +536,12 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       if (!empty) {
         break;
       }
-      const next = runQueue.shift();
+      const next = dequeue();
       if (next) {
         dispatch(empty, next);
       }
     }
-    if (!runQueue.length) {
+    if (!hasQueued()) {
       return;
     }
 
@@ -442,7 +556,8 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         pendingWorkers++;
       }
     }
-    let needed = runQueue.length - pendingWorkers;
+    const totalQueued = priorityQueue.length + runQueue.length;
+    let needed = totalQueued - pendingWorkers;
     for (const w of workers) {
       if (needed <= 0) {
         break;
@@ -453,12 +568,19 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         needed--;
       }
     }
-    if (pendingWorkers > 0) {
+
+    // 3. Management work obtains a worker immediately rather than waiting behind
+    //    ordinary CPU-bound backlog or overflow timers.
+    if (priorityQueue.length > pendingWorkers) {
+      spawnWorker();
+      return;
+    }
+    if (pendingWorkers > 0 || !runQueue.length) {
       return;
     }
 
-    // 3. First worker spawns immediately; overflow workers spawn once all
-    // existing busy workers have been continuously occupied for overflowDelayMs.
+    // 4. First worker spawns immediately; overflow workers spawn once either the
+    //    head of the queue or every busy worker has waited overflowDelayMs.
     if (workers.size === 0) {
       spawnWorker();
       return;
@@ -470,15 +592,22 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         minBusyMs = Math.min(minBusyMs, now - w.state.busySince);
       }
     }
-    if (minBusyMs >= config.overflowDelayMs) {
+    const headWaitMs = headWaitingSince === undefined ? 0 : now - headWaitingSince;
+    const remaining = Math.min(
+      config.overflowDelayMs - minBusyMs,
+      config.overflowDelayMs - headWaitMs,
+    );
+    if (remaining <= 0) {
       spawnWorker();
       return;
     }
-    const wait = Math.max(1, Math.ceil(config.overflowDelayMs - minBusyMs));
-    overflowTimer = setTimeout(() => {
-      overflowTimer = undefined;
-      schedule();
-    }, wait);
+    overflowTimer = setTimeout(
+      () => {
+        overflowTimer = undefined;
+        schedule();
+      },
+      Math.max(1, Math.ceil(remaining)),
+    );
     overflowTimer.unref?.();
   }
 
@@ -487,9 +616,11 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     program: Program,
     names: Array<string>,
     onMessage: (message: ExecutionMessage) => void,
+    priority: PoolPriority = "normal",
   ): ExecutionHandle {
     cachedWasm ??= wasm;
     const exec: ExecutionEntry = {
+      priority,
       state: { status: "queued_start", program, names },
       pendingReplies: [],
       readyForReplies: false,
@@ -500,7 +631,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       onMessage({ type: "failure", turnId: 0, message: "QuickJS worker pool closed" });
     } else {
       executions.add(exec);
-      runQueue.push(exec);
+      enqueue(exec);
       schedule();
     }
 
@@ -509,7 +640,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         if (exec.state.status === "done" || exec.state.status === "cancelling") {
           return;
         }
-        exec.pendingReplies.push(reply);
+        exec.pendingReplies.push(cloneReply(reply));
         maybeDeliver(exec);
       },
       ack(turnId: number) {
@@ -533,10 +664,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
           return current.done.promise;
         }
         if (current.status === "queued_start" || current.status === "queued_restore") {
-          const index = runQueue.indexOf(exec);
-          if (index >= 0) {
-            runQueue.splice(index, 1);
-          }
+          removeQueued(exec);
           finishExecution(exec);
           return Promise.resolve();
         }
@@ -582,7 +710,8 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     }
     closed = true;
     clearOverflowTimer();
-    const queued = runQueue.splice(0);
+    headWaitingSince = undefined;
+    const queued = [...priorityQueue.splice(0), ...runQueue.splice(0)];
     for (const exec of queued) {
       finishExecution(exec, {
         type: "failure",
@@ -599,7 +728,9 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         });
       }
     }
-    closing = Promise.all([...workers].map((entry) => killWorker(entry))).then(() => undefined);
+    closing = Promise.all([...[...workers].map((entry) => killWorker(entry)), ...terminating]).then(
+      () => undefined,
+    );
     return closing;
   }
 
@@ -627,7 +758,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       busy,
       holding,
       parked,
-      queued: runQueue.length,
+      queued: priorityQueue.length + runQueue.length,
     };
   }
 

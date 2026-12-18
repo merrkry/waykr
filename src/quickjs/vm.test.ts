@@ -244,3 +244,67 @@ it("parks and restores suspended closures across multiple turns while preserving
   const refDone = await refSession.deliver([{ id: calls[0]!.id, value: null }]);
   expect(refDone).toEqual({ status: "completed", value: new ExecutionReference(42) });
 });
+
+it("drains after each delivered reply so race order, early exit, and heap reuse hold", async () => {
+  const calls: Array<Call> = [];
+  const outputs: Array<string> = [];
+  const host = {
+    call: (request: Call) => calls.push(request),
+    output: (text: string) => outputs.push(text),
+    interrupted: () => false,
+  };
+
+  // Early settlement must stop delivering subsequent queued replies.
+  let session = await startVm(
+    wasm,
+    { code: 'const a = echo(1); echo(2).then(() => text("late")); return await a' },
+    ["echo"],
+    host,
+  );
+  expect(await session.drain()).toEqual({ status: "suspended" });
+  expect(
+    await session.deliver([
+      { id: calls[0]!.id, value: 1 },
+      { id: calls[1]!.id, value: 2 },
+    ]),
+  ).toEqual({ status: "completed", value: 1 });
+  expect(outputs).toEqual([]);
+
+  // Draining per reply preserves Promise.race ordering across extra microtask hops.
+  calls.length = 0;
+  session = await startVm(
+    wasm,
+    { code: "const a = echo(1).then(x => x); const b = echo(2); return Promise.race([a, b])" },
+    ["echo"],
+    host,
+  );
+  expect(await session.drain()).toEqual({ status: "suspended" });
+  expect(
+    await session.deliver([
+      { id: calls[0]!.id, value: 1 },
+      { id: calls[1]!.id, value: 2 },
+    ]),
+  ).toEqual({ status: "completed", value: 1 });
+
+  // Draining per reply lets consumed binary buffers be collected before later replies allocate.
+  calls.length = 0;
+  session = await startVm(
+    wasm,
+    {
+      code: "return Promise.all(Array.from({length: 5}, () => readBuf().then(x => x.data.length)))",
+      memoryLimit: 2 * 1024 * 1024,
+    },
+    ["readBuf"],
+    host,
+  );
+  expect(await session.drain()).toEqual({ status: "suspended" });
+  const replies: Array<Reply> = calls.map((call) => ({
+    id: call.id,
+    value: {},
+    bytes: new Uint8Array(700_000),
+  }));
+  expect(await session.deliver(replies)).toEqual({
+    status: "completed",
+    value: [700_000, 700_000, 700_000, 700_000, 700_000],
+  });
+});

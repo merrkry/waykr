@@ -159,6 +159,7 @@ function makeSession(
   memoryLimit: number,
   pending: Map<number, number>,
   state: PendingState,
+  host: VmHost,
   restored: boolean,
 ): VmSession {
   let disposed = false;
@@ -182,18 +183,11 @@ function makeSession(
     vm.dispose();
   }
 
-  async function drain(): Promise<VmTurnOutcome> {
+  async function drainStep(): Promise<VmTurnOutcome | undefined> {
     try {
       vm.withScope(() => vm.executePendingJobs());
       if (main.promiseState === 0) {
-        if (!pending.size) {
-          dispose();
-          return {
-            status: "failed",
-            error: new Error("Unresolved promise with no pending host calls"),
-          };
-        }
-        return { status: "suspended" };
+        return undefined;
       }
       const result = await vm.resolvePromise(main);
       if ("error" in result) {
@@ -213,16 +207,37 @@ function makeSession(
     }
   }
 
+  function finishDrain(): VmTurnOutcome {
+    if (!pending.size) {
+      dispose();
+      return {
+        status: "failed",
+        error: new Error("Unresolved promise with no pending host calls"),
+      };
+    }
+    return { status: "suspended" };
+  }
+
+  async function drain(): Promise<VmTurnOutcome> {
+    return (await drainStep()) ?? finishDrain();
+  }
+
+  // Drain microtasks after each reply so Promise.race ordering, early exit on
+  // settlement, and memory reuse match single-reply delivery.
   async function deliver(replies: ReadonlyArray<Reply>): Promise<VmTurnOutcome> {
-    try {
-      for (const reply of replies) {
-        const bytes = pending.get(reply.id);
-        if (bytes === undefined) {
-          dispose();
-          return { status: "failed", error: new Error("Unexpected host reply") };
-        }
-        pending.delete(reply.id);
-        state.bytes -= bytes;
+    for (const reply of replies) {
+      if (host.interrupted()) {
+        dispose();
+        return { status: "failed", error: new Error("Interrupted") };
+      }
+      const bytes = pending.get(reply.id);
+      if (bytes === undefined) {
+        dispose();
+        return { status: "failed", error: new Error("Unexpected host reply") };
+      }
+      pending.delete(reply.id);
+      state.bytes -= bytes;
+      try {
         vm.withScope(() => {
           if ("error" in reply) {
             const error = vm.newError(reply.error);
@@ -245,13 +260,17 @@ function makeSession(
           result.setProp("bytes", vm.newArrayBuffer(reply.bytes));
           vm.callFunction(settle, vm.undefined, vm.newNumber(reply.id), vm.true, result);
         });
+      } catch (error) {
+        const normalized = normalizeVmError(error);
+        dispose();
+        return { status: "failed", error: normalized };
       }
-    } catch (error) {
-      const normalized = normalizeVmError(error);
-      dispose();
-      return { status: "failed", error: normalized };
+      const settled = await drainStep();
+      if (settled) {
+        return settled;
+      }
     }
-    return drain();
+    return finishDrain();
   }
 
   function park(): ParkedVm {
@@ -334,6 +353,7 @@ export async function startVm(
       memoryLimit,
       pending,
       state,
+      host,
       false,
     );
   } catch (error) {
@@ -379,6 +399,7 @@ export async function restoreVm(
       parked.memoryLimit,
       pending,
       state,
+      host,
       true,
     );
   } catch (error) {

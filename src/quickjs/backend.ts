@@ -4,7 +4,7 @@ import type { Output } from "../execution/consumer.js";
 import { asInputError } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
-import type { ExecutionMessage, QuickJSPool } from "./pool.js";
+import type { ExecutionMessage, PoolPriority, QuickJSPool } from "./pool.js";
 import { loadWasm } from "./vm.js";
 import type { Call, Program, Reply } from "./vm.js";
 
@@ -70,6 +70,7 @@ export function quickjs(
   program: Program,
   bind: (id: number) => Bindings,
   notify: (id: number, message: string) => void,
+  priority: PoolPriority = "normal",
 ): Prepare<QuickJSExecution> {
   return (open, id) => {
     const bindings = bind(id);
@@ -80,9 +81,15 @@ export function quickjs(
       const names = Object.keys(bindings);
       const handle = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          pool.submit(wasm, program, names, (message) => {
-            Queue.offerUnsafe(inbox, message);
-          }),
+          pool.submit(
+            wasm,
+            program,
+            names,
+            (message) => {
+              Queue.offerUnsafe(inbox, message);
+            },
+            priority,
+          ),
         ),
         (execution) => Effect.promise(() => execution.cancel()),
       );

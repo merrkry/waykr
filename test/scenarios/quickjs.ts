@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { Deferred, Effect } from "effect";
 import { json } from "../../src/execution/result.js";
+import { WithBytes } from "../../src/quickjs/backend.js";
 import { makeQuickJSPool } from "../../src/quickjs/pool.js";
 import type { ExecutionMessage, QuickJSPool } from "../../src/quickjs/pool.js";
 import { loadWasm } from "../../src/quickjs/vm.js";
@@ -116,6 +117,8 @@ const poolScenario = Effect.gen(function* () {
   );
   yield* Deferred.await(spinStarted);
   yield* Deferred.await(floodStarted);
+  // Ensure both hostile loops are actively occupying two workers before testing responsiveness.
+  yield* waitUntil(() => pool.stats().busy === 2, "both hostile loops running");
 
   const fresh = submitPoolTask(pool, wasm, { code: "return 42" });
   wakeParked!();
@@ -130,7 +133,27 @@ const poolScenario = Effect.gen(function* () {
   yield* waitUntil(() => pool.stats().workers === 1, "excess workers to shrink");
   assert.deepEqual(pool.stats(), { workers: 1, busy: 0, holding: 0, parked: 0, queued: 0 });
 
-  // 3. Shutdown fails parked work cleanly and stops all workers.
+  // 3. Tight synchronous host-call loops must not starve queued work.
+  const chattering = submitPoolTask(
+    pool,
+    wasm,
+    { code: "for (;;) await ping()" },
+    ["ping"],
+    (req, reply) => reply({ id: req.id, value: null }),
+  );
+  yield* Effect.sleep("30 millis");
+  const queued = submitPoolTask(pool, wasm, { code: "return 42" });
+  const queuedDone = yield* Effect.promise(() =>
+    Promise.race([queued.done, delay(500).then(() => "timeout" as const)]),
+  );
+  assert.notEqual(queuedDone, "timeout");
+  assert.equal(
+    typeof queuedDone !== "string" && queuedDone.type === "complete" && queuedDone.value,
+    42,
+  );
+  yield* Effect.promise(() => chattering.handle.cancel());
+
+  // 4. Shutdown fails parked work cleanly and stops all workers.
   const waiting = submitPoolTask(pool, wasm, { code: "return await never()" }, ["never"]);
   yield* waitUntil(() => pool.stats().parked === 1, "shutdown waiter to park");
   yield* pool.shutdown;
@@ -235,6 +258,61 @@ const scenario = Effect.gen(function* () {
   yield* many.cancel(hostile);
   assert.deepEqual(yield* many.result(hostile), { status: "cancelled" });
   yield* many.shutdown;
+
+  // Queued replies snapshot mutable host byte buffers at handoff.
+  const shared = new Uint8Array(1);
+  const isolated = yield* runtime.evaluate(
+    {
+      code: "const a = readShared(1); const b = readShared(2); for (let i = 0; i < 200000; i++); return [(await a).data[0], (await b).data[0]]",
+    },
+    {
+      readShared: ([n]) =>
+        Effect.sync(() => {
+          shared[0] = Number(n);
+          return new WithBytes({}, shared);
+        }),
+    },
+  );
+  assert.deepEqual(yield* runtime.result(isolated), { status: "succeeded", value: json([1, 2]) });
+
+  // Management work runs promptly even when all normal slots are occupied by CPU loops.
+  const saturated = yield* makeRuntime({ limits: { maxRunning: 8, managementTimeoutMs: 250 } });
+  yield* saturated.result(yield* saturated.evaluate({ code: "return 1" }));
+  for (let i = 0; i < 8; i++) {
+    yield* saturated.evaluate({ code: "while (true) {}" });
+  }
+  yield* Effect.sleep("10 millis");
+  const managed = yield* saturated.manage("return 42");
+  assert.deepEqual(yield* saturated.result(managed), { status: "succeeded", value: json(42) });
+  yield* saturated.shutdown;
+
+  // Forced cancellation waits for the terminated worker thread to exit before settling.
+  if (!process.versions.bun) {
+    const events: Array<string> = [];
+    const onWorker = (w: { once(event: "exit", fn: () => void): void }) => {
+      w.once("exit", () => events.push("exit"));
+    };
+    process.on("worker", onWorker);
+    try {
+      const forced = yield* makeRuntime();
+      const pinged = yield* Deferred.make<void>();
+      const heavy = yield* forced.evaluate(
+        {
+          code: "const data = new Uint32Array(12000000); for (let i = 0; i < data.length; i++) data[i] = i * 104729; ping(); data.sort(); return data[0]",
+        },
+        { ping: () => Effect.as(Deferred.succeed(pinged, undefined), null) },
+      );
+      yield* Deferred.await(pinged);
+      yield* Effect.sleep("2 millis");
+      yield* forced.cancel(heavy);
+      assert.deepEqual(yield* forced.result(heavy), { status: "cancelled" });
+      events.push("cancelled");
+      yield* forced.shutdown;
+      assert.equal(events[0], "exit");
+    } finally {
+      process.off("worker", onWorker);
+    }
+  }
 
   const closing = yield* Deferred.make<void>();
   const cleaned = yield* Deferred.make<void>();

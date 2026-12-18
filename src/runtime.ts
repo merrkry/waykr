@@ -125,7 +125,13 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const manage = (code: string) =>
     host.start(
       code,
-      quickjs(pool, { code }, () => ({ ...managementBindings(host), api: apiBinding() }), notify),
+      quickjs(
+        pool,
+        { code },
+        () => ({ ...managementBindings(host), api: apiBinding() }),
+        notify,
+        "management",
+      ),
       "management",
     );
   return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate, manage };
