@@ -39,7 +39,7 @@ const scenario = Effect.gen(function* () {
         model: faux.getModel(),
         models,
         mcpServers: {
-          live: server,
+          search: server,
           nov: legacy("nov", "2025-11-25"),
           jun: legacy("jun", "2025-06-18"),
           mismatch: legacy("mismatch", "2025-11-25"),
@@ -55,8 +55,8 @@ const scenario = Effect.gen(function* () {
         });
       });
       yield* check(
-        `const obj = await Promise.resolve(mcp.live)
-      const failures = await Promise.all([mcp.wrong.echo(),mcp.live.unknown(),mcp.live.echo([]),mcp.live.echo(null),mcp.live.echo({},{})].map(p=>p.then(()=>false,()=>true)))
+        `const obj = await Promise.resolve(mcp.search)
+      const failures = await Promise.all([mcp.wrong.echo(),mcp.search.unknown(),mcp.search.echo([]),mcp.search.echo(null),mcp.search.echo({},{})].map(p=>p.then(()=>false,()=>true)))
       return [JSON.stringify(obj), typeof obj.then, typeof obj.toJSON, typeof mcp.then, failures]`,
         ["{}", "undefined", "undefined", "undefined", [true, true, true, true, true]],
       );
@@ -72,10 +72,10 @@ const scenario = Effect.gen(function* () {
         );
       }
       yield* check(
-        'return (await api("mcp.mismatch")).error',
+        'return (await mcpCatalog.tools("mismatch")).error',
         "MCP discovery failed: UnsupportedError",
       );
-      yield* check('return (await mcp.live.echo({query:"failure"})).json()', {
+      yield* check('return (await mcp.search.echo({query:"failure"})).json()', {
         isError: true,
         content: [
           { type: "text", text: "private fallback" },
@@ -85,19 +85,19 @@ const scenario = Effect.gen(function* () {
         _meta: { "test/trace": "private trace" },
       });
       yield* check(
-        `const detail=await api(["mcp","git.hub","list.open"])
+        `const detail=await mcpCatalog.describe("git.hub","list.open")
       const data=async p=>(await (await p).json()).structuredContent
-      const {servers} = await api("mcp")
-      return [detail.call, detail.returns.includes("reply.json()"), (await api(["mcp","live","then"])).call, servers.find(s=>s.name==="git.hub").lookup,
+      const {servers} = await mcpCatalog.servers()
+      return [detail.call, detail.returns.includes("reply.json()"), (await mcpCatalog.describe("search","then")).call, servers.find(s=>s.name==="git.hub").search,
         (await data(mcp["git.hub"]["list.open"]())),
         (await data(mcp("then","bash",{}))),
-        (await data(mcp("live","then"))).name,
-        (await data(mcp("live","toJSON"))).name]`,
+        (await data(mcp("search","then"))).name,
+        (await data(mcp("search","toJSON"))).name]`,
         [
           'mcp["git.hub"]["list.open"](toolInput)',
           true,
-          'mcp("live", "then", toolInput)',
-          'api(["mcp","git.hub"])',
+          'mcp("search", "then", toolInput)',
+          'mcpCatalog.search("what you need", {server: "git.hub"})',
           { name: "list.open", server: "other" },
           { name: "bash", server: "reserved" },
           "then",
@@ -105,31 +105,31 @@ const scenario = Effect.gen(function* () {
         ],
       );
       yield* check(
-        'return mcp.live.echo({query:"protocol"}).catch(e=>[e.name,e.message.includes("private")])',
+        'return mcp.search.echo({query:"protocol"}).catch(e=>[e.name,e.message.includes("private")])',
         ["McpProtocolError", false],
       );
 
       const before = yield* calls;
       yield* check(
-        'return mcp.live.echo({query:"disconnect"}).catch(e=>e.name)',
+        'return mcp.search.echo({query:"disconnect"}).catch(e=>e.name)',
         "McpTransportError",
       );
       assert.equal(yield* calls, before + 1);
       yield* check(
-        "const r=await mcp.live.echo(); return (await r.json()).structuredContent.name",
+        "const r=await mcp.search.echo(); return (await r.json()).structuredContent.name",
         "echo",
       );
       assert.equal(yield* calls, before + 2);
       assert.equal((yield* log).split("server/discover").length - 1, 2);
 
       yield* check('return mcp("then","bash",{query:"wait"}).catch(e=>e.name)', "McpTimeoutError");
-      yield* check('return mcp.live.echo({query:"large"}).catch(e=>e.name)', "McpLimitError");
+      yield* check('return mcp.search.echo({query:"large"}).catch(e=>e.name)', "McpLimitError");
       assert.equal(yield* calls, before + 3);
       let observed: unknown;
       faux.setResponses([
         reply(
           fauxToolCall("exec", {
-            code: 'const r=await mcp.live.echo({query:"selected"}); return (await r.json()).structuredContent.query',
+            code: 'const r=await mcp.search.echo({query:"selected"}); return (await r.json()).structuredContent.query',
             waitMs: 3000,
           }),
           { stopReason: "toolUse" },
@@ -151,7 +151,7 @@ const scenario = Effect.gen(function* () {
       const waiting = yield* calls;
       faux.setResponses([
         reply(
-          fauxToolCall("exec", { code: 'return mcp.live.echo({query:"wait"})', waitMs: 30_000 }),
+          fauxToolCall("exec", { code: 'return mcp.search.echo({query:"wait"})', waitMs: 30_000 }),
           { stopReason: "toolUse" },
         ),
       ]);
@@ -169,12 +169,12 @@ const scenario = Effect.gen(function* () {
       yield* h.runtime.cancel(running.id);
       assert.deepEqual(yield* h.runtime.result(running.id), { status: "cancelled" });
       yield* check(
-        "const r=await mcp.live.echo(); return (await r.json()).structuredContent.name",
+        "const r=await mcp.search.echo(); return (await r.json()).structuredContent.name",
         "echo",
       );
       assert.match(yield* log, /notifications\/cancelled/);
       assert.equal(yield* calls, waiting + 2);
-      const last = yield* h.runtime.evaluate({ code: 'return mcp.live.echo({query:"wait"})' });
+      const last = yield* h.runtime.evaluate({ code: 'return mcp.search.echo({query:"wait"})' });
       yield* calls.pipe(
         Effect.repeat({ until: (n) => n === waiting + 3, schedule: Schedule.spaced(5) }),
         Effect.timeout(3000),

@@ -20,6 +20,21 @@ const scenario = Effect.gen(function* () {
 
   assert.match(String(yield* run('return api("bash")')), /Promise<ProcessJob>/);
   assert.match(String(yield* run('return api("Output")')), /interface Output/);
+  const content = String(yield* run('return api("ContentReader.read()")'));
+  assert.match(content, /Promise<ContentChunk>/);
+  assert.doesNotMatch(content, /Uint8Array|read\(stream/);
+  const bytes = String(yield* run('return api("Reader.read")'));
+  assert.match(bytes, /data: Uint8Array/);
+  assert.doesNotMatch(bytes, /ContentChunk|read\(stream/);
+  assert.match(String(yield* run('return api("Output.reader")')), /cursor\?: number/);
+  assert.match(String(yield* run('return api("Content.reader")')), /cursor\?: string/);
+  assert.match(String(yield* run('return api("reader")')), /Content\.reader, Readable\.reader/);
+  assert.match(String(yield* run('return api("Reader")')), /interface Reader/);
+  assert.match(String(yield* run('return api("read")')), /function read\(stream/);
+  assert.match(String(yield* run('return api("ProcessJob.content")')), /interface Content/);
+  assert.match(String(yield* run('return api("FileSource.text")')), /text\(\): Promise<string>/);
+  assert.match(String(yield* run('return api("RangeOptions")')), /offset\?: number/);
+  assert.match(String(yield* run('return api("unknown.bash")')), /No matching/);
 
   const lost = yield* runtime.evaluate({
     code: `

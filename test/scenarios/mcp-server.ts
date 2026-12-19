@@ -10,7 +10,14 @@ const hint = { ttlMs: 60_000, cacheScope: "private" };
 const tool = (name: string) => ({
   name,
   description: label,
-  inputSchema: { type: "object", properties: { query: { type: "string" } } },
+  inputSchema:
+    name === "lookup.batch"
+      ? {
+          type: "object",
+          properties: { manifestRef: { type: "string", description: "Shipment reference" } },
+          required: ["manifestRef"],
+        }
+      : { type: "object", properties: { query: { type: "string" } } },
   outputSchema: { type: "object" },
 });
 const decode = Schema.decodeUnknownSync(
@@ -83,7 +90,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         tools.push(tool("then"), tool("toJSON"), tool("echo"));
       }
       if (label === "issues") {
-        tools.push(...Array.from({ length: 31 }, (_, i) => tool("item_" + i)));
+        tools.push(
+          ...Array.from({ length: 90 }, (_, i) => tool("item_" + i)),
+          ...Array.from({ length: 10 }, (_, i) => tool("oversized_" + "目录".repeat(165) + i)),
+          tool("lookup.batch"),
+        );
         if (existsSync("changed")) {
           tools.push(tool("new"));
         }

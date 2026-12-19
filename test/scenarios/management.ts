@@ -38,10 +38,14 @@ const scenario = Effect.gen(function* () {
     error: { value: { name: "TimeoutError" } },
   });
   assert.deepEqual((yield* host.content(stuck, 0)).parts, [{ type: "text", text: "busy" }]);
-  const inspect = yield* host.manage("return [typeof spawn,typeof bash,(await list()).length]");
+  const inspect = yield* host.manage(`return [
+    typeof spawn, typeof bash, (await list()).length,
+    (await api()).includes("spawn"), (await api("bash")).includes("declare function bash"),
+    (await api("Job.cancel")).includes("cancel()")
+  ]`);
   assert.deepEqual(yield* host.result(inspect), {
     status: "succeeded",
-    value: json(["undefined", "undefined", 3]),
+    value: json(["undefined", "undefined", 3, false, false, true]),
   });
   const cancel = yield* host.manage(`await execution(${blocker}).cancel()`);
   yield* host.result(cancel);

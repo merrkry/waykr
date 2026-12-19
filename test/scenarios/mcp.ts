@@ -57,36 +57,110 @@ const scenario = Effect.gen(function* () {
         });
       });
       yield* check(
-        `const {servers} = await api("mcp")
+        `const {servers} = await mcpCatalog.servers()
       return [servers.map(s => s.name), servers.find(s => s.name === "slow").status, typeof mcp]`,
         [["duplicate", "empty", "git.hub", "issues", "missing", "slow"], "pending", "function"],
       );
-      yield* check(`return (await api("mcp.empty")).tools`, []);
-      yield* check(`return (await api("mcp.empty")).tools`, []);
+      yield* check(`return (await mcpCatalog.tools("empty")).tools`, []);
+      yield* check(`return (await mcpCatalog.tools("empty")).tools`, []);
       assert.match(yield* log("empty"), /tools\/list\ntools\/list\n$/);
-      yield* check(`return (await api("mcp.missing")).status`, "unavailable");
-      yield* check(`return (await api("mcp.duplicate")).error`, "Ambiguous MCP tool name");
-      yield* check(`return (await api("mcp.unknown.bash")).status`, "unconfigured");
+      yield* check(`return (await mcpCatalog.tools("missing")).status`, "unavailable");
+      yield* check(`return (await mcpCatalog.tools("duplicate")).error`, "Ambiguous MCP tool name");
+      yield* check(`return (await mcpCatalog.describe("unknown","bash")).status`, "unconfigured");
       yield* check(
-        `return (await api(["mcp", "git.hub", "list.open"])).tool.description`,
+        `return (await mcpCatalog.describe("git.hub","list.open")).tool.description`,
         "github",
       );
-      yield* check(`return (await api("mcp.issues")).tools.length`, 32);
       yield* check(
-        `const [a,b] = await Promise.all([api("mcp.issues.bash"),api(["mcp","git.hub","bash"])])
+        `const docs = await Promise.all(["mcp", "mcpCatalog.search", "McpReply.json", "CallToolResult.structuredContent", "mcp.issues.bash"].map(name=>api(name)))
+        return [docs.every(d=>typeof d==="string"),docs[1].includes("mcpCatalog.search("),
+          docs[2].includes("Promise<CallToolResult>"),docs[3].includes("structuredContent"),
+          docs[4].includes("No matching")]`,
+        [true, true, true, true, true],
+      );
+      yield* check(
+        `return Promise.all([
+          api(["mcp", "issues"]), api("mcp", {refresh:true}),
+          mcpCatalog.search(" ", {server:"issues"}), mcpCatalog.tools("issues", {limit:1}),
+        ].map(request=>request.then(()=>false,()=>true)))`,
+        [true, true, true, true],
+      );
+      yield* check(
+        `const {tools,unsearched} = await mcpCatalog.search("bash")
+        return [tools.map(t=>[t.server,t.name]),unsearched.map(s=>[s.name,s.status])]`,
+        [
+          [["git.hub", "bash"]],
+          [
+            ["duplicate", "unavailable"],
+            ["empty", "expired"],
+            ["issues", "configured"],
+            ["missing", "unavailable"],
+            ["slow", "pending"],
+          ],
+        ],
+      );
+      assert.equal(yield* fs.exists(dir + "/servers/issues.log"), false);
+      yield* check(
+        `const {tools,describe}=await mcpCatalog.tools("git.hub")
+        const open=tools.find(t=>t.name==="list.open")
+        return [open.inputSchema.properties.query.type,open.call,describe]`,
+        [
+          "string",
+          'mcp["git.hub"]["list.open"](toolInput)',
+          'mcpCatalog.describe("git.hub", tool.name)',
+        ],
+      );
+      yield* check(
+        `const {tools}=await mcpCatalog.search("manifestRef",{server:"issues"})
+        const hit=tools[0]
+        return [hit.server,hit.name,hit.required,hit.describe,hit.call]`,
+        [
+          "issues",
+          "lookup.batch",
+          ["manifestRef"],
+          'mcpCatalog.describe("issues", "lookup.batch")',
+          'mcp.issues["lookup.batch"](toolInput)',
+        ],
+      );
+      yield* check(
+        `const {tools}=await mcpCatalog.search("bash")
+        return tools.map(t=>[t.server,t.name]).sort()`,
+        [
+          ["git.hub", "bash"],
+          ["issues", "bash"],
+        ],
+      );
+      yield* check(
+        `const results = await mcpCatalog.search("oversized", {server:"issues"})
+        const {server,name} = results.tools[0]
+        const detail = await mcpCatalog.describe(server, name)
+        return [results.compact, results.truncated, detail.tool.name === name]`,
+        [true, true, true],
+      );
+      yield* check(
+        `const [a,b] = await Promise.all([mcpCatalog.describe("issues","bash"),mcpCatalog.describe("git.hub","bash")])
       return [a.tool.description,b.tool.description,a.tool.inputSchema.properties.query.type,a.tool.outputSchema.type,
-        (await api("mcp.issues.Bash")).status, (await api("bash")).includes("declare function bash")]`,
+        (await mcpCatalog.describe("issues","Bash")).status, (await api("bash")).includes("declare function bash")]`,
         ["issues", "github", "string", "object", "unknown tool", true],
       );
       assert.equal(yield* log("issues"), "server/discover\ntools/list\ntools/list\n");
       yield* fs.writeFileString(dir + "/servers/changed", "");
       yield* check(
-        `const {nextCursor} = await api("mcp.issues")
-      const page = await api("mcp.issues", {cursor: nextCursor})
-      await Promise.all([api("mcp.issues", {refresh:true}), api("mcp.issues", {refresh:true})])
-      const expired = await api("mcp.issues", {cursor:nextCursor}).then(()=>false,()=>true)
-      return [page.tools.map(t=>t.name), expired, (await api("mcp.issues.new")).status]`,
-        [["item_30", "list.open"], true, "ready"],
+        `const first = await mcpCatalog.tools("issues", undefined)
+        const names = first.tools.map(t=>t.name)
+        let page=first
+        while(page.nextCursor) {
+          page=await mcpCatalog.tools("issues", {cursor:page.nextCursor})
+          names.push(...page.tools.map(t=>t.name))
+        }
+        const invalid = await mcpCatalog.tools("git.hub", {cursor:first.nextCursor}).then(()=>false,()=>true)
+        await Promise.all([mcpCatalog.tools("issues", {refresh:true}), mcpCatalog.tools("issues", {refresh:true})])
+        const expired = await mcpCatalog.tools("issues", {cursor:first.nextCursor}).then(()=>false,()=>true)
+        return [first.count,first.search.includes("mcpCatalog.search"),"inputSchema" in first.tools[0],
+          names.length,new Set(names).size,names.slice(-2),invalid,expired,
+          (await mcpCatalog.describe("issues","new")).status,
+          (await mcpCatalog.search("new", {server:"issues"})).tools[0].name]`,
+        [104, true, false, 104, 104, ["lookup.batch", "list.open"], true, true, "ready", "new"],
       );
       assert.equal(
         yield* log("issues"),
@@ -105,6 +179,7 @@ const scenario = Effect.gen(function* () {
         assert.equal(prompt.split("Configured MCP servers").length, 2);
         assert.match(prompt, /Search github/);
         assert.match(prompt, /Issue tracker/);
+        assert.match(prompt, /Configured MCP servers.*mcpCatalog.search/);
         assert.doesNotMatch(
           prompt,
           /hidden-value|unavailable-private-command|mcp-server.js|item_30/,
@@ -130,11 +205,40 @@ const scenario = Effect.gen(function* () {
       ]);
       assert.equal((yield* Effect.promise(() => other.run("reopen"))).reason, "completed");
       assert.match(prompt, /No MCP servers are configured/);
-      const id = yield* other.runtime.evaluate({ code: 'return api("mcp")' });
+      const id = yield* other.runtime.evaluate({
+        code: 'return [typeof mcp,typeof mcpCatalog,(await api()).includes("McpReply")]',
+      });
       assert.deepEqual(yield* other.runtime.result(id), {
         status: "succeeded",
-        value: json({ servers: [] }),
+        value: json(["undefined", "undefined", false]),
       });
+      const aliases = Array.from({ length: 32 }, (_, i) => "service_" + String(i).padStart(2, "0"));
+      const many = yield* makeHarness({
+        ...options,
+        environment,
+        mcpServers: Object.fromEntries(
+          aliases.map((name) => [name, { ...server(name), description: "配送".repeat(80) }]),
+        ),
+      });
+      faux.setResponses([
+        (context) => {
+          const notice = context.messages.find(
+            (message) =>
+              message.role === "user" &&
+              typeof message.content === "string" &&
+              message.content.includes("Configured MCP servers"),
+          );
+          assert.ok(notice && typeof notice.content === "string");
+          assert.ok(Buffer.byteLength(notice.content) <= 2048);
+          assert.match(notice.content, /mcpCatalog\.search/);
+          for (const alias of aliases) {
+            assert.ok(notice.content.includes(alias));
+          }
+          return reply("ok");
+        },
+      ]);
+      assert.equal((yield* Effect.promise(() => many.run("list services"))).reason, "completed");
+      assert.equal(yield* fs.exists(dir + "/servers/service_00.log"), false);
     }),
   );
   for (const name of ["issues", "github", "empty", "slow", "duplicate"]) {
