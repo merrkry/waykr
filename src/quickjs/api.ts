@@ -1,5 +1,7 @@
 import { maxPatchFileMiB } from "../patch.js";
 import { Effect, Schema } from "effect";
+import { discoveryGuide, lookup, lookupOptions } from "../mcp/discovery.js";
+import type { Registry } from "../mcp/registry.js";
 import { binding } from "./backend.js";
 
 const topics = [
@@ -159,18 +161,35 @@ const help = new Map(
   ]),
 );
 
-export function apiBinding() {
+export function apiBinding(mcp?: Registry) {
   return binding(
-    Schema.Tuple([Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256)))]),
-    ([query = ""]) => {
+    Schema.Tuple([
+      Schema.optionalKey(
+        Schema.Union([
+          Schema.String.check(Schema.isMaxLength(1200)),
+          Schema.Array(Schema.String.check(Schema.isMaxLength(1024))).check(Schema.isMaxLength(3)),
+        ]),
+      ),
+      Schema.optionalKey(lookupOptions),
+    ]),
+    ([query = "", options]) => {
+      if (typeof query !== "string") {
+        return lookup(mcp, query, options);
+      }
       const key = query.trim();
+      if (key === "mcp" || key.startsWith("mcp.")) {
+        return lookup(mcp, key.split("."), options);
+      }
+      if (options) {
+        return Effect.fail(new Error("Options require an MCP lookup"));
+      }
       const name = key
         .slice(key.lastIndexOf(".") + 1)
         .replace(/\(\)$/, "")
         .toLowerCase();
-      const match = key ? help.get(name) : index;
+      const match = key ? help.get(name) : mcp ? index + ", mcp" : index;
       const answer = match ?? "No matching built-in. Try one of these names.\n" + index;
-      return Effect.succeed(answer);
+      return Effect.succeed(mcp && name === "api" ? answer + "\n\n" + discoveryGuide : answer);
     },
   );
 }

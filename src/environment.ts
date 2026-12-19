@@ -15,6 +15,7 @@ export const makeLocalEnvironment = Effect.fn("makeLocalEnvironment")(function* 
   const patch = yield* makePatch(resolve);
   return {
     patch,
+    resolve,
     readFile: (name: string) => fs.stream(resolve(name)),
     prepareProcess: (command: Command) => prepare({ ...command, cwd: resolve(command.cwd ?? ".") }),
   };

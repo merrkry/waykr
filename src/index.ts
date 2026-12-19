@@ -5,6 +5,7 @@ import type { AgentConfig } from "./harness/agent.js";
 import { platform } from "./platform.js";
 import { openSessionStore } from "./session/store.js";
 
+export type { McpServer } from "./mcp/registry.js";
 export type { RunOptions, RunEvent } from "./harness/run.js";
 export type { RequestRecord, RunRecord, RunResult } from "./session/runs.js";
 

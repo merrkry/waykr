@@ -3,6 +3,10 @@ import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Predicate } from "effect";
+import { discoveryGuide, summary as mcpSummary } from "../mcp/discovery.js";
+import { makeRegistry } from "../mcp/registry.js";
+import type { McpServer } from "../mcp/registry.js";
+import { makeLocalEnvironment } from "../environment.js";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import { historyBindings } from "../quickjs/history.js";
@@ -27,6 +31,8 @@ export interface AgentConfig extends Provider {
   systemPrompt?: string;
   sessionId?: string;
   limits?: Limits;
+  /** Trusted MCP stdio servers keyed by exact, case-sensitive aliases. */
+  mcpServers?: Readonly<Record<string, McpServer>>;
 }
 
 export interface HarnessOptions extends AgentConfig {
@@ -56,9 +62,15 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       Deferred.doneUnsafe(batch.wake, Effect.void);
     }
   };
+  const environment = options.environment ?? (yield* makeLocalEnvironment());
+  const mcp =
+    options.mcpServers && Object.keys(options.mcpServers).length
+      ? yield* makeRegistry(options.mcpServers, environment.resolve)
+      : undefined;
   const runtime = yield* makeRuntime({
+    mcp,
     generation: session.generation,
-    environment: options.environment,
+    environment,
     limits: options.limits,
     publish(event) {
       notices.publish(event);
@@ -79,7 +91,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     {
       name: "exec",
       parameters: execParameters,
-      description: execDescription(raw),
+      description: execDescription(raw) + (mcp ? "\n\n" + discoveryGuide : ""),
       constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
     },
   ]);
@@ -92,24 +104,24 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   }
   const cache = makeCacheStats();
   function convertToLlm(messages: Array<Message>) {
-    // Pi folds system updates into the prefix on providers without inline
-    // support. Adapt only the outgoing request so history keeps the real role.
-    if (
-      compat &&
-      "supportsMidConvoSystemMessages" in compat &&
-      compat.supportsMidConvoSystemMessages
-    ) {
-      return messages;
-    }
-    return messages.map((message): Message =>
-      message.role === "system" && message.sections?.fork
-        ? {
-            role: "user",
-            content: `[Waykr fork notice] ${message.sections.fork}`,
-            timestamp: message.timestamp,
-          }
-        : message,
-    );
+    // Keep remote descriptions at data priority even when a provider allows
+    // mid-conversation system instructions. History records the update's origin.
+    const inline =
+      compat && "supportsMidConvoSystemMessages" in compat && compat.supportsMidConvoSystemMessages;
+    return messages.map((message): Message => {
+      if (message.role !== "system") {
+        return message;
+      }
+      const { mcp, fork } = message.sections ?? {};
+      if (!mcp && (!fork || inline)) {
+        return message;
+      }
+      return {
+        role: "user",
+        content: mcp ?? `[Waykr fork notice] ${fork}`,
+        timestamp: message.timestamp,
+      };
+    });
   }
 
   async function loop(
@@ -144,8 +156,33 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       phase = "provider_error";
       return !!replacement;
     }
+    async function updateServers() {
+      const entry = session.context.entries.findLast(
+        ({ message }) => message.role === "system" && message.sections?.mcp !== undefined,
+      );
+      const previous = entry?.message.role === "system" ? entry.message.sections?.mcp : undefined;
+      if (!mcp && !previous) {
+        return;
+      }
+      const text = mcp ? mcpSummary(mcp) : "No MCP servers are configured.";
+      if (
+        previous === text ||
+        room(model, messages(), text) < Math.min(responseReserve, model.maxTokens)
+      ) {
+        return;
+      }
+      await persist(
+        session.append({
+          role: "system",
+          content: "",
+          sections: { mcp: text },
+          timestamp: Date.now(),
+        }),
+      );
+    }
     async function infer() {
       await replace();
+      await updateServers();
       const base = messages();
       const target = Math.min(responseReserve, room(model, base, ""));
       const content = notices.take((text) => room(model, base, text) >= target);
