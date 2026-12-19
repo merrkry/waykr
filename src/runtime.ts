@@ -8,8 +8,8 @@ import { processTools } from "./quickjs/process.js";
 import { makeLocalEnvironment } from "./environment.js";
 import type { Environment } from "./environment.js";
 import type { Registry } from "./mcp/registry.js";
-import { mcpBinding } from "./quickjs/mcp.js";
-import { apiBinding } from "./quickjs/api.js";
+import { catalogBindings, mcpBinding } from "./quickjs/mcp.js";
+import { withApi } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
 import type { Command, ProcessExecution } from "./process/backend.js";
 import { binding, quickjs } from "./quickjs/backend.js";
@@ -117,6 +117,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   // Register pool shutdown before supervisor so scope close stops executions first.
   const pool = yield* makeQuickJSPool();
   const host = yield* makeHost(target, limits, publish, generation);
+  const catalog = mcp && catalogBindings(mcp);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
   function evaluate(program: Program, extra?: Bindings) {
@@ -125,14 +126,14 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
       const bind = (id: number) => {
         const tools = processTools(host, id);
-        return {
+        return withApi({
           ...extra,
+          ...catalog,
           apply_patch: binding(Schema.Tuple([Schema.String]), ([patch]) => target.patch(patch)),
-          api: apiBinding(mcp),
           ...(mcp && { "mcp.call": mcpBinding(mcp, host, id) }),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
-        };
+        });
       };
       return host.start(
         child.code,
@@ -146,13 +147,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const manage = (code: string) =>
     host.start(
       code,
-      quickjs(
-        pool,
-        { code },
-        () => ({ ...managementBindings(host), api: apiBinding() }),
-        notify,
-        "management",
-      ),
+      quickjs(pool, { code }, () => withApi(managementBindings(host)), notify, "management"),
       "management",
     );
   return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate, manage };

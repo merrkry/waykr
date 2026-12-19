@@ -63,10 +63,18 @@ export const bootstrap = `((code, input, names, call, output) => {
   }
   const bindings = parse(names)
   for (const name of bindings) {
-    if (name !== "mcp.call" && !name.startsWith("execution.") && !name.startsWith("history.")) globalThis[name] = (...args) => invoke(name, ...args)
+    if (name === "mcp.call" || name.startsWith("mcpCatalog.") ||
+        name.startsWith("execution.") || name.startsWith("history.")) continue
+    globalThis[name] = (...args) => invoke(name, ...args)
   }
 
   if (bindings.includes("mcp.call")) {
+    globalThis.mcpCatalog = Object.freeze({
+      servers: (...args) => invoke("mcpCatalog.servers", ...args),
+      tools: (server, options = {}, ...rest) => invoke("mcpCatalog.tools", server, options, ...rest),
+      search: (query, options = {}, ...rest) => invoke("mcpCatalog.search", query, options, ...rest),
+      describe: (server, tool, options = {}, ...rest) => invoke("mcpCatalog.describe", server, tool, options, ...rest),
+    })
     // Promise resolution and JSON serialization probe these names implicitly.
     const available = key => typeof key === "string" && key !== "then" && key !== "toJSON"
     class McpReply {

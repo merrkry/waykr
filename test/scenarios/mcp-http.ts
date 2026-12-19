@@ -173,7 +173,7 @@ const scenario = Effect.gen(function* () {
     const id = yield* h.runtime.evaluate({ code });
     assert.deepEqual(yield* h.runtime.result(id), { status: "succeeded", value: json(expected) });
   });
-  yield* check(`return JSON.stringify(await api("mcp")).includes("private")`, false);
+  yield* check(`return JSON.stringify(await mcpCatalog.servers()).includes("private")`, false);
   for (const name of ["current", "nov", "jun"]) {
     yield* check(
       `const r=await mcp.${name}.write({key:"${name}"}); return (await r.json()).content[0].text`,

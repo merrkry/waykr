@@ -118,7 +118,7 @@ export const makeRegistry = Effect.fn("makeRegistry")(function* (
         const tool = catalog.tools.get(toolName);
         if (!tool) {
           return yield* Effect.fail(
-            new Error("Unknown MCP tool. Check api(" + JSON.stringify(["mcp", name]) + ")."),
+            new Error("Unknown MCP tool. Check mcpCatalog.tools(" + JSON.stringify(name) + ")."),
           );
         }
         // Never send an old descriptor to a replacement connection. Borrow the

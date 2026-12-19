@@ -116,7 +116,7 @@ If normal slots are full, use // @exec: {"management": true} on the first line. 
     "",
     "## Common API",
     "",
-    'Write JavaScript in exec. For details and examples, use return api("content") or return api() to list built-in names.',
+    'Write JavaScript in exec. For documentation use return api("ContentReader.read") or return api() to list built-in names.',
     "",
     "```ts",
     declarations,

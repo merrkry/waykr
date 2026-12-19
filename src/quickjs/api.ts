@@ -1,12 +1,17 @@
 import { maxPatchFileMiB } from "../patch.js";
 import { Effect, Schema } from "effect";
-import { discoveryGuide, lookup, lookupOptions, sourceGuide } from "../mcp/discovery.js";
-import type { Registry } from "../mcp/registry.js";
 import { binding } from "./backend.js";
+import type { Bindings } from "./backend.js";
+import { callGuide, catalogDetails, catalogGuide, sourceGuide } from "./mcp-guide.js";
+
+function members(owner: string, fields: string) {
+  return [owner, ...fields.split(" ").map((field) => owner + "." + field)];
+}
 
 const topics = [
   {
-    names: "history schema query",
+    names: members("history", "schema query"),
+    requires: "history.query",
     declarations: `// Read conversations across all sessions in this store.
 declare const history: {
   schema(): Promise<{sessionId: string, sql: string}>
@@ -15,7 +20,8 @@ declare const history: {
     details: `Use one read-only SQLite statement with ? parameters. Results are limited to 1 MiB and 3 seconds. Use json_extract(message, '$.content') for message content. Execution notices have role 'notice'. Check list() for live executions before using an ID from history.`,
   },
   {
-    names: "apply_patch",
+    names: ["apply_patch"],
+    requires: "apply_patch",
     declarations: `declare function apply_patch(patch: string): Promise<string[]>`,
     details: `Edit UTF-8 files and return one change summary per file. Updates read up to ${maxPatchFileMiB} MiB per file.
 Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with one or more @@ hunks in file order.
@@ -23,7 +29,7 @@ To rename, put *** Move to: new/path immediately after the Update File line. Add
 If context does not match, read the current file before retrying.`,
   },
   {
-    names: "api list execution",
+    names: ["api", "list", "execution"],
     declarations: `declare function api(name?: string): Promise<string>
 // Find and control work. list() gives summaries. execution(id) gives a handle.
 declare function list(): Promise<Summary[]>
@@ -32,7 +38,10 @@ declare function execution(id: number): Job | ProcessJob`,
 Find earlier work with return await list(). Use execution(id) for any listed process or script, even after it finishes. Its handle stays valid while the execution is retained.`,
   },
   {
-    names: "Job result outcome status cancel release",
+    names: [
+      ...members("Job", "id result outcome status cancel release"),
+      ...members("Outcome", "status value error"),
+    ],
     declarations: `interface Job<T = unknown> {
   id: number
   result(): Promise<T>                 // repeatable, throws on failure or cancellation
@@ -52,7 +61,7 @@ Use await execution(42).outcome() to inspect failure or cancellation as data. Bo
 cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result and output for everyone.`,
   },
   {
-    names: "list status Summary",
+    names: ["list", "Job.status", ...members("Summary", "id label kind resultAvailable status")],
     declarations: `type Summary = {
   id: number, label: string, kind: "quickjs" | "process", resultAvailable: boolean
   status: "running" | "succeeded" | "failed" | "cancelled"
@@ -60,8 +69,14 @@ cancel() requests cancellation. Wait for outcome() before release(). Releasing c
     details: `Use await execution(42).status() to inspect one job. Output may remain unread after a job finishes. A process may also close its output before it exits.`,
   },
   {
-    names:
-      "content ContentReader reader cursor Budget ContentChunk waitMs maxBytes omittedBytes lossy eof",
+    names: [
+      "Job.content",
+      ...members("Content", "reader"),
+      ...members("ContentReader", "cursor read"),
+      ...members("Budget", "waitMs maxBytes"),
+      ...members("ContentChunk", "parts omittedBytes eof"),
+      "lossy",
+    ],
     declarations: `type Budget = {waitMs?: number, maxBytes?: number}
 interface Content {
   reader(options?: {cursor?: string | null}): ContentReader
@@ -80,8 +95,19 @@ Save r.cursor and pass it to the same job's content.reader({cursor}) to resume. 
 Read up to 256 ordered parts and maxBytes of retained output (default 65536, maximum 1 MiB). Increase maxBytes if a character or reference cannot fit. A lossy text part contains replacements for invalid UTF-8. Use a process byte reader for exact data.`,
   },
   {
-    names:
-      "bash spawn process quickjs Options ProcessJob stdin write close stdout stderr combined exitCode signal",
+    names: [
+      "bash",
+      "spawn",
+      "process",
+      "quickjs",
+      "write",
+      "close",
+      "exitCode",
+      "signal",
+      ...members("Options", "stdin cwd"),
+      ...members("ProcessJob", "stdout stderr combined"),
+    ],
+    requires: "execution.spawn",
     declarations: `// The child script receives input as a local variable.
 declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
 // Both launch immediately. Return a handle to display output and exit status.
@@ -101,7 +127,18 @@ For a process, stdin defaults to closed. A string or Source sends data then EOF.
 Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
   },
   {
-    names: "file Source Readable Output reader read cursor snapshot bytes json text FileSource",
+    names: [
+      "file",
+      "snapshot",
+      "Json",
+      ...members("Source", "text json bytes"),
+      ...members("Readable", "reader"),
+      ...members("Output", "type"),
+      ...members("Reader", "read cursor"),
+      ...members("Snapshot", "until"),
+      ...members("FileSource", "type path"),
+    ],
+    requires: "execution.collect",
     declarations: `// Full reads wait for EOF and fail if data is missing or exceeds 1 MiB.
 interface Source {
   text(): Promise<string>
@@ -125,7 +162,8 @@ type Json = string | number | boolean | null | Json[] | {[key: string]: Json}`,
 const r = p.stdout.reader() starts an independent cursor at byte 0. await r.read() waits for data or EOF. Pass {waitMs: 0} to get pending immediately if no data is ready. Save r.cursor and pass {cursor} to reader() to resume. Older bytes can expire.`,
   },
   {
-    names: "byteSource read",
+    names: ["byteSource", "read", "encoding", ...members("RangeOptions", "offset limit")],
+    requires: "read",
     lookupOnly: true,
     declarations: `declare function byteSource(ref: {type: "file", path: string} | {type: "result", id: number}): Source
 declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "combined", until?: number}): Output
@@ -136,67 +174,119 @@ declare function read(stream: Output, options: RangeOptions & {encoding: "base64
 The global read(p.stdout) reads available output immediately, starting at offset 0 by default. Pass the returned next byte offset to continue. The default limit is 65536 bytes. Use p.stdout.reader() to follow live output.`,
   },
   {
-    names: "text image notify",
+    names: ["text", "image", "notify"],
     declarations: `// Show output without changing the script's return value.
 declare function text(value: Json): void
 declare function image(source: FileSource | Snapshot): void  // image(file("plot.png"))
 declare function notify(message: string): void               // note for the next inference`,
     details: `text(value) emits a string or JSON. image(await snapshot(p.stdout)) displays image bytes from a process. If images exceed the batch budget, use continueWith to read the remaining output. notify("ready") can end an observation early while the script keeps running. Queued notices share 32 KiB per request. Excess notices are counted as dropped.`,
   },
+  {
+    names: members("mcpCatalog", "servers tools search describe"),
+    requires: "mcpCatalog.servers",
+    lookupOnly: true,
+    declarations: catalogGuide,
+    details: catalogDetails,
+  },
+  {
+    names: ["mcp"],
+    requires: "mcp.call",
+    lookupOnly: true,
+    declarations: callGuide,
+    details:
+      'Use mcpCatalog.search("what you need") to find tools and mcpCatalog.describe(server, tool) for input schemas.',
+  },
+  {
+    names: [
+      ...members("McpReply", "json source isError"),
+      ...members("CallToolResult", "content structuredContent isError _meta"),
+      ...members("ReplySource", "type id attachment content"),
+      ...members("ReplyRef", "type id attachment"),
+      ...members("Attachment", "type id attachment part"),
+      ...members("AttachmentRef", "type id attachment part"),
+      "byteSource",
+      "image",
+    ],
+    requires: "mcp.call",
+    lookupOnly: true,
+    declarations: sourceGuide,
+    details: "",
+  },
 ];
 
 export const declarations = topics
   .flatMap((topic) => (topic.lookupOnly ? [] : [topic.declarations]))
   .join("\n\n");
-const names = [...new Set(topics.flatMap((topic) => topic.names.split(" ")))].sort();
-const index = names.join(", ");
-const help = new Map(
-  names.map((name) => [
-    name.toLowerCase(),
-    topics
-      .flatMap((topic) =>
-        topic.names.split(" ").includes(name) ? [topic.declarations + "\n\n" + topic.details] : [],
-      )
-      .join("\n\n"),
-  ]),
-);
 
-export function apiBinding(mcp?: Registry) {
-  return binding(
-    Schema.Tuple([
-      Schema.optionalKey(
-        Schema.Union([
-          Schema.String.check(Schema.isMaxLength(1200)),
-          Schema.Array(Schema.String.check(Schema.isMaxLength(1024))).check(Schema.isMaxLength(3)),
-        ]),
-      ),
-      Schema.optionalKey(lookupOptions),
-    ]),
-    ([query = "", options]) => {
-      if (typeof query !== "string") {
-        return lookup(mcp, query, options);
-      }
-      const key = query.trim();
-      if (key === "mcp" || key.startsWith("mcp.")) {
-        return lookup(mcp, key.split("."), options);
-      }
-      if (options) {
-        return Effect.fail(new Error("Options require an MCP lookup"));
-      }
-      const name = key
-        .slice(key.lastIndexOf(".") + 1)
-        .replace(/\(\)$/, "")
-        .toLowerCase();
-      const available = mcp ? index + ", mcp, Attachment, McpReply, ReplySource" : index;
-      const match = key ? help.get(name) : available;
-      const answer = match ?? "No matching built-in. Try one of these names.\n" + available;
-      if (mcp && ["attachment", "mcpreply", "replysource"].includes(name)) {
-        return Effect.succeed(sourceGuide);
-      }
-      if (mcp && ["bytesource", "image", "content", "source"].includes(name)) {
-        return Effect.succeed(answer + "\n\n" + sourceGuide);
-      }
-      return Effect.succeed(mcp && name === "api" ? answer + "\n\n" + discoveryGuide : answer);
-    },
+export const discoveryGuide = `## MCP tool discovery
+
+${catalogGuide} Use api("mcpCatalog") for result fields, paging and refresh options.
+
+${callGuide}`;
+
+const parents = new Map([
+  ["processjob", "job"],
+  ["filesource", "source"],
+  ["readable", "source"],
+  ["output", "readable"],
+  ["snapshot", "output"],
+  ["replysource", "readable"],
+  ["attachment", "readable"],
+]);
+
+function documentation(bindings: Bindings, query: string) {
+  const available = topics.filter(
+    (topic) => !topic.requires || Object.hasOwn(bindings, topic.requires),
   );
+  const names = new Set(available.flatMap((topic) => topic.names));
+  const index = [...names]
+    .filter((name) => !name.includes("."))
+    .sort()
+    .join(", ");
+  if (!query) {
+    return index;
+  }
+  const requested = query.replace(/\(\)$/, "");
+  const key = requested.toLowerCase();
+  const matches = (key: string) =>
+    available.filter((topic) => topic.names.some((name) => name.toLowerCase() === key));
+  let found = matches(key);
+  const dot = key.indexOf(".");
+  if (dot > 0) {
+    let owner = key.slice(0, dot);
+    while (!found.length && matches(owner).length) {
+      const parent = parents.get(owner);
+      if (!parent) {
+        break;
+      }
+      owner = parent;
+      found = matches(owner + key.slice(dot));
+    }
+  } else if (!names.has(requested)) {
+    // A type like Reader and a method like reader() can differ only by case.
+    const choices = [...names].filter((name) => name.toLowerCase().endsWith("." + key));
+    if (choices.length > 1) {
+      return "Choose one of these qualified names.\n" + choices.join(", ");
+    }
+    if (choices[0]) {
+      found = matches(choices[0].toLowerCase());
+    }
+  }
+  if (!found.length) {
+    return "No matching built-in. Try one of these names.\n" + index;
+  }
+  return found
+    .flatMap((t) => [t.declarations, t.details])
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export function withApi(bindings: Bindings): Bindings {
+  return {
+    ...bindings,
+    api: binding(
+      Schema.Tuple([Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1200)))]),
+      ([query = ""]) => Effect.succeed(documentation(bindings, query.trim())),
+    ),
+  };
 }

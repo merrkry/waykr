@@ -1,9 +1,42 @@
 import { Effect, Schema } from "effect";
 import { CallToolResult } from "effect/ai/McpSchema";
 import type { Part } from "../execution/attachments.js";
+import { describe, listTools, search, servers, withCatalog } from "../mcp/discovery.js";
 import type { Registry } from "../mcp/registry.js";
 import type { Host } from "../runtime.js";
 import { binding } from "./backend.js";
+import type { Bindings } from "./backend.js";
+
+const Server = Schema.NonEmptyString.check(Schema.isMaxLength(128));
+const ToolName = Schema.NonEmptyString.check(Schema.isMaxLength(1024));
+const Query = Schema.String.check(Schema.isMaxLength(256), Schema.isPattern(/\S/));
+const Refresh = Schema.Struct({ refresh: Schema.optionalKey(Schema.Boolean) });
+const Page = Schema.Struct({
+  ...Refresh.fields,
+  cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100))),
+});
+const Scope = Schema.Struct({ server: Schema.optionalKey(Server) });
+
+export function catalogBindings(registry: Registry): Bindings {
+  return {
+    "mcpCatalog.servers": binding(Schema.Tuple([]), () =>
+      Effect.succeed({ servers: servers(registry) }),
+    ),
+    "mcpCatalog.tools": binding(Schema.Tuple([Server, Page]), ([server, options]) =>
+      withCatalog(registry, server, options, (catalog) =>
+        listTools(server, catalog, options.cursor),
+      ),
+    ),
+    "mcpCatalog.describe": binding(
+      Schema.Tuple([Server, ToolName, Refresh]),
+      ([server, tool, options]) =>
+        withCatalog(registry, server, options, (catalog) => describe(server, tool, catalog)),
+    ),
+    "mcpCatalog.search": binding(Schema.Tuple([Query, Scope]), ([query, { server }]) =>
+      search(registry, query, server),
+    ),
+  };
+}
 
 // Restore the MCP JSON representation, including Base64 for binary content.
 const encode = Schema.encodeEffect(Schema.fromJsonString(CallToolResult));
@@ -49,7 +82,7 @@ export function mcpBinding(registry: Registry, host: Host, id: number) {
     Effect.fnUntraced(function* ([alias, name, args]) {
       const server = registry.server(alias);
       if (!server) {
-        return yield* Effect.fail(new Error('Unknown MCP server. Check api("mcp").'));
+        return yield* Effect.fail(new Error("Unknown MCP server. Check mcpCatalog.servers()."));
       }
       const result = yield* server.call(name, args ?? {});
       const encoded = yield* encode(result).pipe(
