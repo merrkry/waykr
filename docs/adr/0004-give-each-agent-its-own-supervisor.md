@@ -16,11 +16,13 @@ One agent starts a development server. Another runs tests against it. Both need 
 
 ## Decision outcome
 
-The harness gives each active agent its own execution supervisor. Only one agent controls it at a time. The supervisor manages every execution the agent starts, including those launched recursively by other executions. It controls admission, tracks output consumption and retains results.
+The harness gives each active agent its own execution supervisor. Only one agent controls it at a time. The supervisor manages every execution the agent starts, including those launched recursively by other executions. It controls admission and retains output and results for each execution.
+
+[Each reader tracks its own position](0003-use-familiar-models-for-execution-apis.md#reading-output). A slow reader cannot force the supervisor to retain output indefinitely. If a reader asks for output that has expired, the supervisor reports the gap.
 
 Within the harness, the agent loop decides when to invoke the model. The supervisor keeps work running even while the loop is idle. The harness manages the supervisor's lifetime independently of individual turns and client connections.
 
-At a [handoff](0006-assemble-and-reuse-model-context.md#portability-and-handoff), the harness can transfer ownership of the live supervisor as a whole between turns. The previous agent relinquishes control before its successor takes over. Running executions keep their identities. The supervisor preserves quotas, retained results, pending notifications and each reader's position in the output.
+At a [handoff](0006-assemble-and-reuse-model-context.md#portability-and-handoff), the harness can transfer ownership of the live supervisor as a whole between turns. The previous agent relinquishes control before its successor takes over. Executions and readers retain their identities and state across the transfer. The supervisor preserves quotas, retained output and results, and pending notifications.
 
 A **backend** determines how a computation runs. An **environment** provides the external state and capabilities it can access. For example, a process backend can run Git in a local checkout or on a remote machine. File reads, edits and commands targeting the same environment see the same filesystem.
 

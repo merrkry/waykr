@@ -33,6 +33,16 @@ Make the properties of a resource and the effects of an operation apparent from 
 - **Waiting and control.** Distinguish checking the current state from waiting for completion. Make the target of cancellation clear so the caller can end a wait while leaving the execution running.
 - **Representation.** Distinguish JSON values from bytes. Let the caller choose between writing text and serializing JSON. For the string `hello`, that choice determines whether the bytes include quotation marks.
 
+### Reading output
+
+Model a reader like an iterator. The execution handle identifies the computation. Each reader holds its own position in the retained output. Starting an execution or passing its handle consumes no output.
+
+A program can read a complete value in one operation or return an execution handle to show output to the model. It only needs to keep a reader when processing output incrementally.
+
+The harness follows the same rule. It keeps a reader across turns for each execution it observes and advances that reader only past output delivered to the model. If the harness has shown 20 lines of a build log, it resumes at line 21 even if a program has since scanned the entire log.
+
 ## Consequences
 
 Shared abstractions let the agent reuse a composition across backends. Explicit operations can take more words. Convenience methods are useful when they preserve the same choices, such as a text writer that handles UTF-8 encoding while still making the choice of text visible.
+
+Independent readers can inspect the same output in any order. Sharing a position implicitly would make each program’s input depend on which program reads first. Resuming another program’s scan or dividing a stream among workers would require additional APIs to make those choices explicit.
