@@ -27,6 +27,7 @@ const forkRequests = Effect.fnUntraced(function* () {
   const models = createModels();
   models.setProvider(opencodeGoProvider());
   const model = models.getModel("opencode-go", "deepseek-v4.1-flash")!;
+  const sessions: Array<string | null> = [];
   const requests: Array<{ messages: Array<unknown>; tools: Array<unknown> }> = [];
   const options = {
     model: { ...model, promptCache: { short: 300, long: 300 } },
@@ -34,6 +35,7 @@ const forkRequests = Effect.fnUntraced(function* () {
     inference: {
       apiKey: "test",
       fetch: async (_, init) => {
+        sessions.push(new Headers(init?.headers).get("x-opencode-session"));
         requests.push(JSON.parse(String(init?.body)));
         const chunk = {
           usage: {
@@ -84,6 +86,8 @@ const forkRequests = Effect.fnUntraced(function* () {
   );
   const resumed = yield* makeHarness({ ...options, store: parent.store, sessionId: id });
   assert.equal(resumed.cacheStats().requests, 0);
+  yield* Effect.promise(() => resumed.run("continue child"));
+  assert.deepEqual(sessions, [parent.sessionId, parent.sessionId, id, id]);
   const [, original, fork] = requests;
   assert.ok(original && fork);
   const prefix = original.messages.slice(0, -1);
