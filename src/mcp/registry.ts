@@ -1,57 +1,11 @@
 import { randomUUID } from "node:crypto";
-import {
-  Cause,
-  Clock,
-  Duration,
-  Effect,
-  Exit,
-  Fiber,
-  Option,
-  RcMap,
-  Schema,
-  Semaphore,
-} from "effect";
-import { make as makeClient, stdio, Transport } from "effect/ai/McpClient";
+import type { Schema } from "effect";
+import { Cause, Clock, Duration, Effect, Exit, Fiber, Option, RcMap, Semaphore } from "effect";
 import type { McpClient } from "effect/ai/McpClient";
 import type { McpClientError } from "effect/ai/McpClientError";
-import { v2026_07_28 } from "effect/ai/McpProtocol";
 import type { Tool } from "effect/ai/McpSchema";
-import { ChildProcess } from "effect/process";
-
-const Server = Schema.Struct({
-  transport: Schema.Literal("stdio"),
-  executable: Schema.NonEmptyString,
-  args: Schema.optionalKey(Schema.Array(Schema.String)),
-  cwd: Schema.optionalKey(Schema.String),
-  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  description: Schema.optionalKey(Schema.String),
-  timeoutMs: Schema.optionalKey(
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
-  ),
-});
-
-/** Trusted host configuration. The child inherits the host environment with env overrides.
- * Relative working directories resolve from the agent's working directory. */
-export type McpServer = typeof Server.Type;
-
-const connect = Effect.fnUntraced(function* (server: McpServer) {
-  const transport = yield* stdio({
-    command: ChildProcess.make(server.executable, server.args ?? [], {
-      cwd: server.cwd,
-      env: server.env,
-      extendEnv: true,
-      forceKillAfter: "1 second",
-    }),
-    protocol: v2026_07_28,
-    maxMessageBytes: 1024 * 1024,
-  });
-  return yield* makeClient({
-    name: "waykr",
-    version: "0",
-    timeout: server.timeoutMs ?? 10_000,
-    discoveryLimits: { maxPages: 32, maxItems: 4096 },
-  }).pipe(Effect.provideService(Transport, transport));
-});
+import { configure, connect } from "./client.js";
+import type { McpServer } from "./client.js";
 
 export interface Catalog {
   client: McpClient;
@@ -94,7 +48,11 @@ const discover = Effect.fnUntraced(function* (client: McpClient) {
 
 function callError({ reason }: McpClientError) {
   const code =
-    reason._tag === "ProtocolError" && reason.code !== undefined ? " " + reason.code : "";
+    reason._tag === "HttpError"
+      ? " " + reason.status
+      : reason._tag === "ProtocolError" && reason.code !== undefined
+        ? " " + reason.code
+        : "";
   const error = new Error("MCP call failed: " + reason._tag + code + ". The tool may have run.");
   error.name = "Mcp" + reason._tag;
   return error;
@@ -108,16 +66,12 @@ export const makeRegistry = Effect.fn("makeRegistry")(function* (
   if (aliases.length > 32) {
     return yield* Effect.fail(new Error("At most 32 MCP servers can be configured"));
   }
-  const parse = Schema.decodeUnknownEffect(Server, { onExcessProperty: "error" });
   const configs = new Map<string, McpServer>();
   for (const alias of aliases) {
     if (!alias.trim() || alias.length > 128 || alias !== alias.trim()) {
       return yield* Effect.fail(new Error("Invalid MCP server alias"));
     }
-    const server = yield* parse(servers[alias]).pipe(
-      Effect.mapError(() => new Error("Invalid MCP server configuration")),
-    );
-    configs.set(alias, { ...server, cwd: resolve(server.cwd ?? ".") });
+    configs.set(alias, yield* configure(servers[alias], resolve));
   }
   const clients = yield* RcMap.make({ lookup: connect, idleTimeToLive: Duration.infinity });
   const scope = yield* Effect.scope;

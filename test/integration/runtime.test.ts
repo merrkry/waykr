@@ -16,6 +16,7 @@ for (const scenario of [
   "management",
   "mcp",
   "mcp-calls",
+  "mcp-http",
   "harness",
   "compaction",
   "loop",
