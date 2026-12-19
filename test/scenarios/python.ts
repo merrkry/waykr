@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { Deferred, Effect, FileSystem } from "effect";
+import { fileURLToPath } from "node:url";
+import { createModels, fauxProvider } from "@earendil-works/pi-ai";
+import { Deferred, Effect, FileSystem, Schedule } from "effect";
+import { makeLocalEnvironment } from "../../src/environment.js";
+import { makeHarness } from "../../src/harness/agent.js";
 import { json } from "../../src/execution/result.js";
 import { platform } from "../../src/platform.js";
 import { makeRuntime } from "../../src/runtime.js";
 
 const joinCode = `
-  const issues = await listIssues()
+  const reply = await mcp.tracker["list-issues"]({})
+  if (reply.isError) throw Error("Issue lookup failed")
+  const issues = reply.structuredContent.issues
   const p = await spawn({
     runtime: "process",
     executable: "python3",
@@ -58,30 +64,39 @@ const scenario = Effect.gen(function* () {
     { issues: [first, unrelated, second], expected: [first, second], filtered: [second] },
     { issues: [unrelated], expected: [], filtered: [] },
   ]) {
-    const runtime = yield* makeRuntime();
-    const ready = yield* Deferred.make<void>();
-    const gate = yield* Deferred.make<void>();
-    let queries = 0;
-    const join = yield* runtime.evaluate(
-      { code: joinCode, input: dir },
-      {
-        listIssues: () =>
-          Effect.gen(function* () {
-            queries++;
-            yield* Deferred.succeed(ready, undefined);
-            yield* Deferred.await(gate);
-            return issues;
-          }),
+    const faux = fauxProvider({ models: [{ id: "join" }] });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const serverDir = yield* fs.makeTempDirectoryScoped();
+    yield* fs.writeFileString(serverDir + "/issues.json", JSON.stringify(issues));
+    const { runtime } = yield* makeHarness({
+      model: faux.getModel(),
+      models,
+      environment: yield* makeLocalEnvironment(dir),
+      mcpServers: {
+        tracker: {
+          transport: "stdio",
+          executable: "node",
+          args: [fileURLToPath(new URL("./mcp-server.js", import.meta.url))],
+          env: { WAYKR_SERVER: "join" },
+          cwd: serverDir,
+        },
       },
+    });
+    const join = yield* runtime.evaluate({ code: joinCode, input: dir });
+    const log = fs.readFileString(serverDir + "/join.log");
+    yield* log.pipe(
+      Effect.orElseSucceed(() => ""),
+      Effect.repeat({ until: (text) => text.includes("tools/call"), schedule: Schedule.spaced(5) }),
+      Effect.timeout(4000),
     );
-    yield* Deferred.await(ready);
     assert.equal((yield* runtime.observe(join, { waitMs: 5 })).status, "running");
     const filter = { code: filterCode, input: join };
     const reading = yield* Deferred.make<void>();
     const signals = { waiting: () => Effect.as(Deferred.succeed(reading, undefined), null) };
     const early = yield* runtime.evaluate(filter, signals);
     yield* Deferred.await(reading);
-    yield* Deferred.succeed(gate, undefined);
+    yield* fs.writeFileString(serverDir + "/release", "");
     assert.deepEqual(yield* runtime.result(join), { status: "succeeded", value: json(expected) });
     const late = yield* runtime.evaluate(filter, signals);
     for (const id of [early, late]) {
@@ -91,7 +106,7 @@ const scenario = Effect.gen(function* () {
       });
     }
     assert.equal((yield* runtime.next(join)).chunk, `matched ${expected.length} issues\n`);
-    assert.equal(queries, 1);
+    assert.equal((yield* log).split("tools/call").length - 1, 1);
     const processes = (yield* runtime.list()).filter((x) => x.kind === "process");
     assert.deepEqual(
       processes.map((x) => x.label),
@@ -99,6 +114,15 @@ const scenario = Effect.gen(function* () {
     );
   }
 
+  const small = yield* makeRuntime({ limits: { historyBytes: 64 } });
+  const gap = yield* small.evaluate({
+    code: `
+    const p = await spawn({runtime:"process", executable:"python3", args:["-c","print(' ' * 128 + '[]')"]})
+    await p.result()
+    return p.stdout.json().catch(e => e.name)
+  `,
+  });
+  assert.deepEqual(yield* small.result(gap), { status: "succeeded", value: json("OutputExpired") });
   const runtime = yield* makeRuntime();
   for (const [output, code, expected] of [
     ["invalid", 0, "SyntaxError"],

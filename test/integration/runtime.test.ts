@@ -15,6 +15,7 @@ for (const scenario of [
   "python",
   "management",
   "mcp",
+  "mcp-calls",
   "harness",
   "compaction",
   "loop",

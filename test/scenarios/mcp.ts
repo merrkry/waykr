@@ -59,7 +59,7 @@ const scenario = Effect.gen(function* () {
       yield* check(
         `const {servers} = await api("mcp")
       return [servers.map(s => s.name), servers.find(s => s.name === "slow").status, typeof mcp]`,
-        [["duplicate", "empty", "git.hub", "issues", "missing", "slow"], "pending", "undefined"],
+        [["duplicate", "empty", "git.hub", "issues", "missing", "slow"], "pending", "function"],
       );
       yield* check(`return (await api("mcp.empty")).tools`, []);
       yield* check(`return (await api("mcp.empty")).tools`, []);

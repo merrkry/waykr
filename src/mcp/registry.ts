@@ -1,7 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { Cause, Clock, Duration, Effect, Exit, Fiber, Option, RcMap, Schema } from "effect";
+import {
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  RcMap,
+  Schema,
+  Semaphore,
+} from "effect";
 import { make as makeClient, stdio, Transport } from "effect/ai/McpClient";
 import type { McpClient } from "effect/ai/McpClient";
+import type { McpClientError } from "effect/ai/McpClientError";
 import { v2026_07_28 } from "effect/ai/McpProtocol";
 import type { Tool } from "effect/ai/McpSchema";
 import { ChildProcess } from "effect/process";
@@ -42,6 +54,7 @@ const connect = Effect.fnUntraced(function* (server: McpServer) {
 });
 
 export interface Catalog {
+  client: McpClient;
   id: string;
   expires: number;
   tools: ReadonlyMap<string, Tool>;
@@ -70,6 +83,7 @@ const discover = Effect.fnUntraced(function* (client: McpClient) {
     index.set(tool.name, tool);
   }
   return {
+    client,
     id: randomUUID(),
     tools: index,
     description: client.serverInfo?.description,
@@ -77,6 +91,14 @@ const discover = Effect.fnUntraced(function* (client: McpClient) {
     expires: (yield* Clock.currentTimeMillis) + Math.min(cacheHint?.ttlMs ?? 30_000, 30_000),
   };
 });
+
+function callError({ reason }: McpClientError) {
+  const code =
+    reason._tag === "ProtocolError" && reason.code !== undefined ? " " + reason.code : "";
+  const error = new Error("MCP call failed: " + reason._tag + code + ". The tool may have run.");
+  error.name = "Mcp" + reason._tag;
+  return error;
+}
 
 export const makeRegistry = Effect.fn("makeRegistry")(function* (
   servers: Readonly<Record<string, McpServer>>,
@@ -135,6 +157,42 @@ export const makeRegistry = Effect.fn("makeRegistry")(function* (
       return yield* Fiber.join(state.status === "pending" ? state.fiber : yield* start());
     });
     const snapshot = () => (state.status === "ready" ? state.catalog : undefined);
+    const permits = Semaphore.makeUnsafe(8);
+    const call = Effect.fnUntraced(
+      function* (toolName: string, args: Schema.JsonObject) {
+        const catalog = yield* get();
+        const tool = catalog.tools.get(toolName);
+        if (!tool) {
+          return yield* Effect.fail(
+            new Error("Unknown MCP tool. Check api(" + JSON.stringify(["mcp", name]) + ")."),
+          );
+        }
+        // Never send an old descriptor to a replacement connection. Borrow the
+        // client until the call settles, even if another script refreshes the list.
+        const current = yield* RcMap.getOption(clients, config).pipe(Effect.mapError(callError));
+        if (Option.isNone(current) || current.value !== catalog.client) {
+          return yield* Effect.fail(new Error("MCP connection changed before dispatch"));
+        }
+        return yield* current.value
+          .callTool({ tool, arguments: args }, { timeout: config.timeoutMs ?? 30_000 })
+          .pipe(
+            Effect.tapError(({ reason }) => {
+              if (
+                snapshot()?.client !== catalog.client ||
+                !["TransportError", "ClosedError", "LimitError"].includes(reason._tag)
+              ) {
+                return Effect.void;
+              }
+              state = { status: "unavailable", error: "MCP connection lost" };
+              return RcMap.invalidate(clients, config);
+            }),
+            Effect.mapError(callError),
+          );
+      },
+      Effect.scoped,
+      permits.withPermits(1),
+    );
+
     function summary() {
       const catalog = snapshot();
       const description =
@@ -150,7 +208,7 @@ export const makeRegistry = Effect.fn("makeRegistry")(function* (
         ...(catalog && { count: catalog.tools.size }),
       };
     }
-    return { get, summary, snapshot, start };
+    return { get, call, summary, snapshot, start };
   }
 
   const entries = new Map<string, Omit<ReturnType<typeof entry>, "start">>();
