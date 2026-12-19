@@ -189,6 +189,19 @@ export const makeSupervisor = <B extends Execution = Execution>(
       Deferred.doneUnsafe(done, Effect.succeed(stored));
     }
 
+    // Keep the observer outside start so it cannot retain the preparation
+    // closure and its input for the lifetime of a suspended execution.
+    function onExit(entry: Entry<B>, mode: Admission, onSettled: Launch<B>["onSettled"]) {
+      return (exit: Exit.Exit<Payload, Error | Payload>) => {
+        try {
+          onSettled?.();
+        } catch (error) {
+          exit = Exit.die(error);
+        }
+        settle(entry, exit, mode);
+      };
+    }
+
     const start = Effect.fnUntraced(function* (
       label: string,
       prepare: Prepare<B>,
@@ -254,14 +267,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
         state: { status: "running", fiber, done: Deferred.makeUnsafe() },
       };
       entries.set(id, entry);
-      fiber.addObserver((exit) => {
-        try {
-          onSettled?.();
-        } catch (error) {
-          exit = Exit.die(error);
-        }
-        settle(entry, exit, mode);
-      });
+      fiber.addObserver(onExit(entry, mode, onSettled));
       return id;
     }, Effect.uninterruptible);
 

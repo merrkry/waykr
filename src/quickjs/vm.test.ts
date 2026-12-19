@@ -1,6 +1,41 @@
+import { zstdDecompressSync } from "node:zlib";
+import { QuickJS } from "quickjs-wasi";
 import { expect, it } from "vitest";
-import { loadWasm, runVm } from "./vm.js";
-import type { Call, Reply } from "./vm.js";
+import { ExecutionReference, loadWasm, openVm } from "./vm.js";
+import type { Call, ParkedVm, Program, Reply, VmHost, VmValue } from "./vm.js";
+
+interface Bridge extends VmHost {
+  names: Array<string>;
+  replies: AsyncIterator<Reply>;
+}
+
+function startVm(wasm: WebAssembly.Module, program: Program, names: Array<string>, host: VmHost) {
+  return openVm(wasm, { program, names }, host);
+}
+
+function restoreVm(wasm: WebAssembly.Module, parked: ParkedVm, host: VmHost) {
+  return openVm(wasm, { parked }, host);
+}
+
+async function runVm(wasm: WebAssembly.Module, program: Program, host: Bridge): Promise<VmValue> {
+  const session = await startVm(wasm, program, host.names, host);
+  try {
+    let outcome = await session.advance();
+    while (outcome.status === "suspended") {
+      const response = await host.replies.next();
+      if (response.done) {
+        throw new Error("Host disconnected");
+      }
+      outcome = await session.advance([response.value]);
+    }
+    if (outcome.status === "failed") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  } finally {
+    session.dispose();
+  }
+}
 
 const wasm = await loadWasm();
 const noCalls = () => ({
@@ -133,4 +168,330 @@ it("bounds all pending argument data together and restores capacity after replie
     ),
   ).resolves.toEqual([1, 2]);
   expect(requests).toHaveLength(2);
+});
+
+it("parks and restores suspended closures across multiple turns while preserving limits", async () => {
+  const calls: Array<Call> = [];
+  const outputs: Array<string> = [];
+  let interrupted = false;
+  const host = {
+    call: (request: Call) => calls.push(request),
+    output: (text: string) => outputs.push(text),
+    interrupted: () => interrupted,
+  };
+  const code = `
+    let total = input.seed
+    for (let i = 0; i < 6; i++) {
+      text("step-" + i)
+      total += await add(i)
+    }
+    return new Uint8Array([total, input.seed])
+  `;
+  let session = await startVm(
+    wasm,
+    { code, input: { seed: 5 }, memoryLimit: 8 * 1024 * 1024 },
+    ["add"],
+    host,
+  );
+  let outcome = await session.advance();
+  for (let i = 0; i < 6; i++) {
+    expect(outcome).toEqual({ status: "suspended" });
+    expect(calls[i]).toMatchObject({ name: "add", args: [i] });
+    const parked = session.park();
+    expect(parked.compressed).toBe(true);
+    session = await restoreVm(wasm, parked, host);
+    outcome = await session.advance([{ id: calls[i]!.id, value: i + 1 }]);
+  }
+  expect(outcome).toEqual({ status: "completed", value: Uint8Array.of(26, 5) });
+  expect(outputs).toEqual(["step-0", "step-1", "step-2", "step-3", "step-4", "step-5"]);
+
+  // The restored VM uses its current host for interrupts.
+  calls.length = 0;
+  let loopSession = await startVm(
+    wasm,
+    { code: "await go(); while (true) {}", memoryLimit: 4 * 1024 * 1024 },
+    ["go"],
+    host,
+  );
+  expect(await loopSession.advance()).toEqual({ status: "suspended" });
+  const parkedLoop = loopSession.park();
+  let ticks = 0;
+  loopSession = await restoreVm(wasm, parkedLoop, {
+    ...host,
+    interrupted: () => ++ticks > 3,
+  });
+  const stopped = await loopSession.advance([{ id: calls[0]!.id, value: null }]);
+  expect(stopped.status).toBe("failed");
+  if (stopped.status === "failed") {
+    expect(stopped.error.message).toMatch(/interrupt/i);
+  }
+  interrupted = false;
+
+  // Pending host call argument budget survives parking and restores capacity on reply.
+  calls.length = 0;
+  let budgetSession = await startVm(
+    wasm,
+    {
+      code: `
+        const arg = "é".repeat(4 * 1024 * 1024)
+        const first = lookup(arg)
+        try { await lookup(arg) } catch {}
+        await gate()
+        try {
+          await lookup(arg)
+          return "should-not-fit"
+        } catch (e) {
+          if (!e.message.includes("Pending host arguments")) throw e
+          return [await first, await lookup(arg)]
+        }
+      `,
+    },
+    ["lookup", "gate"],
+    host,
+  );
+  expect(await budgetSession.advance()).toEqual({ status: "suspended" });
+  expect(calls.map((c) => c.name)).toEqual(["lookup", "gate"]);
+  const parkedBudget = budgetSession.park();
+  budgetSession = await restoreVm(wasm, parkedBudget, host);
+  // Resolving gate while the first 8 MiB lookup is still pending must keep rejecting a second one.
+  expect(await budgetSession.advance([{ id: calls[1]!.id, value: null }])).toEqual({
+    status: "suspended",
+  });
+  expect(calls).toHaveLength(2);
+  // Resolving the first lookup frees the budget so the next lookup succeeds.
+  expect(await budgetSession.advance([{ id: calls[0]!.id, value: 11 }])).toEqual({
+    status: "suspended",
+  });
+  expect(calls).toHaveLength(3);
+  const done = await budgetSession.advance([{ id: calls[2]!.id, value: 22 }]);
+  expect(done).toEqual({ status: "completed", value: [11, 22] });
+
+  // Bare execution handles survive restore when returned after suspension.
+  calls.length = 0;
+  let refSession = await startVm(
+    wasm,
+    { code: "await gate(); return execution(42)" },
+    ["gate", "execution.cancel"],
+    host,
+  );
+  expect(await refSession.advance()).toEqual({ status: "suspended" });
+  refSession = await restoreVm(wasm, refSession.park(), host);
+  const refDone = await refSession.advance([{ id: calls[0]!.id, value: null }]);
+  expect(refDone).toEqual({ status: "completed", value: new ExecutionReference(42) });
+});
+
+it("enforces the original heap limit after a host reply restores a parked VM", async () => {
+  const calls: Array<Call> = [];
+  const host = { ...noCalls(), call: (request: Call) => calls.push(request) };
+  const session = await openVm(
+    wasm,
+    {
+      program: {
+        code: "await gate(); return new ArrayBuffer(8 * 1024 * 1024).byteLength",
+        memoryLimit: 2 * 1024 * 1024,
+      },
+      names: ["gate"],
+    },
+    host,
+  );
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  const restored = await openVm(wasm, { parked: session.park() }, host);
+  const outcome = await restored.advance([{ id: calls[0]!.id, value: null }]);
+  expect(outcome).toMatchObject({
+    status: "failed",
+    error: { message: expect.stringMatching(/memory/i) },
+  });
+});
+
+it("drains after each delivered reply so race order, early exit, and heap reuse hold", async () => {
+  const calls: Array<Call> = [];
+  const outputs: Array<string> = [];
+  const host = {
+    call: (request: Call) => calls.push(request),
+    output: (text: string) => outputs.push(text),
+    interrupted: () => false,
+  };
+
+  // Early settlement must stop delivering subsequent queued replies.
+  let session = await startVm(
+    wasm,
+    { code: 'const a = echo(1); echo(2).then(() => text("late")); return await a' },
+    ["echo"],
+    host,
+  );
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  expect(
+    await session.advance([
+      { id: calls[0]!.id, value: 1 },
+      { id: calls[1]!.id, value: 2 },
+    ]),
+  ).toEqual({ status: "completed", value: 1 });
+  expect(outputs).toEqual([]);
+
+  // Draining per reply preserves Promise.race ordering across extra microtask hops.
+  calls.length = 0;
+  session = await startVm(
+    wasm,
+    { code: "const a = echo(1).then(x => x); const b = echo(2); return Promise.race([a, b])" },
+    ["echo"],
+    host,
+  );
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  expect(
+    await session.advance([
+      { id: calls[0]!.id, value: 1 },
+      { id: calls[1]!.id, value: 2 },
+    ]),
+  ).toEqual({ status: "completed", value: 1 });
+
+  // Draining per reply lets consumed binary buffers be collected before later replies allocate.
+  calls.length = 0;
+  session = await startVm(
+    wasm,
+    {
+      code: "return Promise.all(Array.from({length: 5}, () => readBuf().then(x => x.data.length)))",
+      memoryLimit: 2 * 1024 * 1024,
+    },
+    ["readBuf"],
+    host,
+  );
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  const replies: Array<Reply> = calls.map((call) => ({
+    id: call.id,
+    value: {},
+    bytes: new Uint8Array(700_000),
+  }));
+  expect(await session.advance(replies)).toEqual({
+    status: "completed",
+    value: [700_000, 700_000, 700_000, 700_000, 700_000],
+  });
+});
+
+it("does not charge pending call capacity when host dispatch throws", async () => {
+  const calls: Array<Call> = [];
+  let failNext = true;
+  const host = {
+    call(request: Call) {
+      if (failNext) {
+        failNext = false;
+        throw new RangeError("Serialization failed");
+      }
+      calls.push(request);
+    },
+    output() {},
+    interrupted: () => false,
+  };
+  const session = await startVm(
+    wasm,
+    {
+      code: `
+        const big = "x".repeat(9 * 1024 * 1024)
+        try { await go(big) } catch {}
+        const all = [go(big), ...Array.from({ length: 63 }, () => go())]
+        return (await Promise.all(all)).length
+      `,
+    },
+    ["go"],
+    host,
+  );
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  expect(calls).toHaveLength(64);
+  const done = await session.advance(calls.map((c) => ({ id: c.id, value: 1 })));
+  expect(done).toEqual({ status: "completed", value: 64 });
+});
+
+it("does not grow WASM heap allocations across repeated park and restore cycles or long output loops", async () => {
+  async function heapProfile(parked: ParkedVm) {
+    const memory = parked.compressed
+      ? new Uint8Array(zstdDecompressSync(parked.snapshot.memory))
+      : parked.snapshot.memory;
+    using vm = await QuickJS.restore({ ...parked.snapshot, memory }, { wasm });
+    const exports = vm._getExports();
+    const linearBytes = exports.memory.buffer.byteLength;
+    let freeBoxes = 0;
+    while (exports.memory.buffer.byteLength === linearBytes) {
+      exports.wasm_malloc(16);
+      freeBoxes++;
+    }
+    return {
+      linearBytes,
+      freeBoxes,
+      allocated: vm.getAllocatedSize(),
+    };
+  }
+
+  let callId = 0;
+  const host = {
+    call: (request: Call) => {
+      callId = request.id;
+    },
+    output() {},
+    interrupted: () => false,
+  };
+
+  // A long single-turn output loop (including caught host errors) must not
+  // accumulate handles in WASM memory or on an enclosing handle scope.
+  const quiet = await startVm(
+    wasm,
+    { code: "await go()", memoryLimit: 2 * 1024 * 1024 },
+    ["go"],
+    host,
+  );
+  expect(await quiet.advance()).toEqual({ status: "suspended" });
+  const quietProfile = await heapProfile(quiet.park());
+
+  const noisy = await startVm(
+    wasm,
+    {
+      code: 'for (let i = 0; i < 100_000; i++) text(""); await go()',
+      memoryLimit: 2 * 1024 * 1024,
+    },
+    ["go"],
+    host,
+  );
+  expect(await noisy.advance()).toEqual({ status: "suspended" });
+  const noisyProfile = await heapProfile(noisy.park());
+  expect(noisyProfile.linearBytes).toBe(quietProfile.linearBytes);
+
+  const errorLoop = await startVm(
+    wasm,
+    {
+      code: 'for (let i = 0; i < 20_000; i++) { try { text("x") } catch {} } await go()',
+      memoryLimit: 2 * 1024 * 1024,
+    },
+    ["go"],
+    {
+      ...host,
+      output() {
+        throw new RangeError("Output rejected");
+      },
+    },
+  );
+  expect(await errorLoop.advance()).toEqual({ status: "suspended" });
+  const errorProfile = await heapProfile(errorLoop.park());
+  expect(errorProfile.linearBytes).toBe(quietProfile.linearBytes);
+
+  // Repeated park/restore cycles must not leak WASM C-heap handle boxes or QuickJS heap.
+  let session = await startVm(
+    wasm,
+    { code: 'for (;;) { text("tick"); await go() }' },
+    ["go"],
+    host,
+  );
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  let after10: Awaited<ReturnType<typeof heapProfile>> | undefined;
+  let after60: Awaited<ReturnType<typeof heapProfile>> | undefined;
+  for (let i = 0; i <= 60; i++) {
+    const parked = session.park();
+    if (i === 10) {
+      after10 = await heapProfile(parked);
+    }
+    if (i === 60) {
+      after60 = await heapProfile(parked);
+    }
+    session = await restoreVm(wasm, parked, host);
+    expect(await session.advance([{ id: callId, value: 1 }])).toEqual({ status: "suspended" });
+  }
+  session.dispose();
+  expect(after60).toEqual(after10);
 });

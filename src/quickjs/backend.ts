@@ -1,12 +1,12 @@
-import { Worker } from "node:worker_threads";
 import { Cause, Effect, Exit, Predicate, Queue, Schema } from "effect";
 import { ImageSource } from "../execution/source.js";
 import type { Output } from "../execution/consumer.js";
 import { asInputError } from "../execution/history.js";
+import type { History } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
-import type { Message, WorkerInput } from "./protocol.js";
-import { loadWasm } from "./vm.js";
+import type { ExecutionHandle, ExecutionMessage, QuickJSPool } from "./pool.js";
+import type { PoolPriority } from "./scheduler.js";
 import type { Call, Program, Reply } from "./vm.js";
 
 export const inlineBytes = 1024 * 1024;
@@ -66,101 +66,88 @@ const invoke = Effect.fnUntraced(function* (
   return { id, name: error.name, error: error.message || error.name, details };
 });
 
-function launch(input: WorkerInput, inbox: Queue.Queue<Message>) {
-  // Node rejects --input-type when loading a worker from a file.
-  const inline = process.execArgv.some(
-    (arg) => arg === "--input-type" || arg.startsWith("--input-type="),
-  );
-  const worker = new Worker(new URL("./worker.js", import.meta.url), {
-    workerData: input,
-    ...(inline && { execArgv: [] }),
-  });
-  const receive = (message: Message) => Queue.offerUnsafe(inbox, message);
-  worker.on("message", receive);
-  worker.once("error", (error) => receive({ type: "failure", message: String(error) }));
-  const exited = new Promise<void>((resolve) => {
-    worker.once("exit", (code) => {
-      receive({ type: "failure", message: `QuickJS worker exited before completion (${code})` });
-      resolve();
-    });
-  });
-  return {
-    reply: (reply: Reply) => {
-      try {
-        worker.postMessage(reply);
-      } catch (error) {
-        receive({ type: "failure", message: String(error) });
-      }
-    },
-    async stop() {
-      // Interrupt synchronous computation and wake a writer waiting for space.
-      Atomics.store(input.slots, 0, -1);
-      Atomics.notify(input.slots, 0);
-      await worker.terminate();
-      await exited;
-    },
+const cancelExecution = (execution: ExecutionHandle) => Effect.promise(() => execution.cancel());
+
+function makeOffer(inbox: Queue.Queue<ExecutionMessage>) {
+  return (message: ExecutionMessage) => {
+    Queue.offerUnsafe(inbox, message);
   };
 }
 
+// Keep the long-lived fiber outside the preparation closure, which owns the caller's input.
+const runProgram = Effect.fnUntraced(function* (
+  submit: ReturnType<QuickJSPool["prepare"]>,
+  bindings: Bindings,
+  output: History,
+  notify: (id: number, message: string) => void,
+  id: number,
+) {
+  const inbox = yield* Queue.unbounded<ExecutionMessage>();
+  const handle = yield* Effect.acquireRelease(
+    Effect.sync(() => submit(makeOffer(inbox))),
+    cancelExecution,
+  );
+  for (;;) {
+    const message = yield* Queue.take(inbox);
+    switch (message.type) {
+      case "notify":
+      case "image":
+      case "output":
+        if (message.type === "notify") {
+          notify(id, message.message);
+        } else if (message.type === "image") {
+          const source = yield* Schema.decodeUnknownEffect(ImageSource)(message.source);
+          yield* Effect.try({
+            try: () => output.appendRecord({ type: "image", source }),
+            catch: asInputError,
+          });
+        } else {
+          output.append(message.data);
+        }
+        handle.ack(message.turnId);
+        break;
+      case "suspended":
+        handle.onSuspended();
+        break;
+      case "reference":
+        return { type: "execution" as const, value: message.id };
+      case "complete":
+        return Predicate.isUint8Array(message.value) ? bytes(message.value) : json(message.value);
+      case "failure": {
+        const error = new Error(message.message);
+        if (message.name) {
+          error.name = message.name;
+        }
+        return yield* Effect.fail(error);
+      }
+      case "call":
+        // Calls live only as long as this VM. Executions they submit belong to the supervisor.
+        yield* Effect.forkScoped(Effect.map(invoke(bindings, message.request), handle.reply));
+        break;
+    }
+  }
+});
+
 export function quickjs(
+  pool: QuickJSPool,
   program: Program,
   bind: (id: number) => Bindings,
   notify: (id: number, message: string) => void,
+  priority: PoolPriority = "normal",
 ): Prepare<QuickJSExecution> {
   return (open, id) => {
     const bindings = bind(id);
     const output = open();
-    const run = Effect.gen(function* () {
-      const wasm = yield* Effect.tryPromise(loadWasm);
-      const inbox = yield* Queue.unbounded<Message>();
-      const slots = new Int32Array(new SharedArrayBuffer(4));
-      slots[0] = 16;
-      const names = Object.keys(bindings);
-      const worker = yield* Effect.acquireRelease(
-        Effect.try(() => launch({ wasm, program, names, slots }, inbox)),
-        (worker) => Effect.promise(() => worker.stop()),
-      );
-
-      for (;;) {
-        const message = yield* Queue.take(inbox);
-        switch (message.type) {
-          case "notify":
-          case "image":
-          case "output":
-            if (message.type === "notify") {
-              notify(id, message.message);
-            } else if (message.type === "image") {
-              const source = yield* Schema.decodeUnknownEffect(ImageSource)(message.source);
-              yield* Effect.try({
-                try: () => output.appendRecord({ type: "image", source }),
-                catch: asInputError,
-              });
-            } else {
-              output.append(message.data);
-            }
-            Atomics.add(slots, 0, 1);
-            Atomics.notify(slots, 0);
-            break;
-          case "reference":
-            return { type: "execution" as const, value: message.id };
-          case "complete":
-            return Predicate.isUint8Array(message.value)
-              ? bytes(message.value)
-              : json(message.value);
-          case "failure": {
-            const error = new Error(message.message);
-            if (message.name) {
-              error.name = message.name;
-            }
-            return yield* Effect.fail(error);
-          }
-          case "call":
-            // Calls live only as long as this VM. Executions they submit belong to the supervisor.
-            yield* Effect.forkScoped(Effect.map(invoke(bindings, message.request), worker.reply));
-            break;
-        }
-      }
-    });
-    return { execution: { kind: "quickjs", output }, run };
+    const execution = { kind: "quickjs" as const, output };
+    try {
+      const submit = pool.prepare(program, Object.keys(bindings), priority);
+      const run = runProgram(submit, bindings, output, notify, id);
+      return { execution, run };
+    } catch (error) {
+      return {
+        execution,
+        run: Effect.fail(error instanceof Error ? error : new Error(String(error))),
+      };
+    }
   };
 }

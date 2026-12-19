@@ -1,0 +1,500 @@
+import { Effect } from "effect";
+import { interrupt, outputCredits, releaseCredit } from "./protocol.js";
+import type { HostCommand, OwnedReply, WorkerMessage } from "./protocol.js";
+import { defaults, RunQueue } from "./scheduler.js";
+import type { PoolOptions, PoolPriority } from "./scheduler.js";
+import { captureProgram, captureReply, launchWorker, send } from "./transport.js";
+import { loadWasm } from "./vm.js";
+import type { ParkedVm, Program, Reply } from "./vm.js";
+
+const closedMessage = "QuickJS worker pool closed";
+const lastTurn = 2_147_483_647;
+
+export type ExecutionMessage = Exclude<
+  WorkerMessage,
+  { type: "ready" | "parked" | "dropped" | "cancelled" }
+>;
+
+type Receive = (message: ExecutionMessage) => void;
+
+export interface ExecutionHandle {
+  reply(this: void, reply: Reply): void;
+  ack(this: void, turnId: number): void;
+  onSuspended(this: void): void;
+  cancel(this: void): Promise<void>;
+}
+
+type Start = { type: "start"; program: Program; names: Array<string> };
+type Work = Start | { type: "restore"; parked: ParkedVm };
+
+interface Execution {
+  readonly priority: PoolPriority;
+  readonly receive: Receive;
+  state:
+    | { kind: "queued"; work: Work }
+    | { kind: "attached"; slot: Slot }
+    | { kind: "parked"; parked: ParkedVm }
+    | { kind: "done" };
+  replies: Array<OwnedReply>;
+  // The consumer must process all preceding calls and output before resuming.
+  acknowledged: boolean;
+  cancelling?: { done: PromiseWithResolvers<void>; timer: ReturnType<typeof setTimeout> };
+}
+
+type Phase =
+  | { kind: "booting" }
+  | { kind: "idle"; since: number }
+  | { kind: "busy" | "holding" | "evicting" | "dropping"; exec: Execution; since: number }
+  | { kind: "stopping"; exec: Execution | undefined; reason: string };
+
+interface Slot extends ReturnType<typeof launchWorker> {
+  phase: Phase;
+  turnId: number;
+  quantumStart: number;
+}
+
+function failure(message: string, turnId = 0): ExecutionMessage {
+  return { type: "failure", turnId, message };
+}
+
+export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: PoolOptions = {}) {
+  const config = { ...defaults, ...options };
+  const slots = new Set<Slot>();
+  const executions = new Set<Execution>();
+  const queue = new RunQueue<Execution>(config);
+  let wasm: WebAssembly.Module | undefined;
+  let loading = false;
+  let closing: PromiseWithResolvers<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let scheduled = false;
+
+  // Batch synchronous replies and submissions. Consumer callbacks may submit
+  // or cancel work, but never re-enter a scheduling pass.
+  function schedule() {
+    if (!scheduled && !closing) {
+      scheduled = true;
+      queueMicrotask(dispatch);
+    }
+  }
+
+  function finish(exec: Execution, message?: ExecutionMessage) {
+    if (!executions.delete(exec)) {
+      return;
+    }
+    exec.state = { kind: "done" };
+    exec.replies.length = 0;
+    if (exec.cancelling) {
+      clearTimeout(exec.cancelling.timer);
+      exec.cancelling.done.resolve();
+    } else if (message) {
+      exec.receive(message);
+    }
+  }
+
+  function failQueue(reason: string) {
+    for (const exec of queue.drain()) {
+      finish(exec, failure(reason));
+    }
+  }
+
+  // A stopping worker still owns its execution. Only exit releases either
+  // one, even if cancellation or shutdown arrives after a transport error.
+  function stop(slot: Slot, reason: string) {
+    const { phase } = slot;
+    if (phase.kind === "stopping") {
+      return;
+    }
+    slot.phase = { kind: "stopping", exec: "exec" in phase ? phase.exec : undefined, reason };
+    interrupt(slot.slots, lastTurn);
+    void slot.worker.terminate();
+    if (phase.kind === "booting") {
+      failQueue(reason);
+    }
+    schedule();
+  }
+
+  function exited(slot: Slot, code: number) {
+    const { phase } = slot;
+    slots.delete(slot);
+    const reason =
+      phase.kind === "stopping"
+        ? phase.reason
+        : `QuickJS worker exited before completion (${code})`;
+    if (phase.kind === "booting") {
+      failQueue(reason);
+    } else if ("exec" in phase && phase.exec) {
+      finish(phase.exec, failure(reason, slot.turnId));
+    }
+    if (closing && !slots.size) {
+      closing.resolve();
+    }
+    schedule();
+  }
+
+  function launch(module: WebAssembly.Module) {
+    const slot: Slot = {
+      ...launchWorker(module),
+      phase: { kind: "booting" },
+      turnId: 0,
+      quantumStart: 0,
+    };
+    slots.add(slot);
+    const fail = (error: unknown) => stop(slot, String(error));
+    slot.worker.on("message", (message: WorkerMessage) => receive(slot, message));
+    slot.worker.once("messageerror", fail);
+    slot.worker.once("error", fail);
+    slot.worker.once("exit", (code) => exited(slot, code));
+  }
+
+  function grow(count: number) {
+    if (!wasm) {
+      if (!loading) {
+        loading = true;
+        void loadWasm().then(
+          (module) => {
+            loading = false;
+            wasm = module;
+            schedule();
+          },
+          (error: unknown) => {
+            loading = false;
+            failQueue(String(error));
+          },
+        );
+      }
+      return;
+    }
+    try {
+      for (let i = 0; i < count; i++) {
+        launch(wasm);
+      }
+    } catch (error) {
+      failQueue(String(error));
+    }
+  }
+
+  function post(slot: Slot, command: HostCommand) {
+    try {
+      send(slot.worker, command);
+    } catch (error) {
+      stop(slot, String(error));
+    }
+  }
+
+  function turn(slot: Slot, exec: Execution, work: Work | { type: "deliver" }, now: number) {
+    const turnId = ++slot.turnId;
+    if (work.type !== "deliver") {
+      slot.quantumStart = now;
+    }
+    Atomics.store(slot.slots, 0, outputCredits);
+    slot.phase = { kind: "busy", exec, since: now };
+    exec.state = { kind: "attached", slot };
+    exec.acknowledged = false;
+    if (work.type === "start") {
+      post(slot, { ...work, turnId });
+    } else {
+      const replies = exec.replies;
+      exec.replies = [];
+      post(slot, { ...work, turnId, replies });
+    }
+  }
+
+  function resume(exec: Execution) {
+    if (!exec.acknowledged || !exec.replies.length || exec.cancelling) {
+      return;
+    }
+    if (exec.state.kind === "parked") {
+      exec.state = { kind: "queued", work: { type: "restore", parked: exec.state.parked } };
+      queue.add(exec, performance.now());
+    }
+    schedule();
+  }
+
+  function idle(slot: Slot) {
+    slot.phase = { kind: "idle", since: performance.now() };
+    if (slot.turnId === lastTurn) {
+      stop(slot, "QuickJS turn limit reached");
+    }
+    schedule();
+  }
+
+  function drop(slot: Slot, exec: Execution) {
+    slot.phase = { kind: "dropping", exec, since: performance.now() };
+    post(slot, { type: "drop" });
+  }
+
+  function receive(slot: Slot, message: WorkerMessage) {
+    const { phase } = slot;
+    if (!("turnId" in message)) {
+      switch (message.type) {
+        case "ready":
+          if (phase.kind === "booting") {
+            idle(slot);
+          }
+          return;
+        case "parked":
+          if (phase.kind === "evicting") {
+            const { exec } = phase;
+            idle(slot);
+            if (exec.cancelling) {
+              finish(exec);
+            } else {
+              exec.state = { kind: "parked", parked: message.parked };
+              resume(exec);
+            }
+          }
+          return;
+        case "dropped":
+          if (phase.kind === "dropping") {
+            idle(slot);
+            finish(phase.exec);
+          }
+          return;
+      }
+    }
+    if (phase.kind !== "busy" || slot.turnId !== message.turnId) {
+      return;
+    }
+    const { exec } = phase;
+    switch (message.type) {
+      case "call":
+      case "output":
+      case "notify":
+      case "image":
+        if (!exec.cancelling) {
+          exec.receive(message);
+        }
+        return;
+      case "suspended":
+        if (exec.cancelling) {
+          drop(slot, exec);
+        } else {
+          slot.phase = { kind: "holding", exec, since: performance.now() };
+          schedule();
+          exec.receive(message);
+        }
+        return;
+      case "reference":
+      case "complete":
+      case "failure":
+      case "cancelled":
+        idle(slot);
+        finish(exec, message.type === "cancelled" ? undefined : message);
+        return;
+    }
+  }
+
+  // Only dispatch starts turns. Use one clock reading and one next deadline
+  // for idle shrink, resident VMs and overflow, independent of cancel grace.
+  function dispatch() {
+    scheduled = false;
+    clearTimeout(timer);
+    if (closing) {
+      return;
+    }
+    const now = performance.now();
+    let wakeAt = Infinity;
+    let booting = 0;
+    let freeing = 0;
+    let idleCount = 0;
+    for (const slot of slots) {
+      const { phase } = slot;
+      switch (phase.kind) {
+        case "stopping":
+        case "busy":
+        case "holding":
+          break;
+        case "booting":
+          booting++;
+          break;
+        case "dropping":
+        case "evicting":
+          freeing++;
+          break;
+        case "idle": {
+          const exec = queue.take(now);
+          if (exec?.state.kind === "queued") {
+            turn(slot, exec, exec.state.work, now);
+          } else if (++idleCount > config.warmWorkers) {
+            const deadline = phase.since + config.idleShrinkMs;
+            if (deadline <= now) {
+              stop(slot, "Idle worker");
+            } else {
+              wakeAt = Math.min(wakeAt, deadline);
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    const occupied: Array<number> = [];
+    let needed = queue.size - booting - freeing;
+    for (const slot of slots) {
+      const { phase } = slot;
+      if (phase.kind === "holding") {
+        const { exec, since } = phase;
+        const ready = exec.acknowledged && exec.replies.length > 0;
+        const decision =
+          slot.turnId === lastTurn
+            ? { action: "evict" as const }
+            : queue.resident(now, {
+                since,
+                quantumStart: slot.quantumStart,
+                ready,
+                needed: needed > 0,
+              });
+        if (decision.action === "deliver") {
+          turn(slot, exec, { type: "deliver" }, now);
+        } else {
+          needed--;
+          if (decision.action === "evict") {
+            slot.phase = { kind: "evicting", exec, since: now };
+            post(slot, { type: "evict" });
+          } else {
+            wakeAt = Math.min(wakeAt, decision.wakeAt);
+          }
+        }
+      }
+      if ("since" in slot.phase && slot.phase.kind !== "idle") {
+        occupied.push(slot.phase.since);
+      }
+    }
+    const capacity = queue.capacity(now, booting, occupied);
+    if (capacity.spawn) {
+      grow(capacity.spawn);
+    }
+    wakeAt = Math.min(wakeAt, capacity.wakeAt);
+    if (wakeAt < Infinity) {
+      timer = setTimeout(schedule, Math.max(1, Math.ceil(wakeAt - performance.now())));
+      timer.unref();
+    }
+  }
+
+  function cancel(exec: Execution): Promise<void> {
+    if (exec.cancelling) {
+      return exec.cancelling.done.promise;
+    }
+    if (exec.state.kind !== "attached") {
+      if (exec.state.kind === "queued") {
+        queue.remove(exec, performance.now());
+        schedule();
+      }
+      finish(exec);
+      return Promise.resolve();
+    }
+    const { slot } = exec.state;
+    const done = Promise.withResolvers<void>();
+    const timer = setTimeout(
+      () => stop(slot, "QuickJS cancellation timed out"),
+      config.cancelGraceMs,
+    );
+    exec.cancelling = { done, timer };
+    exec.replies.length = 0;
+    if (slot.phase.kind === "holding") {
+      drop(slot, exec);
+    } else if (slot.phase.kind === "busy") {
+      interrupt(slot.slots, slot.turnId);
+    }
+    return done.promise;
+  }
+
+  function handle(exec: Execution): ExecutionHandle {
+    return {
+      reply(reply) {
+        if (exec.state.kind === "done" || exec.cancelling) {
+          return;
+        }
+        try {
+          exec.replies.push(captureReply(reply));
+        } catch (error) {
+          void cancel(exec);
+          exec.receive(failure(String(error)));
+          return;
+        }
+        resume(exec);
+      },
+      ack(turnId) {
+        if (exec.state.kind === "attached") {
+          const { slot } = exec.state;
+          if (slot.phase.kind === "busy" && slot.turnId === turnId) {
+            releaseCredit(slot.slots);
+          }
+        }
+      },
+      onSuspended() {
+        exec.acknowledged = true;
+        resume(exec);
+      },
+      cancel: () => cancel(exec),
+    };
+  }
+
+  // Capture at admission. Move the only copy into the queue when the
+  // supervisor acquires its handle so a suspended fiber cannot retain it.
+  function prepare(program: Program, names: Array<string>, priority: PoolPriority = "normal") {
+    let work: Start | undefined = {
+      type: "start",
+      program: captureProgram(program),
+      names: [...names],
+    };
+    return (receive: Receive) => {
+      if (!work) {
+        throw new Error("QuickJS program already submitted");
+      }
+      const exec: Execution = {
+        priority,
+        receive,
+        state: { kind: "queued", work },
+        replies: [],
+        acknowledged: false,
+      };
+      work = undefined;
+      executions.add(exec);
+      if (closing) {
+        finish(exec, failure(closedMessage));
+      } else {
+        queue.add(exec, performance.now());
+        schedule();
+      }
+      return handle(exec);
+    };
+  }
+
+  const shutdown = Effect.promise(() => {
+    if (closing) {
+      return closing.promise;
+    }
+    closing = Promise.withResolvers<void>();
+    clearTimeout(timer);
+    queue.drain();
+    for (const exec of executions) {
+      if (exec.state.kind !== "attached") {
+        finish(exec, failure(closedMessage));
+      }
+    }
+    for (const slot of slots) {
+      stop(slot, closedMessage);
+    }
+    if (!slots.size) {
+      closing.resolve();
+    }
+    return closing.promise;
+  });
+  yield* Effect.addFinalizer(() => shutdown);
+
+  function stats() {
+    const phases = [...slots].map((slot) => slot.phase.kind);
+    return {
+      workers: slots.size,
+      busy: phases.filter((phase) => phase === "busy").length,
+      holding: phases.filter((phase) => phase === "holding").length,
+      parked: [...executions].filter((exec) => exec.state.kind === "parked").length,
+      queued: queue.size,
+    };
+  }
+
+  return { prepare, shutdown, stats };
+});
+
+export type QuickJSPool = Effect.Success<ReturnType<typeof makeQuickJSPool>>;

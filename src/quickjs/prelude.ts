@@ -1,7 +1,11 @@
 // Keep serialization in the guest. Host callbacks only receive strings, never
 // arbitrary guest objects whose getters could re-enter the VM.
-export const bootstrap = `(async (code, input, names, call, output) => {
+export const bootstrap = `((code, input, names, call, output) => {
   const { parse, stringify } = JSON
+  const NativePromise = Promise
+  const NativeUint8Array = Uint8Array
+  const pending = Object.create(null)
+  let nextId = 1
   const encode = value => {
     // The replacer's receiver is the containing object. Track its path in
     // the same pass so reporting an error never reads getters a second time.
@@ -25,16 +29,37 @@ export const bootstrap = `(async (code, input, names, call, output) => {
         : typeof v === "object" ? Object.prototype.toString.call(v).slice(8, -1)
         : typeof v
       const hint = v === undefined ? ". Omit the field or use null."
-        : v instanceof Uint8Array ? ". Use Array.from(bytes) inside JSON or return the bytes directly."
+        : v instanceof NativeUint8Array ? ". Use Array.from(bytes) inside JSON or return the bytes directly."
         : ""
       throw new TypeError("Expected a JSON value at " + path + ", got " + actual + hint)
     })
   }
 
   const invoke = async (name, ...args) => {
-    const reply = await call(name, encode(args))
+    const encoded = encode(args)
+    const id = nextId++
+    let resolve, reject
+    const promise = new NativePromise((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    pending[id] = { resolve, reject }
+    try {
+      call(id, name, encoded)
+    } catch (error) {
+      delete pending[id]
+      throw error
+    }
+    const reply = await promise
     if (typeof reply === "string") return parse(reply)
-    return { ...parse(reply.metadata), data: new Uint8Array(reply.bytes) }
+    return { ...parse(reply.metadata), data: new NativeUint8Array(reply.bytes) }
+  }
+  const settle = (id, ok, value) => {
+    const entry = pending[id]
+    if (!entry) return
+    delete pending[id]
+    if (ok) entry.resolve(value)
+    else entry.reject(value)
   }
   const bindings = parse(names)
   for (const name of bindings) {
@@ -154,8 +179,11 @@ export const bootstrap = `(async (code, input, names, call, output) => {
     output(typeof value === "string" ? value : encode(value))
   }
   const AsyncFunction = (async () => {}).constructor
-  const value = await new AsyncFunction("input", code)(parse(input))
-  if (handles.has(value)) return value.id
-  if (value instanceof Uint8Array) return value.slice().buffer
-  return value === undefined ? "null" : encode(value)
+  const main = (async () => {
+    const value = await new AsyncFunction("input", code)(parse(input))
+    if (handles.has(value)) return value.id
+    if (value instanceof NativeUint8Array) return value.slice().buffer
+    return value === undefined ? "null" : encode(value)
+  })()
+  return { main, settle }
 })`;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect } from "effect";
 import { json } from "../../src/execution/result.js";
+import { WithBytes } from "../../src/quickjs/backend.js";
 import { makeRuntime } from "../../src/runtime.js";
 import { platform } from "../../src/platform.js";
 
@@ -63,6 +64,228 @@ const scenario = Effect.gen(function* () {
   const last = yield* runtime.observe(large, { offset: bytes - 1 });
   assert.equal(last.output?.eof, true);
   assert.equal(new TextDecoder().decode(last.output?.data), "x😀");
+
+  // OOM and global mutations must not leak to subsequent executions reusing a warm worker.
+  const oom = yield* runtime.evaluate({
+    code: "globalThis.leaked = 1; return new ArrayBuffer(8 * 1024 * 1024).byteLength",
+    memoryLimit: 2 * 1024 * 1024,
+  });
+  assert.equal((yield* runtime.result(oom)).status, "failed");
+  const clean = yield* runtime.evaluate({ code: "return typeof leaked" });
+  assert.deepEqual(yield* runtime.result(clean), { status: "succeeded", value: json("undefined") });
+
+  // Many suspended scripts parked behind a shared dependency remain unaffected by a CPU loop.
+  const many = yield* makeRuntime({ limits: { maxRunning: 32 } });
+  const sharedGate = yield* Deferred.make<number>();
+  const producer = yield* many.evaluate(
+    { code: "return await waitShared()" },
+    { waitShared: () => Deferred.await(sharedGate) },
+  );
+  const waiters = yield* Effect.forEach(
+    Array.from({ length: 16 }, (_, i) => i),
+    (i) =>
+      many.evaluate({
+        input: { producer, i },
+        code: "return (await execution(input.producer).result()) + input.i",
+      }),
+  );
+  const hostile = yield* many.evaluate({
+    code: 'for (;;) { try { text("x".repeat(65536)) } catch {} }',
+  });
+  yield* Effect.sleep("80 millis");
+  yield* Deferred.succeed(sharedGate, 100);
+  for (const [i, id] of waiters.entries()) {
+    assert.deepEqual(yield* many.result(id), { status: "succeeded", value: json(100 + i) });
+  }
+  yield* many.cancel(hostile);
+  assert.deepEqual(yield* many.result(hostile), { status: "cancelled" });
+  yield* many.shutdown;
+
+  // Queued replies snapshot mutable host byte buffers at handoff.
+  const shared = new Uint8Array(1);
+  const isolated = yield* runtime.evaluate(
+    {
+      code: "const a = readShared(1); const b = readShared(2); for (let i = 0; i < 200000; i++); return [(await a).data[0], (await b).data[0]]",
+    },
+    {
+      readShared: ([n]) =>
+        Effect.sync(() => {
+          shared[0] = Number(n);
+          return new WithBytes({}, shared);
+        }),
+    },
+  );
+  assert.deepEqual(yield* runtime.result(isolated), { status: "succeeded", value: json([1, 2]) });
+
+  // Worker message deserialization errors (e.g. deeply nested results) fail cleanly
+  // instead of stranding the worker or execution.
+  const deep = yield* runtime.evaluate({
+    code: "let a = 1; for (let i = 0; i < 4000; i++) a = [a]; return a",
+  });
+  const deepOutcome = yield* runtime.result(deep);
+  assert.ok(deepOutcome.status === "failed" || deepOutcome.status === "succeeded");
+  assert.deepEqual(yield* runtime.result(yield* runtime.evaluate({ code: "return 9" })), {
+    status: "succeeded",
+    value: json(9),
+  });
+
+  // Non-cloneable host replies fail the execution cleanly and leave workers reusable.
+  for (const broken of [
+    new Proxy({ x: 1 }, {}),
+    {
+      get x(): number {
+        throw new Error("broken getter");
+      },
+    },
+  ]) {
+    const failed = yield* runtime.evaluate(
+      { code: "return await lookup()" },
+      { lookup: () => Effect.succeed(broken) },
+    );
+    assert.equal((yield* runtime.result(failed)).status, "failed");
+  }
+  assert.deepEqual(yield* runtime.result(yield* runtime.evaluate({ code: "return 7" })), {
+    status: "succeeded",
+    value: json(7),
+  });
+
+  // Program input is captured at submission even when dispatch waits for worker startup.
+  const mutableInput = { x: 1 };
+  const freshRuntime = yield* makeRuntime();
+  const captured = yield* freshRuntime.evaluate({ code: "return input.x", input: mutableInput });
+  mutableInput.x = 2;
+  assert.deepEqual(yield* freshRuntime.result(captured), { status: "succeeded", value: json(1) });
+  const badInput = yield* freshRuntime.evaluate({
+    code: "return input",
+    input: new Proxy({ x: 1 }, {}),
+  });
+  assert.equal((yield* freshRuntime.result(badInput)).status, "failed");
+  yield* freshRuntime.shutdown;
+
+  // Management work runs promptly even when all normal slots are actively occupied
+  // by CPU loops, and normal work does not serialize behind a burst of CPU loops.
+  const saturated = yield* makeRuntime({ limits: { maxRunning: 8, managementTimeoutMs: 250 } });
+  yield* saturated.result(yield* saturated.evaluate({ code: "return 1" }));
+  let startedLoops = 0;
+  const allLoopsStarted = yield* Deferred.make<void>();
+  for (let i = 0; i < 8; i++) {
+    yield* saturated.evaluate(
+      { code: "mark(); while (true) {}" },
+      {
+        mark: () =>
+          Effect.sync(() => {
+            if (++startedLoops === 8) {
+              Deferred.doneUnsafe(allLoopsStarted, Effect.void);
+            }
+            return null;
+          }),
+      },
+    );
+  }
+  yield* Deferred.await(allLoopsStarted);
+  const managed = yield* saturated.manage("return 42");
+  assert.deepEqual(yield* saturated.result(managed), { status: "succeeded", value: json(42) });
+  yield* saturated.shutdown;
+
+  const burst = yield* makeRuntime({ limits: { maxRunning: 16 } });
+  yield* burst.result(yield* burst.evaluate({ code: "return 1" }));
+  let burstStarted = 0;
+  const allBurstStarted = yield* Deferred.make<void>();
+  const burstLoops: Array<number> = [];
+  for (let i = 0; i < 8; i++) {
+    burstLoops.push(
+      yield* burst.evaluate(
+        { code: "mark(); while (true) {}" },
+        {
+          mark: () =>
+            Effect.sync(() => {
+              if (++burstStarted === 8) {
+                Deferred.doneUnsafe(allBurstStarted, Effect.void);
+              }
+              return null;
+            }),
+        },
+      ),
+    );
+  }
+  const behindBurst = yield* burst.evaluate({ code: "return 42" });
+  assert.deepEqual(yield* burst.result(behindBurst), { status: "succeeded", value: json(42) });
+  yield* Deferred.await(allBurstStarted);
+  for (const id of burstLoops) {
+    yield* burst.cancel(id);
+    assert.deepEqual(yield* burst.result(id), { status: "cancelled" });
+  }
+  yield* burst.shutdown;
+
+  const heavyHold = yield* makeRuntime({ limits: { managementTimeoutMs: 120 } });
+  const held = yield* Deferred.make<void>();
+  const bigVm = yield* heavyHold.evaluate(
+    {
+      code: "const a = []; for (let i = 0; i < 600000; i++) a.push({ x: i }); await gate(); return a.length",
+    },
+    { gate: () => Effect.andThen(Deferred.succeed(held, undefined), Effect.never) },
+  );
+  yield* Deferred.await(held);
+  yield* Effect.sleep("5 millis");
+  const fastManage = yield* heavyHold.manage("return 42");
+  const fastNormal = yield* heavyHold.evaluate({ code: "return 43" });
+  assert.deepEqual(yield* heavyHold.result(fastManage), { status: "succeeded", value: json(42) });
+  assert.deepEqual(yield* heavyHold.result(fastNormal), { status: "succeeded", value: json(43) });
+  yield* heavyHold.cancel(bigVm);
+  yield* heavyHold.shutdown;
+
+  // Forced cancellation waits for the terminated worker thread to exit before settling.
+  if (!process.versions.bun) {
+    const events: Array<string> = [];
+    const onWorker = (w: { once(event: "exit", fn: () => void): void }) => {
+      w.once("exit", () => events.push("exit"));
+    };
+    process.on("worker", onWorker);
+    try {
+      const forced = yield* makeRuntime();
+      const pinged = yield* Deferred.make<void>();
+      const heavy = yield* forced.evaluate(
+        {
+          code: "const data = new Uint32Array(12000000); for (let i = 0; i < data.length; i++) data[i] = i * 104729; ping(); data.sort(); return data[0]",
+        },
+        { ping: () => Effect.as(Deferred.succeed(pinged, undefined), null) },
+      );
+      yield* Deferred.await(pinged);
+      yield* Effect.sleep("2 millis");
+      yield* forced.cancel(heavy);
+      assert.deepEqual(yield* forced.result(heavy), { status: "cancelled" });
+      events.push("cancelled");
+      yield* forced.shutdown;
+      assert.equal(events[0], "exit");
+    } finally {
+      process.off("worker", onWorker);
+    }
+
+    // Cancelling while a worker is already terminating from messageerror still waits for exit.
+    const raceEvents: Array<string> = [];
+    const raceRuntime = yield* makeRuntime();
+    let raceId = 0;
+    const onRaceWorker = (w: { once(event: "exit" | "messageerror", fn: () => void): void }) => {
+      w.once("exit", () => raceEvents.push("exit"));
+      w.once("messageerror", () => {
+        raceEvents.push("messageerror");
+        Effect.runFork(raceRuntime.cancel(raceId));
+      });
+    };
+    process.on("worker", onRaceWorker);
+    try {
+      raceId = yield* raceRuntime.evaluate({
+        code: "let a = 1; for (let i = 0; i < 4000; i++) a = [a]; return a",
+      });
+      const raceOutcome = yield* raceRuntime.result(raceId);
+      raceEvents.push(raceOutcome.status);
+      yield* raceRuntime.shutdown;
+      assert.equal(raceEvents[0], "messageerror");
+      assert.equal(raceEvents[1], "exit");
+    } finally {
+      process.off("worker", onRaceWorker);
+    }
+  }
 
   const closing = yield* Deferred.make<void>();
   const cleaned = yield* Deferred.make<void>();

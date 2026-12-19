@@ -7,6 +7,7 @@ for (const scenario of [
   "codemode",
   "process",
   "quickjs",
+  "pool",
   "composition",
   "updates",
   "spawn",
@@ -26,10 +27,15 @@ for (const scenario of [
     `%s runs the ${scenario} scenario`,
     (runtime) =>
       Effect.gen(function* () {
-        const host = yield* ChildProcess.make(runtime, [`dist/test/scenarios/${scenario}.js`], {
-          stderr: "inherit",
-          forceKillAfter: "1 second",
-        });
+        const flags = runtime === "node" && scenario === "pool" ? ["--expose-gc"] : [];
+        const host = yield* ChildProcess.make(
+          runtime,
+          [...flags, `dist/test/scenarios/${scenario}.js`],
+          {
+            stderr: "inherit",
+            forceKillAfter: "1 second",
+          },
+        );
         const output = yield* host.stdout.pipe(Stream.decodeText(), Stream.mkString);
         expect(yield* host.exitCode).toBe(0);
         expect(output.trim()).toBe(runtime);
