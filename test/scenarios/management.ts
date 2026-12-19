@@ -22,7 +22,7 @@ const scenario = Effect.gen(function* () {
     code: `
     notify("starting")
     const p = await bash("printf 42")
-    return p.output
+    return p.stdout.text()
   `,
   });
   yield* Deferred.await(pressure);
@@ -37,7 +37,7 @@ const scenario = Effect.gen(function* () {
     status: "failed",
     error: { value: { name: "TimeoutError" } },
   });
-  assert.equal((yield* host.next(stuck)).chunk, "busy");
+  assert.deepEqual((yield* host.content(stuck, 0)).parts, [{ type: "text", text: "busy" }]);
   const inspect = yield* host.manage("return [typeof spawn,typeof bash,(await list()).length]");
   assert.deepEqual(yield* host.result(inspect), {
     status: "succeeded",

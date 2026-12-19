@@ -28,17 +28,17 @@ If context does not match, read the current file before retrying.`,
 // Find and control work. list() gives summaries. execution(id) gives a handle.
 declare function list(): Promise<Summary[]>
 declare function execution(id: number): Job | ProcessJob`,
-    details: `Call api() for an index or pass a name such as "Job.next" for its declaration.
+    details: `Call api() for an index or pass a name such as "Job.content" for its declaration.
 Find earlier work with return await list(). Use execution(id) for any listed process or script, even after it finishes. Its handle stays valid while the execution is retained.`,
   },
   {
-    names: "Job result outcome next observe cancel release",
+    names: "Job result outcome status cancel release",
     declarations: `interface Job<T = unknown> {
   id: number
   result(): Promise<T>                 // repeatable, throws on failure or cancellation
   outcome(): Promise<Outcome<T>>       // waits for a terminal status
-  next(options?: Budget): Promise<Update>  // shared cursor across scripts, waits up to 1s by default
-  observe(options?: Budget & {offset?: number}): Promise<Observation>  // no consumption, default wait 0
+  status(): Promise<Summary>           // immediate, leaves output untouched
+  readonly content: Content
   cancel(): Promise<null>              // request cancellation
   release(): Promise<null>             // forget completed work
 }
@@ -52,36 +52,41 @@ Use await execution(42).outcome() to inspect failure or cancellation as data. Bo
 cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result and output for everyone.`,
   },
   {
-    names:
-      "list next observe Budget Summary Update Observation waitMs maxBytes omittedBytes lossy chunk eof",
-    declarations: `type Budget = {waitMs?: number, maxBytes?: number}
-type Summary = {
+    names: "list status Summary",
+    declarations: `type Summary = {
   id: number, label: string, kind: "quickjs" | "process", resultAvailable: boolean
   status: "running" | "succeeded" | "failed" | "cancelled"
-}
-type Update = Summary & {
-  chunk: string, eof: boolean
-  omittedBytes: number  // bytes skipped because output history expired
-  lossy?: true          // invalid UTF-8 was replaced when decoding chunk
-  exitCode?: number, signal?: string, error?: Json, reference?: Json
-}
-type Observation = Summary & {
-  output?: {data: Uint8Array, start: number, next: number, eof: boolean, reference?: Json}
 }`,
-    details: `await execution(42).next({waitMs: 0}) consumes the next available chunk immediately. Scripts share this position. Returning a handle uses a separate position. Check omittedBytes for expired history and eof for the end of output. For binary data use a byte reader.
-await execution(42).observe({offset: 0}) reads raw bytes without consuming them. Continue at output.next. Omit offset to start at the first retained byte.
-Both default to 4096 bytes. next waits up to 1000 ms for output by default. observe waits for completion up to waitMs (default 0). The outer exec wait only limits how long the model waits.`,
+    details: `Use await execution(42).status() to inspect one job. Output may remain unread after a job finishes. A process may also close its output before it exits.`,
+  },
+  {
+    names:
+      "content ContentReader reader cursor Budget ContentChunk waitMs maxBytes omittedBytes lossy eof",
+    declarations: `type Budget = {waitMs?: number, maxBytes?: number}
+interface Content {
+  reader(options?: {cursor?: string | null}): ContentReader
+}
+interface ContentReader {
+  readonly cursor: string | null
+  read(options?: Budget): Promise<ContentChunk>
+}
+type ContentChunk = {
+  parts: ({type: "text", text: string, lossy?: true} | {type: "reference", reference: Json})[]
+  omittedBytes: number  // expired history skipped before these parts
+  eof: boolean          // end of output, independent of job status
+}`,
+    details: `const r = execution(42).content.reader() starts an independent reader. Each read waits for output or EOF. Use await r.read({waitMs: 0}) to poll. An empty parts array with no gap and eof false means the wait ended without data.
+Save r.cursor and pass it to the same job's content.reader({cursor}) to resume. Reads on one reader run in order. Other readers and the model have their own positions.
+Read up to 256 ordered parts and maxBytes of retained output (default 65536, maximum 1 MiB). Increase maxBytes if a character or reference cannot fit. A lossy text part contains replacements for invalid UTF-8. Use a process byte reader for exact data.`,
   },
   {
     names:
       "bash spawn process quickjs Options ProcessJob stdin write close stdout stderr combined exitCode signal",
     declarations: `// The child script receives input as a local variable.
 declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
-// bash waitMs controls only the initial wait inside the script (default 1000 ms).
-// bash consumes the first combined chunk. Return the handle to display the command.
+// Both launch immediately. Return a handle to display output and exit status.
 type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
-declare function bash(command: string, options?: Options & {waitMs?: number}):
-  Promise<ProcessJob & Update>
+declare function bash(command: string, options?: Options): Promise<ProcessJob>
 declare function spawn(spec: Options & {runtime: "process", executable: string, args?: string[]}): Promise<ProcessJob>
 declare function write(id: number, text: string): Promise<null>
 declare function close(id: number): Promise<null>
@@ -89,17 +94,11 @@ declare function close(id: number): Promise<null>
 interface ProcessJob extends Job<{exitCode: number} | {signal: string}> {
   stdout: Output
   stderr: Output
-  combined: Output                     // next() reads both streams in arrival order
+  combined: Output                     // both streams in arrival order
 }`,
     details: String.raw`spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
 For a process, stdin defaults to closed. A string or Source sends data then EOF. With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id).
-Use await p.stdout.json() for complete JSON. p.next() reads combined output. For bash, check p.chunk before calling next() since bash already consumed it.`,
-  },
-  {
-    names: "bash preview BashInitialUpdate",
-    lookupOnly: true,
-    declarations: `type BashInitialUpdate = ProcessJob & Update & ({output: string} | {preview: string})`,
-    details: `The handle from await bash(command) includes this initial update. Only a complete, lossless inline result has output. Otherwise preview holds the first chunk. Both are snapshots. Use await p.combined.text() to read the full command output after EOF.`,
+Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
   },
   {
     names: "file Source Output reader read cursor snapshot bytes json text FileSource",

@@ -3,13 +3,9 @@ import { Base64 } from "effect/encoding";
 import { OutputSource } from "../execution/source.js";
 import { binding, WithBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
-import { Next, ProcessOptions } from "./executions.js";
+import { ReadOptions, ProcessOptions } from "./executions.js";
 import type { processTools } from "./process.js";
 
-const Bash = Schema.Struct({
-  waitMs: Schema.optionalKey(Schema.Natural),
-  ...ProcessOptions.fields,
-});
 const Read = Schema.Struct({
   offset: Schema.optionalKey(Schema.Natural),
   limit: Schema.optionalKey(Schema.Natural),
@@ -18,16 +14,17 @@ const Read = Schema.Struct({
 
 export function processBindings(sh: ReturnType<typeof processTools>): Bindings {
   return {
-    bash: binding(Schema.Tuple([Schema.String, Schema.optionalKey(Bash)]), ([command, options]) =>
-      Effect.flatMap(sh.start(command, options), (id) => sh.initial(id, options?.waitMs)),
+    bash: binding(
+      Schema.Tuple([Schema.String, Schema.optionalKey(ProcessOptions)]),
+      ([command, options]) => sh.start(command, options),
     ),
     "execution.read": binding(
-      Schema.Tuple([OutputSource, Schema.Natural, Next]),
+      Schema.Tuple([OutputSource, Schema.Natural, ReadOptions]),
       ([ref, offset, options]) =>
-        Effect.map(
-          sh.readNext(ref, offset, options),
-          ({ data, next, eof }) =>
-            new WithBytes({ next, status: data.length ? "data" : eof ? "eof" : "pending" }, data),
+        Effect.map(sh.readNext(ref, offset, options), ({ data, next, eof }) =>
+          data.length
+            ? new WithBytes({ next, status: "data" }, data)
+            : { next, status: eof ? "eof" : "pending" },
         ),
     ),
     write: binding(Schema.Tuple([Schema.Natural, Schema.String]), ([id, text]) =>

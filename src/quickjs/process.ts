@@ -1,20 +1,13 @@
 import { Effect, Stream } from "effect";
 import { asInputError, invalid } from "../execution/history.js";
 import { OutputExpired } from "../execution/supervisor.js";
-import type { NextOptions } from "../execution/consumer.js";
-import type { ByteReader } from "../execution/io.js";
+import type { ReadOptions } from "../execution/consumer.js";
 import type { OutputSource as Output } from "../execution/source.js";
 import { inlineBytes } from "./backend.js";
-import { nextUpdate } from "./executions.js";
 import type { ProcessSpec, ProcessOptions } from "./executions.js";
 import type { Host } from "../runtime.js";
 
 const encoder = new TextEncoder();
-
-function describe(id: number, stream: Output["stream"], history: ByteReader) {
-  const { bytes, start, eof } = history.info();
-  return { type: "output" as const, id, stream, byteLength: bytes, start, eof };
-}
 
 export function processTools(runtime: Host, parent?: number) {
   const snapshot = Effect.fnUntraced(function* (ref: Output) {
@@ -45,7 +38,7 @@ export function processTools(runtime: Host, parent?: number) {
   const readNext = Effect.fnUntraced(function* (
     ref: Output,
     offset: number,
-    { waitMs, maxBytes = 65_536 }: NextOptions,
+    { waitMs, maxBytes = 65_536 }: ReadOptions,
   ) {
     if (maxBytes < 1 || maxBytes > inlineBytes) {
       return yield* invalid("Invalid byte range");
@@ -95,42 +88,10 @@ export function processTools(runtime: Host, parent?: number) {
     return execution.stdin;
   });
 
-  // Give short commands a chance to finish before consuming their first update.
-  const initial = Effect.fnUntraced(function* (id: number, waitMs: number = 1000) {
-    const { status } = yield* runtime.observe(id, { waitMs, maxBytes: 0 });
-    const execution = yield* runtime.execution(id);
-    if (execution.kind !== "process") {
-      return yield* invalid("Expected a process execution");
-    }
-    const { start, bytes } = execution.combined.info();
-    const complete = status === "succeeded" && !start && bytes <= inlineBytes;
-    const { chunk, ...state } = yield* nextUpdate(runtime, id, {
-      waitMs: 0,
-      maxBytes: complete ? inlineBytes : 4096,
-    });
-    const excerpt =
-      complete &&
-      state.eof &&
-      !state.lossy &&
-      !state.omittedBytes &&
-      Buffer.byteLength(chunk) === bytes
-        ? { output: chunk }
-        : { preview: chunk };
-    return {
-      ...state,
-      stdout: describe(id, "stdout", execution.stdout),
-      stderr: describe(id, "stderr", execution.stderr),
-      combined: describe(id, "combined", execution.combined),
-      ...excerpt,
-    };
-  });
-
   return {
     start,
     spawn,
-    initial,
     readNext,
-    cancel: runtime.cancel,
     read,
     snapshot,
     write: (id: number, text: string) =>

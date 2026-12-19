@@ -24,7 +24,7 @@ const start = Effect.fnUntraced(function* (historyBytes?: number) {
 it.effect("shares one deadline across partial writes without consuming half a character", () =>
   Effect.gen(function* () {
     const { runtime, id, log } = yield* start();
-    const waiting = yield* Effect.forkChild(runtime.next(id, { waitMs: 100 }), {
+    const waiting = yield* Effect.forkChild(runtime.content(id, 0, { waitMs: 100 }), {
       startImmediately: true,
     });
     yield* TestClock.adjust(80);
@@ -33,29 +33,33 @@ it.effect("shares one deadline across partial writes without consuming half a ch
     yield* TestClock.adjust(19);
     expect(waiting.pollUnsafe()).toBeUndefined();
     yield* TestClock.adjust(1);
-    expect(yield* Fiber.join(waiting)).toMatchObject({ status: "running", chunk: "", eof: false });
-    const second = yield* Effect.forkChild(runtime.next(id), { startImmediately: true });
+    expect(yield* Fiber.join(waiting)).toMatchObject({ parts: [], next: 0, eof: false });
+    const second = yield* Effect.forkChild(runtime.content(id, 0), { startImmediately: true });
     log.append(bytes.slice(1));
-    expect(yield* Fiber.join(second)).toMatchObject({ status: "running", chunk: "中", eof: false });
+    expect(yield* Fiber.join(second)).toMatchObject({
+      parts: [{ type: "text", text: "中" }],
+      next: 3,
+      eof: false,
+    });
   }),
 );
 
-it.effect("distributes updates once per consumer and keeps observation independent", () =>
+it.effect("allows independent reads at the same position and wakes at EOF", () =>
   Effect.gen(function* () {
     const { runtime, id, log, finish } = yield* start();
-    const harness = runtime.makeConsumer();
-    const a = yield* Effect.forkChild(runtime.next(id), { startImmediately: true });
-    const b = yield* Effect.forkChild(runtime.next(id), { startImmediately: true });
+    const a = yield* Effect.forkChild(runtime.content(id, 0), { startImmediately: true });
+    const b = yield* Effect.forkChild(runtime.content(id, 0), { startImmediately: true });
     log.append(Uint8Array.of(65));
-    yield* TestClock.adjust(1);
-    log.append(Uint8Array.of(66));
-    expect([(yield* Fiber.join(a)).chunk, (yield* Fiber.join(b)).chunk].sort()).toEqual(["A", "B"]);
-    expect((yield* runtime.observe(id)).output?.data).toEqual(Uint8Array.of(65, 66));
-    expect((yield* harness.next(id)).chunk).toBe("AB");
-    const final = yield* Effect.forkChild(runtime.next(id), { startImmediately: true });
+    const first = yield* Fiber.join(a);
+    expect(first.parts).toEqual([{ type: "text", text: "A" }]);
+    expect(yield* Fiber.join(b)).toEqual(first);
+    const final = yield* Effect.forkChild(runtime.content(id, first.next), {
+      startImmediately: true,
+    });
     yield* finish;
-    expect(yield* Fiber.join(final)).toMatchObject({ status: "succeeded", chunk: "", eof: true });
+    expect(yield* Fiber.join(final)).toMatchObject({ parts: [], next: 1, eof: true });
     expect(yield* runtime.result(id)).toEqual({ status: "succeeded", value: json(7) });
+    expect((yield* runtime.content(id, 0)).parts).toEqual(first.parts);
   }),
 );
 
@@ -65,33 +69,20 @@ it.effect("reports each gap once and drains retained output even after completio
     log.append(new TextEncoder().encode("1234abcd"));
     yield* finish;
     yield* runtime.result(id);
-    expect(yield* runtime.next(id, { maxBytes: 2 })).toMatchObject({
-      status: "succeeded",
-      chunk: "ab",
+    const first = yield* runtime.content(id, 0, { maxBytes: 2 });
+    expect(first).toEqual({
+      parts: [{ type: "text", text: "ab" }],
       omittedBytes: 4,
+      next: 6,
       eof: false,
     });
-    expect(yield* runtime.next(id)).toMatchObject({ chunk: "cd", omittedBytes: 0, eof: true });
-    expect(yield* runtime.next(id)).toMatchObject({ chunk: "", omittedBytes: 0, eof: true });
+    expect(yield* runtime.content(id, first.next)).toEqual({
+      parts: [{ type: "text", text: "cd" }],
+      omittedBytes: 0,
+      next: 8,
+      eof: true,
+    });
     expect(yield* Effect.flip(runtime.observe(id, { offset: 0 }))).toBeInstanceOf(OutputExpired);
-  }),
-);
-
-it.effect("leaves the cursor intact when a text character or reference cannot fit", () =>
-  Effect.gen(function* () {
-    const { runtime, id, log, finish } = yield* start();
-    log.append(new TextEncoder().encode("a中"));
-    const reference = { type: "image", source: { type: "file", path: "a.png" } };
-    log.appendRecord(reference);
-    log.append(Uint8Array.of(98));
-    yield* finish;
-    yield* runtime.result(id);
-    expect((yield* runtime.next(id, { maxBytes: 2 })).chunk).toBe("a");
-    expect(String(yield* Effect.flip(runtime.next(id, { maxBytes: 2 })))).toMatch(/UTF-8/);
-    expect((yield* runtime.next(id)).chunk).toBe("中");
-    expect(String(yield* Effect.flip(runtime.next(id, { maxBytes: 2 })))).toMatch(/maxBytes/);
-    expect(yield* runtime.next(id)).toMatchObject({ reference, eof: false });
-    expect(yield* runtime.next(id)).toMatchObject({ chunk: "b", eof: true });
   }),
 );
 
@@ -102,14 +93,11 @@ it.effect("wakes on cancellation even without an output channel", () =>
       execution: { kind: "silent" },
       run: Effect.never,
     }));
-    expect(yield* runtime.next(id, { waitMs: 0 })).toMatchObject({
-      status: "running",
-      chunk: "",
-      eof: false,
-    });
-    const waiting = yield* Effect.forkChild(runtime.next(id), { startImmediately: true });
+    expect(yield* runtime.content(id, 0, { waitMs: 0 })).toMatchObject({ parts: [], eof: false });
+    const waiting = yield* Effect.forkChild(runtime.content(id, 0), { startImmediately: true });
     yield* runtime.cancel(id);
-    expect(yield* Fiber.join(waiting)).toMatchObject({ status: "cancelled", chunk: "", eof: true });
+    expect(yield* Fiber.join(waiting)).toMatchObject({ parts: [], eof: true });
+    expect((yield* runtime.status(id)).status).toBe("cancelled");
   }),
 );
 

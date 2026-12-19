@@ -106,7 +106,7 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* run(`
     const job=await spawn({runtime:"quickjs",code:"while(true){}"})
-    const info=await job.observe()
+    const info=await job.status()
     const listed=(await list()).some(x=>x.id===job.id)
     await job.cancel()
     const outcome=await job.outcome()
@@ -144,15 +144,17 @@ const scenario = Effect.gen(function* () {
     yield* run(
       `
     const original=execution(input)
-    const view=await original.observe({offset:1,maxBytes:1})
+    const reader=original.content.reader()
+    await reader.read({maxBytes:1})
+    const view=await reader.read({maxBytes:1})
     const first=await original.result()
     first[0]=42
     const copy=await original.outcome()
-    return [Array.from(view.output.data),view.output.next,copy.value instanceof Uint8Array,...copy.value]
+    return [view.parts[0].text,view.eof,copy.value instanceof Uint8Array,...copy.value]
   `,
       binary,
     ),
-    [[98], 2, true, 1, 255],
+    ["b", false, true, 1, 255],
   );
 
   for (const stdout of ['{"ok":true}', "invalid"]) {
@@ -231,13 +233,14 @@ const scenario = Effect.gen(function* () {
   yield* tiny.result(constrained);
   const gap = yield* tiny.evaluate({
     code: `
-    return execution(input).observe({offset:0}).catch(e=>[e.name,e.id,e.offset,e.start])
+    const page = await execution(input).content.reader().read()
+    return [page.omittedBytes, page.parts[0].text, page.eof]
   `,
     input: constrained,
   });
   assert.deepEqual(yield* tiny.result(gap), {
     status: "succeeded",
-    value: json(["OutputExpired", constrained, 0, 3]),
+    value: json([3, "def", true]),
   });
   const old = yield* tiny.evaluate({ code: 'return "x".repeat(62)' });
   yield* tiny.result(old);

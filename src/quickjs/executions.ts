@@ -1,5 +1,4 @@
 import { Effect, Schema } from "effect";
-import type { NextOptions } from "../execution/consumer.js";
 import { collectBytes } from "../execution/io.js";
 import { ByteSource } from "../execution/source.js";
 import { invalid } from "../execution/history.js";
@@ -32,43 +31,16 @@ const QuickJS = Schema.Struct({
   input: Schema.optionalKey(Schema.Json),
 });
 const Spawn = Schema.Union([QuickJS, Process]);
-export const Next = Schema.Struct({
+export const ReadOptions = Schema.Struct({
   waitMs: Schema.optionalKey(Schema.Natural),
   maxBytes: Schema.optionalKey(Schema.Natural),
 });
-const Observe = Schema.Struct({
-  ...Next.fields,
-  offset: Schema.optionalKey(Schema.Natural),
-});
 const IdArgs = Schema.Tuple([Schema.Natural]);
+const Cursor = Schema.NullOr(Schema.String.check(Schema.isMaxLength(64)));
 
-export const nextUpdate = Effect.fnUntraced(function* (
-  runtime: Pick<Host, "next" | "result">,
-  id: number,
-  options: NextOptions,
-) {
-  const update = yield* runtime.next(id, options);
-  if (update.kind !== "process" || !update.resultAvailable) {
-    return update;
-  }
-  const result = yield* runtime.result(id);
-  if (result.status === "failed" && result.error.type === "json") {
-    return { ...update, error: result.error.value };
-  }
-  if (result.status !== "succeeded") {
-    return update;
-  }
-  const exit = result.value.value;
-  if (exit && typeof exit === "object") {
-    if ("exitCode" in exit) {
-      return { ...update, exitCode: exit.exitCode };
-    }
-    if ("signal" in exit) {
-      return { ...update, signal: exit.signal };
-    }
-  }
-  return yield* invalid("Unexpected process result");
-});
+function cursor(id: number, offset: number) {
+  return Buffer.from(id + ":" + offset).toString("base64url");
+}
 
 export function executionBindings(
   host: Host,
@@ -116,17 +88,30 @@ export function managementBindings(host: Host): Bindings {
           : { ...metadata, data: payload.value };
       }),
     ),
-    "execution.next": binding(Schema.Tuple([Schema.Natural, Next]), ([id, options]) =>
-      nextUpdate(host, id, options),
-    ),
-    "execution.observe": binding(Schema.Tuple([Schema.Natural, Observe]), ([id, options]) =>
-      Effect.map(host.observe(id, options), ({ output, ...summary }) => {
-        if (!output) {
-          return summary;
-        }
-        const { data, ...range } = output;
-        return new WithBytes({ ...summary, output: range }, data);
-      }),
+    "execution.status": binding(IdArgs, ([id]) => host.status(id)),
+    "execution.content": binding(
+      Schema.Tuple([Schema.Natural, Cursor, ReadOptions]),
+      ([id, position, options]) =>
+        Effect.gen(function* () {
+          const offset =
+            position === null
+              ? 0
+              : Number(Buffer.from(position, "base64url").toString().split(":")[1]);
+          if (
+            position !== null &&
+            (!Number.isSafeInteger(offset) || offset < 0 || cursor(id, offset) !== position)
+          ) {
+            return yield* invalid("Invalid content cursor for this execution");
+          }
+          if (
+            options.maxBytes !== undefined &&
+            (options.maxBytes < 1 || options.maxBytes > inlineBytes)
+          ) {
+            return yield* invalid("Content reads require maxBytes between 1 and 1048576");
+          }
+          const { next, ...page } = yield* host.content(id, offset, options);
+          return { ...page, next: cursor(id, next) };
+        }),
     ),
     "execution.cancel": binding(IdArgs, ([id]) => Effect.as(host.cancel(id), null)),
     "execution.release": binding(IdArgs, ([id]) => Effect.as(host.release(id), null)),

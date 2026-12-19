@@ -234,7 +234,7 @@ async function shutdown(cwd: string) {
     },
   });
   const code =
-    'const p=await bash("echo $$ > pid; read line", {stdin:{type:"interactive"},waitMs:100}); return p.id';
+    'const p=await bash("echo $$ > pid; printf ready; read line", {stdin:{type:"interactive"}}); await p.content.reader().read(); return p.id';
   faux.setResponses([reply(fauxToolCall("exec", { code }), { stopReason: "toolUse" })]);
   const run = agent.run("keep stdin open");
   await entered.promise;

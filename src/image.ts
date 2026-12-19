@@ -15,7 +15,7 @@ export const renderImage = Effect.fnUntraced(function* (
 ) {
   const { source } = yield* Schema.decodeUnknownEffect(Image)(reference);
   if (source.type === "result") {
-    const state = yield* runtime.observe(source.id, { maxBytes: 0 });
+    const state = yield* runtime.status(source.id);
     if (state.status === "running") {
       return yield* new ExecutionRunning({ id: source.id });
     }

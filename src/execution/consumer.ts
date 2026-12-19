@@ -5,7 +5,7 @@ import type { History } from "./history.js";
 
 export type Output = Pick<History, "info" | "readPage" | "waitFor">;
 
-export interface NextOptions {
+export interface ReadOptions {
   waitMs?: number;
   maxBytes?: number;
 }

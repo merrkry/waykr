@@ -99,23 +99,25 @@ export const bootstrap = `((code, input, names, call, output) => {
   const handles = new WeakSet()
   if (bindings.includes("execution.cancel")) {
     class Reader {
-      #source
-      #offset
-      #pending = Promise.resolve()
-      constructor(source, offset) {
-        this.#source = source
-        this.#offset = offset
+      #read
+      #cursor
+      #pending = NativePromise.resolve()
+      constructor(read, cursor) {
+        this.#read = read
+        this.#cursor = cursor
       }
-      get cursor() { return this.#offset }
+      get cursor() { return this.#cursor }
       read(options = {}) {
         const reading = this.#pending.then(async () => {
-          const { next, status, data } = await invoke("execution.read", this.#source, this.#offset, options)
-          this.#offset = next
-          return status === "data" ? { status, data } : { status }
+          const { next, ...item } = await this.#read(this.#cursor, options)
+          this.#cursor = next
+          return item
         })
         this.#pending = reading.then(() => {}, () => {})
         return reading
       }
+    }
+    class ByteReader extends Reader {
       async *[Symbol.asyncIterator]() {
         for (;;) {
           const item = await this.read()
@@ -125,26 +127,29 @@ export const bootstrap = `((code, input, names, call, output) => {
       }
     }
     class Output extends ByteSource {
-      reader({ cursor = 0 } = {}) { return new Reader(this, cursor) }
+      reader({ cursor = 0 } = {}) {
+        return new ByteReader((offset, options) => invoke("execution.read", this, offset, options), cursor)
+      }
+    }
+    class Content {
+      #id
+      constructor(id) { this.#id = id }
+      reader({ cursor = null } = {}) {
+        return new Reader((position, options) => invoke("execution.content", this.#id, position, options), cursor)
+      }
     }
     class Execution {
-      constructor(id, initial) {
+      constructor(id) {
         if (!Number.isSafeInteger(id) || id < 1) throw new TypeError("Invalid execution ID")
         this.id = id
         handles.add(this)
-        if (initial) {
-          const { stdout, stderr, combined, ...fields } = initial
-          Object.assign(this, fields)
-          for (const ref of [stdout, stderr, combined])
-            Object.defineProperty(this, ref.stream, { value: new Output(ref), enumerable: true })
-          Object.defineProperty(this, "chunk", { value: initial.output ?? initial.preview })
-        }
         Object.freeze(this)
       }
       get stdout() { return new Output({ type: "output", id: this.id, stream: "stdout" }) }
       get stderr() { return new Output({ type: "output", id: this.id, stream: "stderr" }) }
       get combined() { return new Output({ type: "output", id: this.id, stream: "combined" }) }
-      next(options = {}) { return invoke("execution.next", this.id, options) }
+      get content() { return new Content(this.id) }
+      status() { return invoke("execution.status", this.id) }
       async outcome() {
         const reply = await invoke("execution.outcome", this.id)
         const { status } = reply
@@ -161,21 +166,13 @@ export const bootstrap = `((code, input, names, call, output) => {
         failure.id = this.id
         throw failure
       }
-      async observe(options = {}) {
-        const { data, ...state } = await invoke("execution.observe", this.id, options)
-        if (state.output) state.output.data = data
-        return state
-      }
       cancel() { return invoke("execution.cancel", this.id) }
       release() { return invoke("execution.release", this.id) }
     }
     // A reference passed through JSON needs its methods restored explicitly.
     globalThis.byteSource = ref => ref.type === "output" ? new Output(ref) : new ByteSource(ref)
     globalThis.execution = id => new Execution(id)
-    if (bindings.includes("bash")) globalThis.bash = async (...args) => {
-      const initial = await invoke("bash", ...args)
-      return new Execution(initial.id, initial)
-    }
+    if (bindings.includes("bash")) globalThis.bash = async (...args) => new Execution(await invoke("bash", ...args))
     globalThis.snapshot = async ref => new Output(await invoke("snapshot", ref))
     if (bindings.includes("execution.spawn")) globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
   }

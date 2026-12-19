@@ -20,11 +20,12 @@ const scenario = Effect.gen(function* () {
       `
     const p = await spawn({runtime:"process", executable:"printf", args:["%s",input]})
     const status = await p.result()
-    return [status, (await p.next()).chunk, (await p.next()).chunk]
+    const reader = p.content.reader()
+    return [status, (await reader.read()).parts[0].text, (await reader.read()).eof]
   `,
       literal,
     ),
-    [{ exitCode: 0 }, literal, ""],
+    [{ exitCode: 0 }, literal, true],
   );
 
   const server = yield* run(`
@@ -41,7 +42,7 @@ const scenario = Effect.gen(function* () {
     const exit = await p.result()
     const q = await spawn({runtime:"process", executable:"cat", stdin:p.stdout})
     await q.result()
-    return [exit, (await q.next()).chunk]
+    return [exit, await q.stdout.text()]
   `,
       server,
     ),

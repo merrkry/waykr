@@ -2,6 +2,8 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { estimateTextAndImageContentTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { Cause, Deferred, Effect } from "effect";
 import type { Schema } from "effect";
+import { makeOutputConsumer } from "../execution/consumer.js";
+import { asInputError } from "../execution/history.js";
 import type { Payload } from "../execution/result.js";
 import { maxImageBytes, renderImage } from "../image.js";
 import type { Runtime } from "../runtime.js";
@@ -74,7 +76,13 @@ function present(payload: Payload, id: number, field: "result" | "error", budget
 }
 
 export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
-  const consumer = runtime.makeConsumer();
+  const consumer = makeOutputConsumer();
+  const peek = Effect.fnUntraced(function* (id: number, maxBytes: number) {
+    const { output } = yield* runtime.execution(id);
+    const state = yield* runtime.status(id);
+    const page = yield* Effect.try({ try: () => consumer(output, maxBytes), catch: asInputError });
+    return { ...state, ...page };
+  });
 
   const loadImage = Effect.fnUntraced(function* (
     reference: Schema.JsonObject,
@@ -135,7 +143,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
       let pageBytes = textBudget;
       let finished = false;
       for (;;) {
-        const page = yield* Effect.result(consumer.peek(id, pageBytes));
+        const page = yield* Effect.result(peek(id, pageBytes));
         if (page._tag === "Failure") {
           append({ id, error: describe(page.failure) });
           break;
