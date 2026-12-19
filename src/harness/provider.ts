@@ -73,6 +73,8 @@ export function makeGenerate(
     signal.throwIfAborted();
     const options = {
       ...provider.inference,
+      // Pi uses this to set the required x-opencode-session routing header.
+      ...(model.provider === "opencode-go" && { sessionId: run.sessionId }),
       signal: requestSignal,
       onResponse,
       ...(spec.purpose === "summary" && { maxTokens: spec.maxTokens }),

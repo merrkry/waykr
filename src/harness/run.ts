@@ -126,6 +126,7 @@ export function trackRun(
     return pending;
   }
   return {
+    sessionId,
     emit,
     toolStarted(id: string) {
       toolCalls++;
