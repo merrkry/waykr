@@ -1,6 +1,6 @@
 import { maxPatchFileMiB } from "../patch.js";
 import { Effect, Schema } from "effect";
-import { discoveryGuide, lookup, lookupOptions } from "../mcp/discovery.js";
+import { discoveryGuide, lookup, lookupOptions, sourceGuide } from "../mcp/discovery.js";
 import type { Registry } from "../mcp/registry.js";
 import { binding } from "./backend.js";
 
@@ -101,16 +101,17 @@ For a process, stdin defaults to closed. A string or Source sends data then EOF.
 Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
   },
   {
-    names: "file Source Output reader read cursor snapshot bytes json text FileSource",
+    names: "file Source Readable Output reader read cursor snapshot bytes json text FileSource",
     declarations: `// Full reads wait for EOF and fail if data is missing or exceeds 1 MiB.
 interface Source {
   text(): Promise<string>
   json(): Promise<Json>
   bytes(): Promise<Uint8Array>
 }
-interface Output extends Source {
+interface Readable extends Source {
   reader(options?: {cursor?: number}): Reader  // independent cursor
 }
+interface Output extends Readable { readonly type: "output" }
 interface Reader extends AsyncIterable<Uint8Array> {
   readonly cursor: number
   read(options?: Budget): Promise<{status: "data", data: Uint8Array} | {status: "pending" | "eof"}>
@@ -186,8 +187,15 @@ export function apiBinding(mcp?: Registry) {
         .slice(key.lastIndexOf(".") + 1)
         .replace(/\(\)$/, "")
         .toLowerCase();
-      const match = key ? help.get(name) : mcp ? index + ", mcp" : index;
-      const answer = match ?? "No matching built-in. Try one of these names.\n" + index;
+      const available = mcp ? index + ", mcp, Attachment, McpReply, ReplySource" : index;
+      const match = key ? help.get(name) : available;
+      const answer = match ?? "No matching built-in. Try one of these names.\n" + available;
+      if (mcp && ["attachment", "mcpreply", "replysource"].includes(name)) {
+        return Effect.succeed(sourceGuide);
+      }
+      if (mcp && ["bytesource", "image", "content", "source"].includes(name)) {
+        return Effect.succeed(answer + "\n\n" + sourceGuide);
+      }
       return Effect.succeed(mcp && name === "api" ? answer + "\n\n" + discoveryGuide : answer);
     },
   );

@@ -12,6 +12,9 @@ const protocols = {
 const common = {
   description: Schema.optionalKey(Schema.String),
   protocolVersion: Schema.optionalKey(Schema.Literals(["2026-07-28", "2025-11-25", "2025-06-18"])),
+  maxMessageBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8 * 1024 * 1024 })),
+  ),
   timeoutMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
   ),
@@ -36,7 +39,8 @@ const Server = Schema.Union([
 /** Trusted host configuration. The protocol defaults to 2026-07-28 without fallback.
  * A stdio child inherits the host environment with env overrides and resolves relative
  * working directories from the agent cwd. Streamable HTTP uses the configured endpoint
- * directly and reserves protocol headers for the client. */
+ * directly and reserves protocol headers for the client. The transport limit
+ * defaults to 1 MiB and can be raised to 8 MiB for source-backed replies. */
 export type McpServer = typeof Server.Type;
 
 const invalid = () => new Error("Invalid MCP server configuration");
@@ -81,7 +85,7 @@ export const configure = Effect.fnUntraced(function* (
 
 export const connect = Effect.fnUntraced(function* (server: McpServer) {
   const protocol = protocols[server.protocolVersion ?? "2026-07-28"];
-  const maxMessageBytes = 1024 * 1024;
+  const maxMessageBytes = server.maxMessageBytes ?? 1024 * 1024;
   const transport =
     server.transport === "stdio"
       ? yield* stdio({

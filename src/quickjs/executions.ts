@@ -38,8 +38,8 @@ export const ReadOptions = Schema.Struct({
 const IdArgs = Schema.Tuple([Schema.Natural]);
 const Cursor = Schema.NullOr(Schema.String.check(Schema.isMaxLength(64)));
 
-function cursor(id: number, offset: number) {
-  return Buffer.from(id + ":" + offset).toString("base64url");
+function cursor(id: number, attachment: number | null, offset: number) {
+  return Buffer.from(id + ":" + (attachment ?? "") + ":" + offset).toString("base64url");
 }
 
 export function executionBindings(
@@ -90,16 +90,18 @@ export function managementBindings(host: Host): Bindings {
     ),
     "execution.status": binding(IdArgs, ([id]) => host.status(id)),
     "execution.content": binding(
-      Schema.Tuple([Schema.Natural, Cursor, ReadOptions]),
-      ([id, position, options]) =>
+      Schema.Tuple([Schema.Natural, Schema.NullOr(Schema.Natural), Cursor, ReadOptions]),
+      ([id, attachment, position, options]) =>
         Effect.gen(function* () {
           const offset =
             position === null
               ? 0
-              : Number(Buffer.from(position, "base64url").toString().split(":")[1]);
+              : Number(Buffer.from(position, "base64url").toString().split(":")[2]);
           if (
             position !== null &&
-            (!Number.isSafeInteger(offset) || offset < 0 || cursor(id, offset) !== position)
+            (!Number.isSafeInteger(offset) ||
+              offset < 0 ||
+              cursor(id, attachment, offset) !== position)
           ) {
             return yield* invalid("Invalid content cursor for this execution");
           }
@@ -109,8 +111,13 @@ export function managementBindings(host: Host): Bindings {
           ) {
             return yield* invalid("Content reads require maxBytes between 1 and 1048576");
           }
-          const { next, ...page } = yield* host.content(id, offset, options);
-          return { ...page, next: cursor(id, next) };
+          const { next, ...page } = yield* host.content(
+            id,
+            offset,
+            options,
+            attachment ?? undefined,
+          );
+          return { ...page, next: cursor(id, attachment, next) };
         }),
     ),
     "execution.cancel": binding(IdArgs, ([id]) => Effect.as(host.cancel(id), null)),

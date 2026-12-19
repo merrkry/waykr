@@ -2,7 +2,7 @@ import { Effect, Stream } from "effect";
 import { asInputError, invalid } from "../execution/history.js";
 import { OutputExpired } from "../execution/supervisor.js";
 import type { ReadOptions } from "../execution/consumer.js";
-import type { OutputSource as Output } from "../execution/source.js";
+import type { OutputSource as Output, RetainedSource } from "../execution/source.js";
 import { inlineBytes } from "./backend.js";
 import type { ProcessSpec, ProcessOptions } from "./executions.js";
 import type { Host } from "../runtime.js";
@@ -36,12 +36,15 @@ export function processTools(runtime: Host, parent?: number) {
   });
 
   const readNext = Effect.fnUntraced(function* (
-    ref: Output,
+    ref: Output | RetainedSource,
     offset: number,
     { waitMs, maxBytes = 65_536 }: ReadOptions,
   ) {
     if (maxBytes < 1 || maxBytes > inlineBytes) {
       return yield* invalid("Invalid byte range");
+    }
+    if (ref.type !== "output") {
+      return yield* runtime.readAttachment(ref, offset, maxBytes);
     }
     const { log, until } = yield* runtime.output(ref);
     if (offset === until && ref.until === undefined && waitMs !== 0) {

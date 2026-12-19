@@ -110,6 +110,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       res.writeHead(307, { Location: "/unreachable" }).end();
     } else if (key === "lost") {
       res.destroy();
+    } else if (key === "attachment") {
+      send(
+        {
+          content: [{ type: "audio", mimeType: "audio/wav", data: "AQID" }],
+          structuredContent: { key },
+        },
+        true,
+      );
     } else if (key === "denied") {
       res.writeHead(403, { "Content-Type": "application/json" }).end(
         JSON.stringify({
@@ -146,6 +154,8 @@ const scenario = Effect.gen(function* () {
     { url: "https://user:private@example.com" },
     { url: base + "#fragment" },
     { protocolVersion: "2025-03-26" },
+    { maxMessageBytes: 0 },
+    { maxMessageBytes: 8 * 1024 * 1024 + 1 },
     { executable: "node" },
     { headers: { "MCP-Name": "x" } },
     { headers: { Authorization: "a", authorization: "b" } },
@@ -165,11 +175,25 @@ const scenario = Effect.gen(function* () {
   });
   yield* check(`return JSON.stringify(await api("mcp")).includes("private")`, false);
   for (const name of ["current", "nov", "jun"]) {
-    yield* check(`return (await mcp.${name}.write({key:"${name}"})).content[0].text`, name);
+    yield* check(
+      `const r=await mcp.${name}.write({key:"${name}"}); return (await r.json()).content[0].text`,
+      name,
+    );
   }
+  yield* check(
+    `
+    const r=await mcp.current.write({key:"attachment"})
+    const {parts}=await r.source.content.reader().read()
+    return [[...await parts[0].reference.source.bytes()],(await r.json()).structuredContent]
+  `,
+    [[1, 2, 3], { key: "attachment" }],
+  );
   yield* check(`return mcp.nov.write({key:"expire"}).catch(e=>e.name)`, "McpClosedError");
   assert.equal(serial, 2);
-  yield* check(`return (await mcp.nov.write({key:"again"})).content[0].text`, "again");
+  yield* check(
+    `const r=await mcp.nov.write({key:"again"}); return (await r.json()).content[0].text`,
+    "again",
+  );
   assert.equal(serial, 3);
   yield* check(
     `return mcp.current.write({key:"denied"}).catch(e=>[e.name,e.message.includes("403"),e.message.includes("private")])`,
@@ -182,6 +206,7 @@ const scenario = Effect.gen(function* () {
     "current",
     "nov",
     "jun",
+    "attachment",
     "expire",
     "again",
     "denied",

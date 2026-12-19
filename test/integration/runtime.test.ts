@@ -18,6 +18,7 @@ for (const scenario of [
   "mcp",
   "mcp-calls",
   "mcp-http",
+  "mcp-attachments",
   "harness",
   "compaction",
   "loop",

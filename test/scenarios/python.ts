@@ -12,7 +12,7 @@ import { makeRuntime } from "../../src/runtime.js";
 const joinCode = `
   const reply = await mcp.tracker["list-issues"]({})
   if (reply.isError) throw Error("Issue lookup failed")
-  const issues = reply.structuredContent.issues
+  const issues = (await reply.json()).structuredContent.issues
   const p = await spawn({
     runtime: "process",
     executable: "python3",

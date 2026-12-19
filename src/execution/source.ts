@@ -9,11 +9,25 @@ export const OutputSource = Schema.Struct({
 export type OutputSource = typeof OutputSource.Type;
 const FileSource = Schema.Struct({ type: Schema.Literal("file"), path: Schema.String });
 const ResultSource = Schema.Struct({ type: Schema.Literal("result"), id: Schema.Natural });
-export const ByteSource = Schema.Union([FileSource, ResultSource, OutputSource]);
+const retained = { id: Schema.Natural, attachment: Schema.Natural };
+export const ReplySource = Schema.Struct({
+  type: Schema.Literal("reply"),
+  ...retained,
+});
+export const AttachmentSource = Schema.Struct({
+  type: Schema.Literal("attachment"),
+  ...retained,
+  part: Schema.Natural,
+});
+export const RetainedSource = Schema.Union([ReplySource, AttachmentSource]);
+export type RetainedSource = typeof RetainedSource.Type;
+export const ReadableSource = Schema.Union([OutputSource, RetainedSource]);
+export const ByteSource = Schema.Union([FileSource, ResultSource, ReadableSource]);
 export type ByteSource = typeof ByteSource.Type;
 
 export const ImageSource = Schema.Union([
   FileSource,
   ResultSource,
+  AttachmentSource,
   Schema.Struct({ ...OutputSource.fields, until: Schema.Natural }),
 ]);

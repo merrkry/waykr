@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { Base64 } from "effect/encoding";
-import { OutputSource } from "../execution/source.js";
+import { OutputSource, ReadableSource } from "../execution/source.js";
 import { binding, WithBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
 import { ReadOptions, ProcessOptions } from "./executions.js";
@@ -19,7 +19,7 @@ export function processBindings(sh: ReturnType<typeof processTools>): Bindings {
       ([command, options]) => sh.start(command, options),
     ),
     "execution.read": binding(
-      Schema.Tuple([OutputSource, Schema.Natural, ReadOptions]),
+      Schema.Tuple([ReadableSource, Schema.Natural, ReadOptions]),
       ([ref, offset, options]) =>
         Effect.map(sh.readNext(ref, offset, options), ({ data, next, eof }) =>
           data.length

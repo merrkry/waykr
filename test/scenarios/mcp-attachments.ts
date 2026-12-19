@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import {
+  createModels,
+  fauxAssistantMessage as reply,
+  fauxProvider,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { Effect, FileSystem, Schema, Stream } from "effect";
+import { AttachmentSource } from "../../src/execution/source.js";
+import { makeHarness } from "../../src/harness/agent.js";
+import { makeObserver, newBatch } from "../../src/harness/observe.js";
+import { platform } from "../../src/platform.js";
+
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+const faux = fauxProvider({ models: [{ id: "media", input: ["text", "image"] }] });
+const models = createModels();
+models.setProvider(faux.provider);
+
+const scenario = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const cwd = yield* fs.makeTempDirectoryScoped();
+  const media = {
+    transport: "stdio" as const,
+    executable: "node",
+    cwd,
+    args: [fileURLToPath(new URL("./mcp-server.js", import.meta.url))],
+    env: { WAYKR_SERVER: "media" },
+    maxMessageBytes: 2 * 1024 * 1024,
+  };
+  const h = yield* makeHarness({
+    model: faux.getModel(),
+    models,
+    limits: { historyBytes: 4 * 1024 * 1024 },
+    mcpServers: { media, source: media },
+  });
+  const { runtime } = h;
+  const calls = Effect.map(
+    fs.readFileString(cwd + "/media.log"),
+    (log) => log.split("tools/call").length - 1,
+  );
+  const run = Effect.fnUntraced(function* (code: string, input: Schema.Json = null) {
+    const result = yield* runtime.result(yield* runtime.evaluate({ code, input }));
+    assert.equal(result.status, "succeeded", JSON.stringify(result));
+    assert.equal(result.value.type, "json");
+    return result.value.value;
+  });
+  let observed: Array<ToolResultMessage> = [];
+  const code = `
+   const reply=await mcp.media.plot({query:"mixed"})
+   const raw=await reply.json()
+   raw.content[1].data="changed"
+   const reader=reply.source.content.reader()
+   const first=await reader.read({maxBytes:16})
+   if (first.parts[0].text !== "internal caption") throw Error("missing text")
+   const cursor=reader.cursor
+   const {parts}=await reader.read()
+   const picture=parts[0].reference.source
+   const p=await bash("wc -c",{stdin:picture})
+   text("before")
+   image(picture)
+   text("after")
+   return {reply,cursor,picture,size:Number(await p.stdout.text())}
+ `;
+  faux.setResponses([
+    reply(fauxToolCall("exec", { code, waitMs: 3000 }), { stopReason: "toolUse" }),
+    (ctx) => {
+      observed = ctx.messages.filter((m) => m.role === "toolResult");
+      return reply("ok");
+    },
+  ]);
+  assert.equal((yield* Effect.promise(() => h.run("show one plot"))).reason, "completed");
+  const owner = (yield* runtime.list()).find((r) => r.kind === "quickjs");
+  assert.ok(owner);
+  const saved = yield* runtime.result(owner.id);
+  assert.equal(saved.status, "succeeded", JSON.stringify(saved));
+  assert.equal(saved.value.type, "json");
+  const data = saved.value.value;
+  assert.ok(data && typeof data === "object" && "size" in data);
+  assert.equal(data.size, Buffer.from(png, "base64").length);
+  assert.equal(yield* calls, 1);
+  assert.equal(observed.length, 1);
+  const shown = observed[0]!.content;
+  assert.deepEqual(
+    shown.filter((p) => p.type === "image"),
+    [{ type: "image", mimeType: "image/png", data: png }],
+  );
+  const display = JSON.stringify(shown);
+  assert.match(display, /before.*image\/png.*after/);
+  assert.doesNotMatch(
+    display,
+    /caption|private trace|notes|R0lGODlh|details|AQID|structuredContent/,
+  );
+  const stored = (yield* h.store.open(h.sessionId)).context.entries
+    .map((e) => e.message)
+    .filter((m) => m.role === "toolResult");
+  assert.deepEqual(stored, observed);
+
+  const second = yield* run(
+    `
+   const saved=await execution(input).result()
+   const reply=byteSource(saved.reply.source)
+   const {parts,eof}=await reply.content.reader({cursor:saved.cursor}).read()
+   const first=byteSource(saved.picture)
+   const other=parts[2].reference.source
+   const [a,b]=await Promise.all([first.reader().read({maxBytes:4}), first.reader().read({maxBytes:4})])
+   a.data[0]=0
+   image(other)
+   const raw=await reply.json()
+   return [saved.reply.isError, raw.content[0].text,raw.content[1].data,raw.structuredContent,raw._meta,eof,
+     parts.map(p=>p.type==="text"?p.text:p.reference.type),
+     [...b.data],(await first.bytes())[0], [...await parts[3].reference.source.bytes()],
+     await parts[4].reference.source.text(),[...await parts[5].reference.source.bytes()],parts[6].reference.uri,
+     "source" in parts[6].reference]
+ `,
+    owner.id,
+  );
+  assert.deepEqual(second, [
+    false,
+    "internal caption",
+    png,
+    { code: 37 },
+    { trace: "private trace" },
+    true,
+    ["image", "second caption", "image", "audio", "resource", "resource", "resource_link"],
+    [137, 80, 78, 71],
+    137,
+    [1, 2, 3],
+    "notes 文",
+    [0, 255],
+    "https://example.invalid/details",
+    false,
+  ]);
+  const child = (yield* runtime.list()).at(-1)!;
+  const observe = makeObserver(runtime, true);
+  const deferred = yield* observe(child.id, performance.now() + 2000, {
+    ...newBatch(128_000, 20_000),
+    imageBytes: 0,
+  });
+  assert.match(JSON.stringify(deferred.content), /continueWith/);
+  const resumed = yield* observe(child.id, performance.now() + 2000, newBatch(128_000, 20_000));
+  assert.deepEqual(
+    resumed.content.filter((p) => p.type === "image"),
+    [{ type: "image", mimeType: "image/gif", data: gif }],
+  );
+  assert.equal(yield* calls, 1);
+  // Process admission may wait after preparing stdin. Opening the stream
+  // must not pin any of the attachment past release.
+  const pending = yield* runtime.source(Schema.decodeUnknownSync(AttachmentSource)(data.picture));
+  yield* runtime.release(owner.id);
+  assert.match(String(yield* Effect.flip(Stream.runCollect(pending))), /ExecutionExpired/);
+  const consumer = yield* runtime.spawn({ executable: "wc", args: ["-c"], stdin: pending });
+  const outcome = yield* runtime.result(consumer);
+  assert.equal(outcome.status, "failed");
+  assert.match(JSON.stringify(outcome.error), /ExecutionExpired/);
+  assert.deepEqual(
+    yield* run(
+      `
+   const source=byteSource(input.picture)
+   return Promise.all([source.bytes(),source.reader().read(),byteSource(input.reply.source).content.reader().read(),bash("cat",{stdin:source})].map(p=>p.catch(e=>[e.name,e.id])))
+ `,
+      data,
+    ),
+    Array.from({ length: 4 }, () => ["ExecutionExpired", owner.id]),
+  );
+  assert.equal(yield* calls, 1);
+
+  assert.deepEqual(
+    yield* run(`
+   const r=await mcp("media","plot",{query:"binary"})
+   const tooLargeJson=await r.json().catch(e=>e.message.includes("1 MiB"))
+   const source=(await r.source.content.reader().read()).parts[0].reference.source
+   const length=await bash("wc -c",{stdin:source})
+   const count=await bash("wc -c",{stdin:r.source})
+   const tooLarge=await source.bytes().catch(e=>e.message.includes("1 MiB"))
+   let n=0
+   for await (const chunk of source.reader()) n+=chunk.length
+   return [Number(await length.stdout.text()),Number(await count.stdout.text())>n,n,tooLarge,tooLargeJson]
+ `),
+    [1_048_577, true, 1_048_577, true, true],
+  );
+  assert.equal(yield* calls, 2);
+  assert.deepEqual(
+    yield* run(`
+   const a=await mcp.media.plot({query:"failure"})
+   const b=await mcp.media.plot({query:"other"})
+   const reader=a.source.content.reader()
+   await reader.read()
+   const wrong=await b.source.content.reader({cursor:reader.cursor}).read().catch(e=>e.message.includes("cursor"))
+   return [a.isError,(await a.json()).isError,b.isError,wrong]
+ `),
+    [true, true, false, true],
+  );
+  assert.equal(yield* calls, 4);
+  const input = { query: "fields", as: "source", source: true, mode: "inline" };
+  const handle = yield* run("return mcp.source.source(input)", input);
+  assert.ok(handle && typeof handle === "object" && "source" in handle);
+  assert.deepEqual(Object.keys(handle).sort(), ["isError", "source"]);
+  assert.deepEqual(
+    yield* run("return (await byteSource(input.source).json()).structuredContent", handle),
+    { name: "source", input },
+  );
+  assert.deepEqual(
+    yield* run(
+      `
+      const reply=await mcp("media", "then", input)
+      const failed=await Promise.all([
+        mcp.media.plot(input, {as:"source"}), mcp("media", "then", null)
+      ].map(p=>p.then(()=>false,()=>true)))
+      const guide = await api("McpReply")
+      return [(await reply.json()).structuredContent,failed,guide.includes("reply.source.content.reader()")]
+    `,
+      input,
+    ),
+    [{ name: "then", input }, [true, true], true],
+  );
+  assert.equal(yield* calls, 6);
+  const inputs = (yield* fs.readFileString(cwd + "/media.log"))
+    .split("\n")
+    .filter((line) => line.startsWith("{"));
+  assert.deepEqual(inputs, [JSON.stringify(input), JSON.stringify(input)]);
+  assert.deepEqual(
+    yield* run(`
+      const {source:old}=await mcp.media.plot({query:"binary"})
+      const child=(await old.content.reader().read()).parts[0].reference.source
+      const {source:current}=await mcp.media.plot({query:"binary"})
+      const expired=await Promise.all([old.reader().read(),old.content.reader().read(),child.bytes()]
+        .map(p=>p.catch(e=>[e.name,e.id === old.id,e.attachment === old.attachment])))
+      return [expired,(await current.content.reader().read()).parts.length]
+    `),
+    [Array.from({ length: 3 }, () => ["AttachmentExpired", true, true]), 1],
+  );
+  assert.equal(yield* calls, 8);
+});
+await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
+console.log(process.versions.bun ? "bun" : "node");
