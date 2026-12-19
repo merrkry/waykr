@@ -29,8 +29,8 @@ export interface Call {
   args: Array<Schema.Json>;
 }
 
-export type Reply =
-  | { id: number; value: Schema.Json; bytes?: Uint8Array }
+export type Reply<Bytes extends Uint8Array = Uint8Array> =
+  | { id: number; value: Schema.Json; bytes?: Bytes }
   | { id: number; error: string; name?: string; details?: Record<string, number> };
 
 export interface VmHost {
@@ -58,23 +58,15 @@ export type ParkedSnapshot = Omit<Snapshot, "memory"> & {
 export interface ParkedVm {
   readonly snapshot: ParkedSnapshot;
   readonly compressed: boolean;
-  readonly mainToken: number;
-  readonly settleToken: number;
+  readonly tokens: { main: number; settle: number };
   readonly memoryLimit: number;
   readonly pendingBytes: ReadonlyArray<readonly [number, number]>;
 }
 
 export interface VmSession {
-  drain(): Promise<VmTurnOutcome>;
-  deliver(replies: ReadonlyArray<Reply>): Promise<VmTurnOutcome>;
+  advance(replies?: ReadonlyArray<Reply>): Promise<VmTurnOutcome>;
   park(): ParkedVm;
   dispose(): void;
-}
-
-function ownBuffer(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy;
 }
 
 function normalizeVmError(error: unknown): Error {
@@ -103,23 +95,26 @@ function decodeGuestValue(value: JSValueHandle): VmValue {
   return value.isArrayBuffer ? new Uint8Array(value.toArrayBuffer()) : parseJson(value.toString());
 }
 
-interface PendingState {
-  bytes: number;
-}
-
-function makeCallHandler(
-  undefinedHandle: JSValueHandle,
-  pending: Map<number, number>,
-  state: PendingState,
+// Only the guest owns promise resolvers. The host needs the outstanding
+// argument sizes to enforce both budgets after migration to another worker.
+function makeBindings(
   host: VmHost,
+  undefinedHandle: JSValueHandle,
+  entries: ParkedVm["pendingBytes"] = [],
 ) {
-  return (idHandle: JSValueHandle, nameHandle: JSValueHandle, argsHandle: JSValueHandle) => {
+  const pending = new Map(entries);
+  let used = 0;
+  for (const bytes of pending.values()) {
+    used += bytes;
+  }
+
+  function call(idHandle: JSValueHandle, nameHandle: JSValueHandle, argsHandle: JSValueHandle) {
     if (pending.size >= maxPendingCalls) {
       throw new RangeError("Too many pending host calls");
     }
     const encoded = argsHandle.toString();
     const bytes = Buffer.byteLength(encoded);
-    const total = state.bytes + bytes;
+    const total = used + bytes;
     if (total > maxPendingArgBytes) {
       throw new RangeError("Pending host arguments exceed 16 MiB");
     }
@@ -134,316 +129,213 @@ function makeCallHandler(
     const name = nameHandle.toString();
     host.call({ id, name, args: params });
     pending.set(id, bytes);
-    state.bytes = total;
+    used = total;
     return undefinedHandle;
-  };
-}
+  }
 
-function makeOutputHandler(undefinedHandle: JSValueHandle, host: VmHost) {
-  return (value: JSValueHandle, kind?: JSValueHandle) => {
+  function output(value: JSValueHandle, kind?: JSValueHandle) {
     host.output(value.toString(), kind?.toString() ?? "text");
     return undefinedHandle;
-  };
+  }
+
+  function consume(id: number) {
+    const bytes = pending.get(id);
+    if (bytes === undefined) {
+      throw new Error("Unexpected host reply");
+    }
+    pending.delete(id);
+    used -= bytes;
+  }
+
+  return { call, output, consume, pending };
+}
+
+function encodeReply(vm: QuickJS, reply: Reply) {
+  if ("error" in reply) {
+    const error = vm.newError(reply.error);
+    if (reply.name) {
+      error.setProp("name", vm.newString(reply.name));
+    }
+    for (const [key, number] of Object.entries(reply.details ?? {})) {
+      error.setProp(key, vm.newNumber(number));
+    }
+    return error;
+  }
+  const metadata = vm.newString(JSON.stringify(reply.value));
+  if (!reply.bytes) {
+    return metadata;
+  }
+  const result = vm.newObject();
+  result.setProp("metadata", metadata);
+  result.setProp("bytes", vm.newArrayBuffer(reply.bytes));
+  return result;
 }
 
 interface SessionInit {
-  readonly vm: QuickJS;
-  readonly main: JSValueHandle;
-  readonly settle: JSValueHandle;
-  readonly undefinedHandle: JSValueHandle;
-  readonly mainToken: number;
-  readonly settleToken: number;
-  readonly memoryLimit: number;
-  readonly pending: Map<number, number>;
-  readonly state: PendingState;
-  readonly host: VmHost;
-  readonly restored: boolean;
+  vm: QuickJS;
+  host: VmHost;
+  main: JSValueHandle;
+  settle: JSValueHandle;
+  undefinedHandle: JSValueHandle;
+  memoryLimit: number;
+  bindings: ReturnType<typeof makeBindings>;
+  tokens?: ParkedVm["tokens"];
 }
 
 function makeSession({
   vm,
+  host,
   main,
   settle,
   undefinedHandle,
-  mainToken,
-  settleToken,
   memoryLimit,
-  pending,
-  state,
-  host,
-  restored,
+  bindings,
+  tokens,
 }: SessionInit): VmSession {
-  let disposed = false;
-  let handlesDisposed = false;
-  let undefinedDisposed = false;
-
-  function disposeUndefined() {
-    if (undefinedDisposed) {
-      return;
+  function apply(reply: Reply) {
+    if (host.interrupted()) {
+      throw new Error("Interrupted");
     }
-    undefinedDisposed = true;
-    undefinedHandle.dispose();
+    bindings.consume(reply.id);
+    // Cached singleton handles leave their WASM boxes behind on restore.
+    vm.withScope(() => {
+      const ok = "error" in reply ? vm.getFalse() : vm.getTrue();
+      vm.callFunction(settle, undefinedHandle, vm.newNumber(reply.id), ok, encodeReply(vm, reply));
+    });
   }
 
-  function disposeHandles() {
-    if (handlesDisposed) {
-      return;
+  async function result(): Promise<VmTurnOutcome> {
+    const outcome = await vm.resolvePromise(main);
+    if ("error" in outcome) {
+      using error = outcome.error;
+      return { status: "failed", error: extractGuestError(error) };
     }
-    handlesDisposed = true;
-    main.dispose();
-    settle.dispose();
+    using value = outcome.value;
+    return { status: "completed", value: decodeGuestValue(value) };
   }
 
-  function dispose() {
-    if (disposed) {
-      return;
-    }
-    disposed = true;
-    disposeUndefined();
-    disposeHandles();
-    vm.dispose();
-  }
-
-  async function drainStep(): Promise<VmTurnOutcome | undefined> {
+  // Empty input runs the bootstrap jobs. Thereafter each reply gets a full
+  // microtask checkpoint, even when several replies shared a single message.
+  async function advance(replies: ReadonlyArray<Reply> = []): Promise<VmTurnOutcome> {
     try {
-      // Do not wrap guest execution in vm.withScope(): QuickJS-WASI tracks
-      // handles created during caught host exceptions on the active scope until
-      // it exits even after disposing them individually.
-      vm.executePendingJobs();
-      if (main.promiseState === 0) {
-        return undefined;
+      for (const reply of replies.length ? replies : [undefined]) {
+        if (reply) {
+          apply(reply);
+        }
+        // A scope around guest code would retain handles for every caught
+        // host exception until the guest finally yielded.
+        vm.executePendingJobs();
+        if (main.promiseState !== 0) {
+          const outcome = await result();
+          vm.dispose();
+          return outcome;
+        }
       }
-      const result = await vm.resolvePromise(main);
-      if ("error" in result) {
-        using error = result.error;
-        const failure = extractGuestError(error);
-        dispose();
-        return { status: "failed", error: failure };
+      if (!bindings.pending.size) {
+        throw new Error("Unresolved promise with no pending host calls");
       }
-      using value = result.value;
-      const decoded = decodeGuestValue(value);
-      dispose();
-      return { status: "completed", value: decoded };
+      return { status: "suspended" };
     } catch (error) {
       const normalized = normalizeVmError(error);
-      dispose();
+      vm.dispose();
       return { status: "failed", error: normalized };
     }
   }
 
-  function finishDrain(): VmTurnOutcome {
-    if (!pending.size) {
-      dispose();
-      return {
-        status: "failed",
-        error: new Error("Unresolved promise with no pending host calls"),
-      };
-    }
-    return { status: "suspended" };
-  }
-
-  async function drain(): Promise<VmTurnOutcome> {
-    return (await drainStep()) ?? finishDrain();
-  }
-
-  // Drain microtasks after each reply so Promise.race ordering, early exit on
-  // settlement, and memory reuse match single-reply delivery.
-  async function deliver(replies: ReadonlyArray<Reply>): Promise<VmTurnOutcome> {
-    for (const reply of replies) {
-      if (host.interrupted()) {
-        dispose();
-        return { status: "failed", error: new Error("Interrupted") };
-      }
-      const bytes = pending.get(reply.id);
-      if (bytes === undefined) {
-        dispose();
-        return { status: "failed", error: new Error("Unexpected host reply") };
-      }
-      pending.delete(reply.id);
-      state.bytes -= bytes;
-      try {
-        // Use scoped primitive handles rather than vm.undefined/true/false
-        // singletons, whose WASM boxes would leak across repeated restores.
-        vm.withScope(() => {
-          if ("error" in reply) {
-            const error = vm.newError(reply.error);
-            if (reply.name) {
-              error.setProp("name", vm.newString(reply.name));
-            }
-            for (const [key, number] of Object.entries(reply.details ?? {})) {
-              error.setProp(key, vm.newNumber(number));
-            }
-            vm.callFunction(settle, undefinedHandle, vm.newNumber(reply.id), vm.getFalse(), error);
-            return;
-          }
-          const metadata = vm.newString(JSON.stringify(reply.value));
-          if (!reply.bytes) {
-            vm.callFunction(
-              settle,
-              undefinedHandle,
-              vm.newNumber(reply.id),
-              vm.getTrue(),
-              metadata,
-            );
-            return;
-          }
-          const result = vm.newObject();
-          result.setProp("metadata", metadata);
-          result.setProp("bytes", vm.newArrayBuffer(reply.bytes));
-          vm.callFunction(settle, undefinedHandle, vm.newNumber(reply.id), vm.getTrue(), result);
-        });
-      } catch (error) {
-        const normalized = normalizeVmError(error);
-        dispose();
-        return { status: "failed", error: normalized };
-      }
-      const settled = await drainStep();
-      if (settled) {
-        return settled;
-      }
-    }
-    return finishDrain();
-  }
-
   function park(): ParkedVm {
     try {
-      // Release session-owned handles before snapshotting: undefinedHandle is
-      // never exported, and restored VMs already keep their exported boxes in memory.
-      disposeUndefined();
-      if (restored) {
-        disposeHandles();
+      // The original exported boxes must stay live in the image. Imports
+      // duplicate them, so release only those duplicates before snapshotting.
+      undefinedHandle.dispose();
+      if (tokens) {
+        main.dispose();
+        settle.dispose();
       }
+      const roots = tokens ?? { main: vm.exportHandle(main), settle: vm.exportHandle(settle) };
       vm.runGC();
       const raw = vm.snapshot();
       const packed = zstdCompressSync(raw.memory, {
         params: { [zlibConstants.ZSTD_c_compressionLevel]: 1 },
       });
       const compressed = packed.byteLength < raw.memory.byteLength;
-      const snapshot: ParkedSnapshot = {
-        ...raw,
-        memory: compressed ? ownBuffer(packed) : ownBuffer(raw.memory),
-      };
       return {
-        snapshot,
+        snapshot: { ...raw, memory: new Uint8Array(compressed ? packed : raw.memory) },
         compressed,
-        mainToken,
-        settleToken,
+        tokens: roots,
         memoryLimit,
-        pendingBytes: Array.from(pending.entries()),
+        pendingBytes: Array.from(bindings.pending),
       };
     } finally {
-      dispose();
+      vm.dispose();
     }
   }
 
-  return { drain, deliver, park, dispose };
+  return { advance, park, dispose: () => vm.dispose() };
 }
 
-export async function startVm(
-  wasm: WebAssembly.Module,
+function bootstrapGuest(
+  vm: QuickJS,
   program: Program,
   names: ReadonlyArray<string>,
+  undefinedHandle: JSValueHandle,
+  bindings: ReturnType<typeof makeBindings>,
+) {
+  // Bootstrap can run guest code synchronously. As for pending jobs, keep
+  // individual handles scoped without installing a VM-wide handle scope.
+  using bootstrapFn = vm.evalCode(bootstrap);
+  using code = vm.newString(program.code);
+  using input = vm.newString(JSON.stringify(program.input ?? null));
+  using globals = vm.newString(JSON.stringify(names));
+  using call = vm.newFunction("call", bindings.call);
+  using output = vm.newFunction("output", bindings.output);
+  using handles = vm.callFunction(bootstrapFn, undefinedHandle, code, input, globals, call, output);
+  return { main: handles.getProp("main"), settle: handles.getProp("settle") };
+}
+
+type Source = { program: Program; names: ReadonlyArray<string> } | { parked: ParkedVm };
+
+export async function openVm(
+  wasm: WebAssembly.Module,
+  source: Source,
   host: VmHost,
 ): Promise<VmSession> {
-  const memoryLimit = program.memoryLimit ?? defaultMemoryLimit;
-  const vm = await QuickJS.create({
+  const parked = "parked" in source ? source.parked : undefined;
+  const memoryLimit =
+    ("program" in source ? source.program : source.parked).memoryLimit ?? defaultMemoryLimit;
+  const options = {
     wasm,
     memoryLimit,
     maxStackSize: MAX_STACK_SIZE,
     interruptHandler: host.interrupted,
-  });
-  const pending = new Map<number, number>();
-  const state: PendingState = { bytes: 0 };
-  // Allocate one reusable undefined handle outside per-turn scopes so host callbacks
-  // never accumulate handles during long turns and park() can dispose it before snapshotting.
-  const undefinedHandle = vm.getUndefined();
+  };
+  const vm = parked
+    ? await QuickJS.restore(
+        {
+          ...parked.snapshot,
+          memory: parked.compressed
+            ? new Uint8Array(zstdDecompressSync(parked.snapshot.memory))
+            : parked.snapshot.memory,
+        },
+        options,
+      )
+    : await QuickJS.create(options);
   try {
-    // Use explicit per-handle disposal rather than vm.withScope() so guest code
-    // executing synchronously during bootstrap runs with no active handle scope.
-    using bootstrapFn = vm.evalCode(bootstrap);
-    using codeHandle = vm.newString(program.code);
-    using inputHandle = vm.newString(JSON.stringify(program.input ?? null));
-    using namesHandle = vm.newString(JSON.stringify(names));
-    using call = vm.newFunction("call", makeCallHandler(undefinedHandle, pending, state, host));
-    using output = vm.newFunction("output", makeOutputHandler(undefinedHandle, host));
-    using handles = vm.callFunction(
-      bootstrapFn,
-      undefinedHandle,
-      codeHandle,
-      inputHandle,
-      namesHandle,
-      call,
-      output,
-    );
-    const main = handles.getProp("main");
-    const settle = handles.getProp("settle");
-    const mainToken = vm.exportHandle(main);
-    const settleToken = vm.exportHandle(settle);
-    return makeSession({
-      vm,
-      main,
-      settle,
-      undefinedHandle,
-      mainToken,
-      settleToken,
-      memoryLimit,
-      pending,
-      state,
-      host,
-      restored: false,
-    });
+    // All callbacks borrow one handle for this residency, outside any scope.
+    const undefinedHandle = vm.getUndefined();
+    const bindings = makeBindings(host, undefinedHandle, parked?.pendingBytes);
+    const init = { vm, host, undefinedHandle, memoryLimit, bindings };
+    if ("program" in source) {
+      const handles = bootstrapGuest(vm, source.program, source.names, undefinedHandle, bindings);
+      return makeSession({ ...init, ...handles });
+    }
+    vm.registerHostCallback("call", bindings.call);
+    vm.registerHostCallback("output", bindings.output);
+    const { tokens } = source.parked;
+    const main = vm.importHandle(tokens.main);
+    const settle = vm.importHandle(tokens.settle);
+    return makeSession({ ...init, main, settle, tokens });
   } catch (error) {
     const normalized = normalizeVmError(error);
-    undefinedHandle.dispose();
-    vm.dispose();
-    throw normalized;
-  }
-}
-
-export async function restoreVm(
-  wasm: WebAssembly.Module,
-  parked: ParkedVm,
-  host: VmHost,
-): Promise<VmSession> {
-  const memory = parked.compressed
-    ? ownBuffer(zstdDecompressSync(parked.snapshot.memory))
-    : parked.snapshot.memory;
-  const vm = await QuickJS.restore(
-    { ...parked.snapshot, memory },
-    {
-      wasm,
-      memoryLimit: parked.memoryLimit,
-      maxStackSize: MAX_STACK_SIZE,
-      interruptHandler: host.interrupted,
-    },
-  );
-  const pending = new Map<number, number>(parked.pendingBytes);
-  const state: PendingState = { bytes: 0 };
-  for (const bytes of pending.values()) {
-    state.bytes += bytes;
-  }
-  const undefinedHandle = vm.getUndefined();
-  try {
-    vm.registerHostCallback("call", makeCallHandler(undefinedHandle, pending, state, host));
-    vm.registerHostCallback("output", makeOutputHandler(undefinedHandle, host));
-    const main = vm.importHandle(parked.mainToken);
-    const settle = vm.importHandle(parked.settleToken);
-    return makeSession({
-      vm,
-      main,
-      settle,
-      undefinedHandle,
-      mainToken: parked.mainToken,
-      settleToken: parked.settleToken,
-      memoryLimit: parked.memoryLimit,
-      pending,
-      state,
-      host,
-      restored: true,
-    });
-  } catch (error) {
-    const normalized = normalizeVmError(error);
-    undefinedHandle.dispose();
     vm.dispose();
     throw normalized;
   }

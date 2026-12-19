@@ -1,6 +1,8 @@
 import type { Schema } from "effect";
 import type { Call, ParkedVm, Program, Reply } from "./vm.js";
 
+export type OwnedReply = Reply<Uint8Array<ArrayBuffer>>;
+
 export const notificationBytes = 32 * 1024;
 export const outputCredits = 16;
 
@@ -13,8 +15,8 @@ export interface WorkerBootstrap {
 
 export type HostCommand =
   | { type: "start"; turnId: number; program: Program; names: Array<string> }
-  | { type: "restore"; turnId: number; parked: ParkedVm; replies: Array<Reply> }
-  | { type: "deliver"; turnId: number; replies: Array<Reply> }
+  | { type: "restore"; turnId: number; parked: ParkedVm; replies: Array<OwnedReply> }
+  | { type: "deliver"; turnId: number; replies: Array<OwnedReply> }
   | { type: "evict" }
   | { type: "drop" };
 
@@ -31,3 +33,39 @@ export type WorkerMessage =
   | { type: "cancelled"; turnId: number }
   | { type: "parked"; parked: ParkedVm }
   | { type: "dropped" };
+
+type Slots = WorkerBootstrap["slots"];
+
+export function interrupt(slots: Slots, turnId: number) {
+  Atomics.store(slots, 1, turnId);
+  Atomics.store(slots, 0, -1);
+  Atomics.notify(slots, 0);
+}
+
+// A single worker spends credits. Only the worker may wait.
+export function reserveCredit(slots: Slots) {
+  for (;;) {
+    const available = Atomics.load(slots, 0);
+    if (available < 0) {
+      throw new Error("Interrupted");
+    }
+    if (available === 0) {
+      Atomics.wait(slots, 0, 0);
+    } else if (Atomics.compareExchange(slots, 0, available, available - 1) === available) {
+      return;
+    }
+  }
+}
+
+export function releaseCredit(slots: Slots) {
+  for (;;) {
+    const available = Atomics.load(slots, 0);
+    if (available < 0) {
+      return;
+    }
+    if (Atomics.compareExchange(slots, 0, available, available + 1) === available) {
+      Atomics.notify(slots, 0, 1);
+      return;
+    }
+  }
+}

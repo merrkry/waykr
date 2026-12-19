@@ -5,14 +5,8 @@ import { asInputError } from "../execution/history.js";
 import type { History } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
-import { prepareProgram } from "./pool.js";
-import type {
-  ExecutionHandle,
-  ExecutionMessage,
-  PoolPriority,
-  PreparedProgram,
-  QuickJSPool,
-} from "./pool.js";
+import type { ExecutionHandle, ExecutionMessage, QuickJSPool } from "./pool.js";
+import type { PoolPriority } from "./scheduler.js";
 import type { Call, Program, Reply } from "./vm.js";
 
 export const inlineBytes = 1024 * 1024;
@@ -80,42 +74,19 @@ function makeOffer(inbox: Queue.Queue<ExecutionMessage>) {
   };
 }
 
-// Keep acquisition separate from the long-lived message loop and top-level so
-// neither the loop frame nor the release finalizer retains the prepared input.
-function acquireExecution(
-  pool: QuickJSPool,
-  prepared: PreparedProgram,
-  names: Array<string>,
-  priority: PoolPriority,
-) {
-  let pending: PreparedProgram | undefined = prepared;
-  return Effect.flatMap(Queue.unbounded<ExecutionMessage>(), (inbox) => {
-    const offer = makeOffer(inbox);
-    return Effect.map(
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const next = pending;
-          pending = undefined;
-          if (!next) {
-            throw new Error("QuickJS program already submitted");
-          }
-          return pool.submit(next, names, offer, priority);
-        }),
-        cancelExecution,
-      ),
-      (handle) => ({ inbox, handle }),
-    );
-  });
-}
-
-const consumeMessages = Effect.fnUntraced(function* (
-  inbox: Queue.Queue<ExecutionMessage>,
-  handle: ExecutionHandle,
+// Keep the long-lived fiber outside the preparation closure, which owns the caller's input.
+const runProgram = Effect.fnUntraced(function* (
+  submit: ReturnType<QuickJSPool["prepare"]>,
   bindings: Bindings,
   output: History,
   notify: (id: number, message: string) => void,
   id: number,
 ) {
+  const inbox = yield* Queue.unbounded<ExecutionMessage>();
+  const handle = yield* Effect.acquireRelease(
+    Effect.sync(() => submit(makeOffer(inbox))),
+    cancelExecution,
+  );
   for (;;) {
     const message = yield* Queue.take(inbox);
     switch (message.type) {
@@ -157,21 +128,6 @@ const consumeMessages = Effect.fnUntraced(function* (
   }
 });
 
-function makeRun(
-  pool: QuickJSPool,
-  prepared: PreparedProgram,
-  bindings: Bindings,
-  output: History,
-  notify: (id: number, message: string) => void,
-  id: number,
-  priority: PoolPriority,
-) {
-  return Effect.flatMap(
-    acquireExecution(pool, prepared, Object.keys(bindings), priority),
-    ({ inbox, handle }) => consumeMessages(inbox, handle, bindings, output, notify, id),
-  );
-}
-
 export function quickjs(
   pool: QuickJSPool,
   program: Program,
@@ -180,20 +136,18 @@ export function quickjs(
   priority: PoolPriority = "normal",
 ): Prepare<QuickJSExecution> {
   return (open, id) => {
-    // Capture caller-owned program inputs once synchronously before async startup or queueing.
-    let prepared: PreparedProgram | undefined;
-    let snapshotError: Error | undefined;
-    try {
-      prepared = prepareProgram(program);
-    } catch (error) {
-      snapshotError = error instanceof Error ? error : new Error(String(error));
-    }
     const bindings = bind(id);
     const output = open();
-    const run =
-      snapshotError || !prepared
-        ? Effect.fail(snapshotError ?? new Error("Invalid QuickJS program"))
-        : makeRun(pool, prepared, bindings, output, notify, id, priority);
-    return { execution: { kind: "quickjs", output }, run };
+    const execution = { kind: "quickjs" as const, output };
+    try {
+      const submit = pool.prepare(program, Object.keys(bindings), priority);
+      const run = runProgram(submit, bindings, output, notify, id);
+      return { execution, run };
+    } catch (error) {
+      return {
+        execution,
+        run: Effect.fail(error instanceof Error ? error : new Error(String(error))),
+      };
+    }
   };
 }
