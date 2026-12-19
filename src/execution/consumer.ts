@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import type { Schema } from "effect";
 import { invalid } from "./history.js";
 import type { History } from "./history.js";
@@ -9,41 +10,74 @@ export interface NextOptions {
   maxBytes?: number;
 }
 
-export interface Update {
-  chunk: string;
-  omittedBytes: number;
-  eof: boolean;
-  reference?: Schema.JsonObject;
-  lossy?: true;
+export type ContentPart =
+  | { type: "text"; text: string; lossy?: true }
+  | { type: "reference"; reference: Schema.JsonObject };
+
+// A replacement character can occupy a different number of bytes from its
+// input. Count the original bytes, leaving any unfinished suffix for later.
+function decode(data: Uint8Array, end: boolean) {
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const text = decoder.decode(data, { stream: !end });
+  let used = data.length;
+  if (!end && decoder.decode()) {
+    // Flushing emitted a replacement for an incomplete character.
+    do {
+      used--;
+    } while (((data[used] ?? 0) & 0xc0) === 0x80);
+  }
+  const lossy = text.includes("\uFFFD") && !isUtf8(data.subarray(0, used));
+  return { text, used, lossy };
 }
 
-// The byte after the last complete UTF-8 character is the next cursor.
-// Leave unfinished characters in the history so a later call can decode them.
-function update(output: Output, offset: number, maxBytes: number) {
+// Read a prefix without moving any reader. The budget counts retained bytes,
+// including each encoded reference. The renderer can request just one part
+// when it needs to decide whether to accept that part before reading further.
+export function readContent(output: Output, offset: number, maxBytes: number, maxParts = 256) {
   const { start, bytes, eof } = output.info();
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset > bytes ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    !Number.isSafeInteger(maxParts) ||
+    maxParts < 1
+  ) {
+    throw invalid("Invalid content range");
+  }
   const from = Math.max(start, offset);
-  const { data, next, reference } = output.readPage(from, maxBytes);
-  const end = eof && next === bytes;
-  const item: Update = { chunk: "", omittedBytes: from - offset, eof: end };
-  if (reference) {
-    item.reference = reference;
-    return { item, next };
+  const parts: Array<ContentPart> = [];
+  let next = from;
+  while (next < bytes && parts.length < maxParts) {
+    const remaining = maxBytes - (next - from);
+    if (!remaining) {
+      break;
+    }
+    const page = output.readPage(next, remaining, parts.length > 0);
+    if (page.reference) {
+      parts.push({ type: "reference", reference: page.reference });
+      next = page.next;
+      continue;
+    }
+    if (!page.data.length) {
+      break;
+    }
+    // A short text page before a reference also ends the UTF-8 sequence.
+    const end = page.next === bytes ? eof : page.data.length < remaining;
+    const { text, used, lossy } = decode(page.data, end);
+    if (text) {
+      parts.push({ type: "text", text, ...(lossy && { lossy: true as const }) });
+    }
+    next += used;
+    if (used < page.data.length) {
+      if (!parts.length && page.data.length === remaining) {
+        throw invalid("Increase maxBytes to fit a UTF-8 character");
+      }
+      break;
+    }
   }
-  try {
-    item.chunk = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data, {
-      stream: !end,
-    });
-  } catch {
-    // Binary process output is available in full through a byte reader.
-    item.chunk = new TextDecoder("utf-8", { ignoreBOM: true }).decode(data);
-    item.lossy = true;
-    return { item, next };
-  }
-  const consumed = Buffer.byteLength(item.chunk);
-  if (!consumed && data.length === maxBytes) {
-    throw invalid("Increase maxBytes to fit a UTF-8 character");
-  }
-  return { item, next: from + consumed };
+  return { parts, omittedBytes: from - offset, next, eof: eof && next === bytes };
 }
 
 export function makeOutputConsumer() {
@@ -51,9 +85,9 @@ export function makeOutputConsumer() {
   const positions = new WeakMap<Output, number>();
   return function peek(output: Output, maxBytes: number) {
     const offset = positions.get(output) ?? 0;
-    const { item, next } = update(output, offset, maxBytes);
+    const { parts, next, omittedBytes, eof } = readContent(output, offset, maxBytes, 1);
     // Rendering a reference may suspend. Only one concurrent observation
-    // can claim the page, and a deferred image stays at the same position.
+    // can claim the part, and a deferred image stays at the same position.
     function commit() {
       if ((positions.get(output) ?? 0) !== offset) {
         return false;
@@ -61,6 +95,12 @@ export function makeOutputConsumer() {
       positions.set(output, next);
       return true;
     }
-    return { item, commit, more: next > offset && next < output.info().bytes };
+    return {
+      part: parts[0],
+      omittedBytes,
+      eof,
+      commit,
+      more: next > offset && next < output.info().bytes,
+    };
   };
 }
