@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { Schema } from "effect";
 
+const legacy = process.env["WAYKR_LEGACY"];
 const label = process.env["WAYKR_SERVER"];
 const log = (event: string) => appendFileSync(label + ".log", event + "\n");
 const hint = { ttlMs: 60_000, cacheScope: "private" };
@@ -17,16 +18,19 @@ const decode = Schema.decodeUnknownSync(
     Schema.Struct({
       id: Schema.optionalKey(Schema.Number),
       method: Schema.String,
-      params: Schema.Struct({
-        cursor: Schema.optionalKey(Schema.String),
-        name: Schema.optionalKey(Schema.String),
-        arguments: Schema.optionalKey(Schema.JsonObject),
-        _meta: Schema.optionalKey(
-          Schema.Struct({
-            "io.modelcontextprotocol/protocolVersion": Schema.String,
-          }),
-        ),
-      }),
+      params: Schema.optionalKey(
+        Schema.Struct({
+          protocolVersion: Schema.optionalKey(Schema.String),
+          cursor: Schema.optionalKey(Schema.String),
+          name: Schema.optionalKey(Schema.String),
+          arguments: Schema.optionalKey(Schema.JsonObject),
+          _meta: Schema.optionalKey(
+            Schema.Struct({
+              "io.modelcontextprotocol/protocolVersion": Schema.String,
+            }),
+          ),
+        }),
+      ),
     }),
   ),
 );
@@ -36,11 +40,23 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (id === undefined || label === "slow") {
     continue;
   }
+  if (!params) {
+    throw new Error("Expected MCP parameters");
+  }
   let result;
-  if (params._meta?.["io.modelcontextprotocol/protocolVersion"] !== "2026-07-28") {
+  if (!legacy && params._meta?.["io.modelcontextprotocol/protocolVersion"] !== "2026-07-28") {
     throw new Error("Missing MCP protocol version");
   }
-  if (method === "server/discover") {
+  if (method === "initialize" && legacy) {
+    if (params.protocolVersion !== legacy) {
+      throw new Error("Unexpected protocol");
+    }
+    result = {
+      protocolVersion: label === "mismatch" ? "2025-03-26" : legacy,
+      capabilities: { tools: {} },
+      serverInfo: { name: label, version: "1" },
+    };
+  } else if (method === "server/discover") {
     result = {
       ...hint,
       supportedVersions: ["2026-07-28"],

@@ -26,6 +26,11 @@ const scenario = Effect.gen(function* () {
     env: { WAYKR_SERVER: "calls" },
     description: "Test tools",
   };
+  const legacy = (name: string, protocolVersion: "2025-11-25" | "2025-06-18") => ({
+    ...server,
+    protocolVersion,
+    env: { WAYKR_SERVER: name, WAYKR_LEGACY: protocolVersion },
+  });
   const log = fs.readFileString(dir + "/calls.log");
   const calls = Effect.map(log, (text) => text.split("tools/call").length - 1);
   yield* Effect.scoped(
@@ -35,6 +40,9 @@ const scenario = Effect.gen(function* () {
         models,
         mcpServers: {
           live: server,
+          nov: legacy("nov", "2025-11-25"),
+          jun: legacy("jun", "2025-06-18"),
+          mismatch: legacy("mismatch", "2025-11-25"),
           "git.hub": { ...server, env: { WAYKR_SERVER: "other" } },
           then: { ...server, timeoutMs: 1500, env: { WAYKR_SERVER: "reserved" } },
         },
@@ -53,6 +61,17 @@ const scenario = Effect.gen(function* () {
         ["{}", "undefined", "undefined", "undefined", [true, true, true, true, true]],
       );
       assert.equal(yield* calls, 0);
+      for (const name of ["nov", "jun"]) {
+        yield* check(`return (await mcp.${name}.bash({query:"ok"})).structuredContent`, {
+          name: "bash",
+          query: "ok",
+          server: name,
+        });
+      }
+      yield* check(
+        'return (await api("mcp.mismatch")).error',
+        "MCP discovery failed: UnsupportedError",
+      );
       yield* check('return mcp.live.echo({query:"failure"})', {
         isError: true,
         content: [
@@ -153,6 +172,13 @@ const scenario = Effect.gen(function* () {
   );
   assert.match(yield* log, /notifications\/cancelled\nclosed\n$/);
   assert.match(yield* fs.readFileString(dir + "/reserved.log"), /notifications\/cancelled/);
+  for (const name of ["nov", "jun"]) {
+    assert.equal(
+      yield* fs.readFileString(dir + "/" + name + ".log"),
+      "initialize\nnotifications/initialized\ntools/list\ntools/list\ntools/call\nclosed\n",
+    );
+  }
+  assert.equal(yield* fs.readFileString(dir + "/mismatch.log"), "initialize\nclosed\n");
 });
 await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
 console.log(process.versions.bun ? "bun" : "node");

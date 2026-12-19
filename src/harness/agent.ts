@@ -5,7 +5,7 @@ import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Predicate } from "effect";
 import { discoveryGuide, summary as mcpSummary } from "../mcp/discovery.js";
 import { makeRegistry } from "../mcp/registry.js";
-import type { McpServer } from "../mcp/registry.js";
+import type { McpServer } from "../mcp/client.js";
 import { makeLocalEnvironment } from "../environment.js";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
@@ -31,7 +31,7 @@ export interface AgentConfig extends Provider {
   systemPrompt?: string;
   sessionId?: string;
   limits?: Limits;
-  /** Trusted MCP stdio servers keyed by exact, case-sensitive aliases. */
+  /** Trusted stdio or Streamable HTTP MCP servers keyed by exact, case-sensitive aliases. */
   mcpServers?: Readonly<Record<string, McpServer>>;
 }
 

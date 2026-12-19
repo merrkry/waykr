@@ -18,7 +18,7 @@ const faux = fauxProvider({ models: [{ id: "mcp" }] });
 const models = createModels();
 models.setProvider(faux.provider);
 const options = { model: faux.getModel(), models };
-const server = (name: string): McpServer => ({
+const server = (name: string): Extract<McpServer, { transport: "stdio" }> => ({
   transport: "stdio",
   executable: "node",
   args: [fileURLToPath(new URL("./mcp-server.js", import.meta.url))],
