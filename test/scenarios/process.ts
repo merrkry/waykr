@@ -6,6 +6,12 @@ import { makeRuntime } from "../../src/runtime.js";
 import { bytes, json } from "../../src/execution/result.js";
 import { ExecutionExpired, ResultExpired } from "../../src/execution/supervisor.js";
 
+const output = (id: number, stream: "stdout" | "stderr" | "combined" = "stdout") => ({
+  type: "output" as const,
+  id,
+  stream,
+});
+
 const scenario = Effect.gen(function* () {
   const runtime = yield* makeRuntime();
   const raw = yield* runtime.spawn({ executable: "printf", args: ["%s", "$HOME; echo literal"] });
@@ -38,7 +44,12 @@ const scenario = Effect.gen(function* () {
 
   const sh = processTools(runtime);
   const run = Effect.fnUntraced(function* (...args: Parameters<typeof sh.start>) {
-    return yield* sh.initial(yield* sh.start(...args), 3000);
+    const id = yield* sh.start(...args);
+    yield* runtime.result(id);
+    return id;
+  });
+  const stdoutText = Effect.fnUntraced(function* (id: number) {
+    return yield* (yield* runtime.source(output(id))).pipe(Stream.decodeText(), Stream.mkString);
   });
   const stream = Effect.fnUntraced(function* (id: number) {
     const p = yield* runtime.execution(id);
@@ -47,16 +58,18 @@ const scenario = Effect.gen(function* () {
   });
 
   const direct = yield* run("cat; printf err >&2; exit 7", { stdin: "open" });
-  assert.equal(direct.status, "succeeded");
-  assert.ok("exitCode" in direct && direct.exitCode === 7);
-  assert.equal(new TextDecoder().decode((yield* sh.read(direct.stdout)).data), "open");
-  assert.equal(new TextDecoder().decode((yield* sh.read(direct.stderr)).data), "err");
-  assert.equal((yield* run("cat")).output, "");
+  assert.deepEqual(yield* runtime.result(direct), {
+    status: "succeeded",
+    value: json({ exitCode: 7 }),
+  });
+  assert.equal(new TextDecoder().decode((yield* sh.read(output(direct))).data), "open");
+  assert.equal(new TextDecoder().decode((yield* sh.read(output(direct, "stderr"))).data), "err");
+  assert.equal(yield* stdoutText(yield* run("cat")), "");
   const missing = yield* run("cat", { cwd: "/dev/null/missing" });
-  assert.equal(missing.status, "failed");
+  assert.equal((yield* runtime.result(missing)).status, "failed");
 
   const id = yield* sh.start("printf ready; cat", { stdin: { type: "interactive" } });
-  const { stdout } = yield* sh.initial(id, 0);
+  const stdout = output(id);
   const ready = yield* stream(id);
   assert.equal(ready, "ready");
   const pending = yield* runtime.observe(id, { waitMs: 5, maxBytes: 2 });
@@ -65,50 +78,58 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* runtime.list()).find((item) => item.id === id)?.status, "running");
   assert.match(String(yield* Effect.flip(sh.write(id, "a".repeat(65_537)))), /65536/);
   const frozen = yield* sh.snapshot(stdout);
-  assert.equal((yield* run("cat", { stdin: frozen })).output, "ready");
+  assert.equal(yield* stdoutText(yield* run("cat", { stdin: frozen })), "ready");
   const follower = yield* sh.start("cat", { stdin: stdout });
   yield* sh.write(id, "!");
   yield* sh.close(id);
   assert.match(String(yield* Effect.flip(sh.write(id, "?"))), /closed/);
-  assert.equal((yield* sh.initial(follower, 3000)).output, "ready!");
-  assert.equal((yield* run("cat", { stdin: stdout })).output, "ready!");
-  assert.equal((yield* run("cat", { stdin: frozen })).output, "ready");
+  assert.equal(yield* stdoutText(follower), "ready!");
+  assert.equal(yield* stdoutText(yield* run("cat", { stdin: stdout })), "ready!");
+  assert.equal(yield* stdoutText(yield* run("cat", { stdin: frozen })), "ready");
 
   const tooLarge = yield* Effect.flip(sh.start("cat", { stdin: "x".repeat(1024 * 1024 + 1) }));
   assert.match(String(tooLarge), /Inline stdin exceeds/);
   const cap = 1024 * 1024;
   const full = yield* run(`head -c ${cap} /dev/zero`);
-  assert.equal(full.output?.length, cap);
-  assert.equal((yield* run("wc -c", { stdin: full.stdout })).output?.trim(), String(cap));
+  assert.equal((yield* stdoutText(full)).length, cap);
+  assert.equal(
+    (yield* stdoutText(yield* run("wc -c", { stdin: output(full) }))).trim(),
+    String(cap),
+  );
   const long = yield* run(`head -c ${cap + 1} /dev/zero; head -c ${cap + 1} /dev/zero >&2`);
-  assert.equal(long.output, undefined);
-  assert.ok(long.preview && long.preview.length < cap);
-  assert.equal(long.omittedBytes, long.combined.start);
-  for (const channel of [long.stdout, long.stderr, long.combined]) {
-    assert.ok(channel.byteLength - channel.start <= cap);
-    assert.ok(channel.start > 0);
+  const page = yield* runtime.content(long, 0, { maxBytes: 4096 });
+  assert.equal(page.next - page.omittedBytes, 4096);
+  assert.equal(page.omittedBytes, (yield* runtime.output(output(long, "combined"))).start);
+  for (const channel of [output(long), output(long, "stderr"), output(long, "combined")]) {
+    const { until, start } = yield* runtime.output(channel);
+    assert.ok(until - start <= cap);
+    assert.ok(start > 0);
     assert.equal((yield* Effect.flip(sh.read(channel))).name, "OutputExpired");
     assert.match(String(yield* Effect.flip(sh.start("cat", { stdin: channel }))), /expired/);
   }
 
-  const limited = processTools(yield* makeRuntime({ limits: { historyBytes: 32_768 } }));
+  const small = yield* makeRuntime({ limits: { historyBytes: 32_768 } });
+  const limited = processTools(small);
   const bigId = yield* limited.start("head -c 100000 /dev/zero");
-  const big = yield* limited.initial(bigId, 3000);
-  assert.ok("stdout" in big && big.stdout.start > 0);
-  assert.equal((yield* Effect.flip(limited.read(big.stdout))).name, "OutputExpired");
-  assert.match(String(yield* Effect.flip(limited.start("cat", { stdin: big.stdout }))), /expired/);
+  yield* small.result(bigId);
+  assert.ok((yield* small.output(output(bigId))).start > 0);
+  assert.equal((yield* Effect.flip(limited.read(output(bigId)))).name, "OutputExpired");
+  assert.match(
+    String(yield* Effect.flip(limited.start("cat", { stdin: output(bigId) }))),
+    /expired/,
+  );
 
   const stopped = yield* sh.start("cat", { stdin: { type: "interactive" } });
-  yield* sh.cancel(stopped);
-  const stoppedResult = yield* sh.initial(stopped, 3000);
+  yield* runtime.cancel(stopped);
+  const stoppedResult = yield* runtime.result(stopped);
   assert.equal(stoppedResult.status, "cancelled");
-  assert.equal(stoppedResult.stdout.eof, true);
+  assert.equal((yield* sh.read(output(stopped))).eof, true);
   assert.match(String(yield* Effect.flip(sh.write(stopped, "late"))), /closed/);
 
   const active = yield* sh.start("echo $$; exec cat", { stdin: { type: "interactive" } });
   const pid = Number(yield* stream(active));
-  yield* sh.cancel(active);
-  assert.equal((yield* sh.initial(active, 3000)).status, "cancelled");
+  yield* runtime.cancel(active);
+  assert.equal((yield* runtime.result(active)).status, "cancelled");
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   assert.match(String(yield* Effect.flip(sh.write(active, "late"))), /closed/);
   const orphan = yield* sh.start("echo $$; exec cat", { stdin: { type: "interactive" } });

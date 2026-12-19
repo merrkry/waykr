@@ -105,7 +105,9 @@ const scenario = Effect.gen(function* () {
         value: json(filtered),
       });
     }
-    assert.equal((yield* runtime.next(join)).chunk, `matched ${expected.length} issues\n`);
+    assert.deepEqual((yield* runtime.content(join, 0)).parts, [
+      { type: "text", text: `matched ${expected.length} issues\n` },
+    ]);
     assert.equal((yield* log).split("tools/call").length - 1, 1);
     const processes = (yield* runtime.list()).filter((x) => x.kind === "process");
     assert.deepEqual(

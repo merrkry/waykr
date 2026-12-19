@@ -21,7 +21,8 @@ const scenario = Effect.gen(function* () {
     yield* run(`
     const p = await spawn({runtime:"process", executable:"cat", stdin:{type:"interactive"}})
     await write(p.id, "[1")
-    const first = await p.next()
+    const reader = p.content.reader()
+    const first = await reader.read()
     const prefix = await snapshot(p.stdout)
     const pending = p.stdout.json()
     const partial = await prefix.json().catch(e => e.name)
@@ -29,8 +30,8 @@ const scenario = Effect.gen(function* () {
     await close(p.id)
     const parsed = await pending
     await p.result()
-    return [first.chunk, await prefix.text(), partial, parsed, await p.combined.text(),
-      await p.stderr.text(), (await p.next()).chunk, await p.stdout.json()]
+    return [first.parts[0].text, await prefix.text(), partial, parsed, await p.combined.text(),
+      await p.stderr.text(), (await reader.read()).parts[0].text, await p.stdout.json()]
   `),
     ["[1", "[1", "SyntaxError", [1, 2], "[1,2]", "", ",2]", [1, 2]],
   );
@@ -38,7 +39,8 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* run(`
     const p = await bash("printf 中")
-    return [p.stdout.byteLength, [...await p.stdout.bytes()], await p.combined.text()]
+    const bytes = await p.stdout.bytes()
+    return [bytes.length, [...bytes], await p.combined.text()]
   `),
     [3, [228, 184, 173], "中"],
   );

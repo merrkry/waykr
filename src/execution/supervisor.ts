@@ -2,8 +2,8 @@ import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope } from "eff
 import type { Fiber } from "effect";
 import { makeAdmission } from "./admission.js";
 import type { Admission, CapacityPressure } from "./admission.js";
-import { makeOutputConsumer } from "./consumer.js";
-import type { Output, NextOptions } from "./consumer.js";
+import { readContent } from "./consumer.js";
+import type { Output, ReadOptions } from "./consumer.js";
 import { asInputError, makeHistory } from "./history.js";
 import type { History } from "./history.js";
 import { storeResult } from "./result.js";
@@ -316,76 +316,48 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return { ...summary(entry), output: { start, ...page, eof: eof && page.next === bytes } };
     });
 
-    function makeConsumer() {
-      const read = makeOutputConsumer();
-      const page = (entry: Entry<B>, maxBytes: number) =>
-        Effect.try({
-          try: () => {
-            const { output } = entry.execution;
-            if (output) {
-              return read(output, maxBytes);
-            }
-            return {
-              part: undefined,
-              omittedBytes: 0,
-              eof: entry.state.status !== "running",
-              commit: () => true,
-              more: false,
-            };
-          },
-          catch: asInputError,
-        });
-      const peek = Effect.fnUntraced(function* (id: number, maxBytes: number) {
+    const content = Effect.fnUntraced(function* (
+      id: number,
+      offset: number,
+      { waitMs, maxBytes = 65_536 }: ReadOptions = {},
+    ) {
+      if (waitMs !== undefined && (!Number.isSafeInteger(waitMs) || waitMs < 0)) {
+        return yield* new Cause.IllegalArgumentError("Invalid content wait");
+      }
+      const deadline = waitMs === undefined ? undefined : (yield* Clock.currentTimeMillis) + waitMs;
+      for (;;) {
         const entry = yield* lookup(id);
-        const pending = yield* page(entry, maxBytes);
-        return { ...summary(entry), ...pending };
-      });
-      const next = Effect.fnUntraced(function* (
-        id: number,
-        { waitMs = 1000, maxBytes = 4096 }: NextOptions = {},
-      ) {
+        const { output } = entry.execution;
+        const seen = output?.info().bytes ?? 0;
+        const page = output
+          ? yield* Effect.try({
+              try: () => readContent(output, offset, maxBytes),
+              catch: asInputError,
+            })
+          : { parts: [], next: 0, omittedBytes: 0, eof: entry.state.status !== "running" };
         if (
-          !Number.isSafeInteger(waitMs) ||
-          waitMs < 0 ||
-          !Number.isSafeInteger(maxBytes) ||
-          maxBytes < 1
+          page.parts.length ||
+          page.omittedBytes ||
+          page.eof ||
+          entry.state.status !== "running"
         ) {
-          return yield* new Cause.IllegalArgumentError("Invalid next budget");
+          return page;
         }
-        const deadline = waitMs ? (yield* Clock.currentTimeMillis) + waitMs : 0;
-        while (true) {
-          const entry = yield* lookup(id);
-          const { output } = entry.execution;
-          const seen = output?.info().bytes ?? 0;
-          const { part, omittedBytes, eof, commit } = yield* page(entry, maxBytes);
-          if (!commit()) {
-            continue;
-          }
-          const state = {
-            ...summary(entry),
-            omittedBytes,
-            eof,
-            chunk: part?.type === "text" ? part.text : "",
-            ...(part?.type === "text" && part.lossy && { lossy: part.lossy }),
-            ...(part?.type === "reference" && { reference: part.reference }),
-          };
-          if (!waitMs || part || omittedBytes || eof || entry.state.status !== "running") {
-            return state;
-          }
-          // A competing reader may win the wakeup, or a UTF-8 character may
-          // span multiple writes. Both cases share the original deadline.
+        // A character may span several writes. Keep one deadline across all of them.
+        const ready = output
+          ? output.waitFor(seen)
+          : Effect.ignore(Deferred.await(entry.state.done));
+        if (deadline === undefined) {
+          yield* ready;
+        } else {
           const remaining = deadline - (yield* Clock.currentTimeMillis);
           if (remaining <= 0) {
-            return state;
+            return page;
           }
-          const ready = output
-            ? output.waitFor(seen)
-            : Effect.ignore(Deferred.await(entry.state.done));
           yield* Effect.timeoutOption(ready, remaining);
         }
-      });
-      return { next, peek };
-    }
+      }
+    });
 
     const result = Effect.fnUntraced(function* (id: number) {
       const { state } = yield* lookup(id);
@@ -420,8 +392,8 @@ export const makeSupervisor = <B extends Execution = Execution>(
     return {
       start,
       observe,
-      makeConsumer,
-      next: makeConsumer().next,
+      status: (id: number) => Effect.map(lookup(id), summary),
+      content,
       result,
       cancel,
       release,

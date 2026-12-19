@@ -172,7 +172,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
 const lookup = Effect.fnUntraced(function* () {
   const { faux, ...options } = provider();
   const harness = yield* makeHarness(options);
-  const code = `const child = await spawn({runtime: "quickjs", code: 'return api("Job.next()")'})
+  const code = `const child = await spawn({runtime: "quickjs", code: 'return api("Job.content")'})
     const [index, miss, help] = await Promise.all([api(), api("missing"), child.result()])
     return {child: child.id, index, miss, help}`;
   let context: Array<Message> = [];
@@ -183,7 +183,7 @@ const lookup = Effect.fnUntraced(function* () {
       return reply("ok");
     },
   ]);
-  yield* Effect.promise(() => harness.run("look up next"));
+  yield* Effect.promise(() => harness.run("look up content"));
   assert.deepEqual(
     context.map((message) => message.role),
     ["system", "user", "assistant", "toolResult"],
@@ -193,7 +193,7 @@ const lookup = Effect.fnUntraced(function* () {
   assert.notEqual(child, id);
   assert.match(index, /spawn/);
   assert.match(miss, /No matching/);
-  assert.match(help, /next\(options.*Promise<Update>/);
+  assert.match(help, /read\(options.*Promise<ContentChunk>/);
   assert.match(help, /omittedBytes/);
   assert.doesNotMatch(help, /declare function bash/);
 });
@@ -393,7 +393,11 @@ const scenario = Effect.gen(function* () {
   });
 
   faux.setResponses([
-    calls(exec('const job=await bash("printf abc; exit 7"); await job.next();return job')),
+    calls(
+      exec(
+        'const job=await bash("printf abc; exit 7"); await job.content.reader().read();return job',
+      ),
+    ),
     capture,
   ]);
   yield* prompt("run");
@@ -408,6 +412,49 @@ const scenario = Effect.gen(function* () {
   assert.equal(repeated.id, target.id);
   assert.equal(repeated.chunk, undefined);
   assert.equal(repeated.eof, true);
+
+  // The outer deadline covers the initial script and the process it returns.
+  faux.setResponses([
+    calls(exec('return bash("printf ready; cat", {stdin:{type:"interactive"}})', 500)),
+    capture,
+  ]);
+  yield* prompt("start interactive process");
+  const ready = blocks(requests.at(-1)!.slice(-1)).at(-1);
+  assert.equal(ready.kind, "process");
+  assert.equal(ready.status, "running");
+  assert.equal(ready.chunk, "ready");
+  assert.equal(ready.continueWith, `return execution(${ready.id})`);
+  faux.setResponses([calls(exec(ready.continueWith, 0)), capture]);
+  yield* prompt("poll without waiting");
+  const polling = blocks(requests.at(-1)!.slice(-1));
+  const poll = polling.at(-1);
+  assert.equal(poll.status, "running");
+  assert.equal(poll.chunk, undefined);
+  assert.ok(poll.continueWith);
+  // A zero wait can return before the polling script frees its slot.
+  assert.deepEqual(yield* h.runtime.result(polling[0].id), {
+    status: "succeeded",
+    value: { type: "execution", value: ready.id },
+  });
+  faux.setResponses([
+    calls(
+      exec(`
+    const p = execution(${ready.id})
+    await write(p.id,"done")
+    await close(p.id)
+    await p.result()
+    const page = await p.content.reader().read()
+    if (page.parts[0].text !== "readydone") throw Error("missing script output")
+    return p
+  `),
+    ),
+    capture,
+  ]);
+  yield* prompt("finish once");
+  const finished = blocks(requests.at(-1)!.slice(-1));
+  assert.equal(finished.at(-2).id, ready.id);
+  assert.equal(finished.at(-2).chunk, "done");
+  assert.deepEqual(finished.at(-1).result.value, { exitCode: 0 });
 
   faux.setResponses([calls(exec('return "x".repeat(20000)')), capture]);
   yield* prompt("large");

@@ -20,7 +20,11 @@ To use the full output in JavaScript, wait for the stream to close.
     const output = await p.combined.text()
     return {status: await p.result(), tail: output.slice(-2000)}
 
-await bash(command) waits up to one second by default. Its initial fields stay frozen, even after the command finishes. Return the handle itself to follow a running command.
+await bash(command) starts the command and gives you a handle immediately. To run commands in sequence, await completion explicitly.
+
+    const build = await bash("make")
+    if ((await build.result()).exitCode !== 0) return build
+    return bash("make test")
 
 ## Edit text files
 
@@ -47,10 +51,10 @@ Work continues when the wait ends. If work is running or output remains unread, 
 
 Use IDs from replies or await list(). Never infer a process ID from a script ID. Check kind before reading streams or cancelling work.
 
-- "quickjs" identifies the script, even while it waits for bash. Processes it started keep running if you cancel the script.
+- "quickjs" identifies the script, even while it waits for a process. Processes it started keep running if you cancel the script.
 - "process" identifies a command. Only processes have stdout, stderr and combined. To stop a command, call await execution(processId).cancel().
 
-execution(id) gives a handle with methods and no output field.
+Use await execution(id).status() to check one job immediately. In text(p) or nested JSON a handle contributes only {id}. For multiple commands, select the fields you need explicitly.
 
 ## Use an earlier result
 
@@ -75,7 +79,7 @@ A restored conversation can mention work from another supervisor. Check await li
 
 ## Work with a process
 
-For incremental reads in code, bash gives you the first chunk as p.chunk. For later updates use return await p.next() directly. The update only includes exitCode after a normal process exit.
+For incremental reads, keep a reader from job.content.reader(). Each reader starts at the beginning unless you pass a saved cursor. Reading in code leaves the model’s position unchanged. Check omittedBytes for expired output and eof for the end of the stream. A process can close its streams before it exits.
 
 spawn returns a handle as soon as the job starts. For a process, await p.result() gives {exitCode} or {signal}. A nonzero exit code is a normal result. Read retained output by process ID with await execution(id).stdout.text() or .json() up to 1 MiB.
 
@@ -88,13 +92,14 @@ To run Python without a shell, choose the interpreter in executable (for example
 
     return spawn({runtime: "process", executable: "python3", args: ["-"], stdin: "print(2 + 2)"})
 
-For interactive input, start the process with stdin open. Read live output with next() before sending EOF.
+For interactive input, start the process with stdin open. Read live output before sending EOF.
 
     const p = await spawn({runtime: "process", executable: "cat", stdin: {type: "interactive"}})
     await write(p.id, "hello\n")
-    const update = await p.next({waitMs: 1000})
+    const reader = p.content.reader()
+    const update = await reader.read({waitMs: 1000})
     await close(p.id)
-    return {chunk: update.chunk, status: await p.result()}`;
+    return {update, status: await p.result()}`;
 
 export function execDescription(raw: boolean) {
   const input = raw
@@ -111,7 +116,7 @@ If normal slots are full, use // @exec: {"management": true} on the first line. 
     "",
     "## Common API",
     "",
-    'Write JavaScript in exec. For details and examples, use return api("next") or return api() to list built-in names.',
+    'Write JavaScript in exec. For details and examples, use return api("content") or return api() to list built-in names.',
     "",
     "```ts",
     declarations,
