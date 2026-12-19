@@ -326,7 +326,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
               return read(output, maxBytes);
             }
             return {
-              item: { chunk: "", omittedBytes: 0, eof: entry.state.status !== "running" },
+              part: undefined,
+              omittedBytes: 0,
+              eof: entry.state.status !== "running",
               commit: () => true,
               more: false,
             };
@@ -355,19 +357,19 @@ export const makeSupervisor = <B extends Execution = Execution>(
           const entry = yield* lookup(id);
           const { output } = entry.execution;
           const seen = output?.info().bytes ?? 0;
-          const { item, commit } = yield* page(entry, maxBytes);
+          const { part, omittedBytes, eof, commit } = yield* page(entry, maxBytes);
           if (!commit()) {
             continue;
           }
-          const state = { ...summary(entry), ...item };
-          if (
-            !waitMs ||
-            item.chunk ||
-            item.reference ||
-            item.omittedBytes ||
-            item.eof ||
-            entry.state.status !== "running"
-          ) {
+          const state = {
+            ...summary(entry),
+            omittedBytes,
+            eof,
+            chunk: part?.type === "text" ? part.text : "",
+            ...(part?.type === "text" && part.lossy && { lossy: part.lossy }),
+            ...(part?.type === "reference" && { reference: part.reference }),
+          };
+          if (!waitMs || part || omittedBytes || eof || entry.state.status !== "running") {
             return state;
           }
           // A competing reader may win the wakeup, or a UTF-8 character may

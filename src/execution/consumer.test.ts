@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { Deferred, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
+import { readContent } from "./consumer.js";
+import { makeHistory } from "./history.js";
 import type { History } from "./history.js";
 import { json } from "./result.js";
 import { makeSupervisor, OutputExpired } from "./supervisor.js";
@@ -110,3 +112,71 @@ it.effect("wakes on cancellation even without an output channel", () =>
     expect(yield* Fiber.join(waiting)).toMatchObject({ status: "cancelled", chunk: "", eof: true });
   }),
 );
+
+it("reads ordered prefixes, deferring whole references and partial characters", () => {
+  const log = makeHistory()();
+  const reference = { type: "image", source: { type: "file", path: "图片.png" } };
+  const n = Buffer.byteLength(JSON.stringify(reference));
+  log.append(Buffer.from("before"));
+  log.appendRecord(reference);
+  log.append(Buffer.from("中!"));
+  log.end();
+
+  const first = readContent(log, 0, 6 + n - 1);
+  expect(first).toEqual({
+    parts: [{ type: "text", text: "before" }],
+    next: 6,
+    omittedBytes: 0,
+    eof: false,
+  });
+  expect(() => readContent(log, first.next, n - 1)).toThrow(/maxBytes/);
+  const second = readContent(log, first.next, n + 2);
+  expect(second.parts).toEqual([{ type: "reference", reference }]);
+  expect(second.next).toBe(6 + n);
+  const last = readContent(log, second.next, 4);
+  expect(last.parts).toEqual([{ type: "text", text: "中!" }]);
+  expect(last.eof).toBe(true);
+  expect(readContent(log, 0, 1000)).toEqual({
+    ...last,
+    parts: [...first.parts, ...second.parts, ...last.parts],
+  });
+  expect(readContent(log, 0, 1000, 1)).toEqual(first);
+  expect(() => readContent(log, first.next + 1, 1000)).toThrow(/inside/);
+});
+
+it("preserves a partial UTF-8 suffix even after invalid bytes and counts original bytes", () => {
+  const log = makeHistory()();
+  const text = Buffer.from("�🍎");
+  log.append(Uint8Array.of(255, ...text.subarray(0, 5)));
+  const first = readContent(log, 0, 100);
+  expect(first.parts).toEqual([{ type: "text", text: "��", lossy: true }]);
+  expect(first.next).toBe(4);
+  expect(readContent(log, 1, 100).parts).toEqual([{ type: "text", text: "�" }]);
+  expect(readContent(log, first.next, 100).parts).toEqual([]);
+  log.append(text.subarray(5));
+  log.end();
+  expect(readContent(log, first.next, 100)).toEqual({
+    parts: [{ type: "text", text: "🍎" }],
+    next: 8,
+    omittedBytes: 0,
+    eof: true,
+  });
+  expect(log.read(0, 8)).toEqual(Uint8Array.of(255, ...text));
+});
+
+it("reports an expired range relative to each saved position", () => {
+  const log = makeHistory(4)();
+  log.append(Buffer.from("abcd"));
+  const prefix = readContent(log, 0, 2);
+  log.append(Buffer.from("efgh"));
+  const resumed = readContent(log, prefix.next, 2);
+  expect(resumed).toEqual({
+    parts: [{ type: "text", text: "ef" }],
+    omittedBytes: 2,
+    next: 6,
+    eof: false,
+  });
+  expect(readContent(log, 0, 4).omittedBytes).toBe(4);
+  expect(readContent(log, resumed.next, 4).omittedBytes).toBe(0);
+  expect(() => log.read(prefix.next, 1)).toThrow(/expired/);
+});

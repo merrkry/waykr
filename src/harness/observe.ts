@@ -140,8 +140,10 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
           append({ id, error: describe(page.failure) });
           break;
         }
-        const { item, commit, more, kind, status } = page.success;
-        const { chunk, omittedBytes, lossy, reference, eof } = item;
+        const { part, omittedBytes, eof, commit, more, kind, status } = page.success;
+        const chunk = part?.type === "text" ? part.text : "";
+        const lossy = part?.type === "text" ? part.lossy : undefined;
+        const reference = part?.type === "reference" ? part.reference : undefined;
         const defer = () =>
           append({ id, kind, status, output: "Batch output limit reached", continueWith: resume });
         if (available() <= continuationBytes) {

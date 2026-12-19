@@ -10,6 +10,7 @@ for (const scenario of [
   "pool",
   "composition",
   "updates",
+  "content",
   "spawn",
   "sources",
   "python",

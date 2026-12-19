@@ -104,6 +104,7 @@ export function makeHistory(capacity = 64 * 1024 * 1024) {
     function readPage(
       offset: number,
       length: number,
+      deferReference = false,
     ): {
       data: Uint8Array;
       next: number;
@@ -145,6 +146,9 @@ export function makeHistory(capacity = 64 * 1024 * 1024) {
         }
         if (record?.offset === offset) {
           if (length < record.size) {
+            if (deferReference) {
+              return { data: new Uint8Array(), next: offset };
+            }
             throw invalid(`Increase maxBytes to at least ${record.size} for this reference`);
           }
           const from = offset - page.offset;
