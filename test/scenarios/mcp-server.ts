@@ -76,6 +76,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       result = { ...hint, tools: [tool(label === "duplicate" ? "bash" : "list.open")] };
     } else {
       const tools = [tool("bash"), tool("list-issues")];
+      if (label === "media") {
+        tools.push(tool("plot"), tool("source"), tool("then"));
+      }
       if (label === "calls") {
         tools.push(tool("then"), tool("toJSON"), tool("echo"));
       }
@@ -99,6 +102,45 @@ for await (const line of createInterface({ input: process.stdin })) {
       result = {
         content: [{ type: "text", text: "raw issue payload" }],
         structuredContent: { issues },
+      };
+    } else if (label === "media" && query === "fields") {
+      log(JSON.stringify(params.arguments));
+      result = { content: [], structuredContent: { name: params.name, input: params.arguments } };
+    } else if (label === "media" && query === "mixed") {
+      result = {
+        content: [
+          { type: "text", text: "internal caption" },
+          {
+            type: "image",
+            mimeType: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          },
+          { type: "text", text: "second caption" },
+          {
+            type: "image",
+            mimeType: "image/gif",
+            data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+          },
+          { type: "audio", mimeType: "audio/wav", data: "AQID" },
+          { type: "resource", resource: { uri: "test:notes", text: "notes 文" } },
+          {
+            type: "resource",
+            resource: { uri: "test:bytes", mimeType: "application/octet-stream", blob: "AP8=" },
+          },
+          { type: "resource_link", name: "details", uri: "https://example.invalid/details" },
+        ],
+        structuredContent: { code: 37 },
+        _meta: { trace: "private trace" },
+      };
+    } else if (label === "media" && query === "binary") {
+      result = {
+        content: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            data: Buffer.alloc(1024 * 1024 + 1, 7).toString("base64"),
+          },
+        ],
       };
     } else if (query === "wait") {
       continue;

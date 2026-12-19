@@ -69,7 +69,15 @@ export const bootstrap = `((code, input, names, call, output) => {
   if (bindings.includes("mcp.call")) {
     // Promise resolution and JSON serialization probe these names implicitly.
     const available = key => typeof key === "string" && key !== "then" && key !== "toJSON"
-    const callTool = (...args) => invoke("mcp.call", ...args)
+    class McpReply {
+      constructor({isError, source}) {
+        this.isError = isError
+        this.source = byteSource(source)
+        Object.freeze(this)
+      }
+      json() { return this.source.json() }
+    }
+    const callTool = async (...args) => new McpReply(await invoke("mcp.call", ...args))
     globalThis.mcp = new Proxy(callTool, {
       get(_, server) {
         if (!available(server)) return undefined
@@ -126,16 +134,31 @@ export const bootstrap = `((code, input, names, call, output) => {
         }
       }
     }
-    class Output extends ByteSource {
+    class Readable extends ByteSource {
       reader({ cursor = 0 } = {}) {
         return new ByteReader((offset, options) => invoke("execution.read", this, offset, options), cursor)
       }
     }
+    class ReplySource extends Readable {
+      get content() { return new Content(this.id, this.attachment) }
+    }
     class Content {
       #id
-      constructor(id) { this.#id = id }
+      #attachment
+      constructor(id, attachment = null) {
+        this.#id = id
+        this.#attachment = attachment
+      }
       reader({ cursor = null } = {}) {
-        return new Reader((position, options) => invoke("execution.content", this.#id, position, options), cursor)
+        return new Reader(async (position, options) => {
+          const chunk = await invoke("execution.content", this.#id, this.#attachment, position, options)
+          for (const part of chunk.parts) {
+            if (part.type === "reference" && part.reference.source) {
+              part.reference.source = byteSource(part.reference.source)
+            }
+          }
+          return chunk
+        }, cursor)
       }
     }
     class Execution {
@@ -145,9 +168,9 @@ export const bootstrap = `((code, input, names, call, output) => {
         handles.add(this)
         Object.freeze(this)
       }
-      get stdout() { return new Output({ type: "output", id: this.id, stream: "stdout" }) }
-      get stderr() { return new Output({ type: "output", id: this.id, stream: "stderr" }) }
-      get combined() { return new Output({ type: "output", id: this.id, stream: "combined" }) }
+      get stdout() { return new Readable({ type: "output", id: this.id, stream: "stdout" }) }
+      get stderr() { return new Readable({ type: "output", id: this.id, stream: "stderr" }) }
+      get combined() { return new Readable({ type: "output", id: this.id, stream: "combined" }) }
       get content() { return new Content(this.id) }
       status() { return invoke("execution.status", this.id) }
       async outcome() {
@@ -170,10 +193,14 @@ export const bootstrap = `((code, input, names, call, output) => {
       release() { return invoke("execution.release", this.id) }
     }
     // A reference passed through JSON needs its methods restored explicitly.
-    globalThis.byteSource = ref => ref.type === "output" ? new Output(ref) : new ByteSource(ref)
+    globalThis.byteSource = ref => {
+      if (ref.type === "reply") return new ReplySource(ref)
+      if (ref.type === "output" || ref.type === "attachment") return new Readable(ref)
+      return new ByteSource(ref)
+    }
     globalThis.execution = id => new Execution(id)
     if (bindings.includes("bash")) globalThis.bash = async (...args) => new Execution(await invoke("bash", ...args))
-    globalThis.snapshot = async ref => new Output(await invoke("snapshot", ref))
+    globalThis.snapshot = async ref => new Readable(await invoke("snapshot", ref))
     if (bindings.includes("execution.spawn")) globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
   }
 

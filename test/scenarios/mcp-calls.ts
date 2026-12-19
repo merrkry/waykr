@@ -62,17 +62,20 @@ const scenario = Effect.gen(function* () {
       );
       assert.equal(yield* calls, 0);
       for (const name of ["nov", "jun"]) {
-        yield* check(`return (await mcp.${name}.bash({query:"ok"})).structuredContent`, {
-          name: "bash",
-          query: "ok",
-          server: name,
-        });
+        yield* check(
+          `const reply=await mcp.${name}.bash({query:"ok"}); return (await reply.json()).structuredContent`,
+          {
+            name: "bash",
+            query: "ok",
+            server: name,
+          },
+        );
       }
       yield* check(
         'return (await api("mcp.mismatch")).error',
         "MCP discovery failed: UnsupportedError",
       );
-      yield* check('return mcp.live.echo({query:"failure"})', {
+      yield* check('return (await mcp.live.echo({query:"failure"})).json()', {
         isError: true,
         content: [
           { type: "text", text: "private fallback" },
@@ -83,14 +86,17 @@ const scenario = Effect.gen(function* () {
       });
       yield* check(
         `const detail=await api(["mcp","git.hub","list.open"])
+      const data=async p=>(await (await p).json()).structuredContent
       const {servers} = await api("mcp")
-      return [detail.call, servers.find(s=>s.name==="git.hub").lookup,
-        (await mcp["git.hub"]["list.open"]()).structuredContent,
-        (await mcp("then","bash",{})).structuredContent,
-        (await mcp("live","then")).structuredContent.name,
-        (await mcp("live","toJSON")).structuredContent.name]`,
+      return [detail.call, detail.returns.includes("reply.json()"), (await api(["mcp","live","then"])).call, servers.find(s=>s.name==="git.hub").lookup,
+        (await data(mcp["git.hub"]["list.open"]())),
+        (await data(mcp("then","bash",{}))),
+        (await data(mcp("live","then"))).name,
+        (await data(mcp("live","toJSON"))).name]`,
         [
-          'mcp["git.hub"]["list.open"](args)',
+          'mcp["git.hub"]["list.open"](toolInput)',
+          true,
+          'mcp("live", "then", toolInput)',
           'api(["mcp","git.hub"])',
           { name: "list.open", server: "other" },
           { name: "bash", server: "reserved" },
@@ -109,7 +115,10 @@ const scenario = Effect.gen(function* () {
         "McpTransportError",
       );
       assert.equal(yield* calls, before + 1);
-      yield* check("return (await mcp.live.echo()).structuredContent.name", "echo");
+      yield* check(
+        "const r=await mcp.live.echo(); return (await r.json()).structuredContent.name",
+        "echo",
+      );
       assert.equal(yield* calls, before + 2);
       assert.equal((yield* log).split("server/discover").length - 1, 2);
 
@@ -120,7 +129,7 @@ const scenario = Effect.gen(function* () {
       faux.setResponses([
         reply(
           fauxToolCall("exec", {
-            code: 'return (await mcp.live.echo({query:"selected"})).structuredContent.query',
+            code: 'const r=await mcp.live.echo({query:"selected"}); return (await r.json()).structuredContent.query',
             waitMs: 3000,
           }),
           { stopReason: "toolUse" },
@@ -159,7 +168,10 @@ const scenario = Effect.gen(function* () {
       assert.doesNotMatch(yield* log, /notifications\/cancelled/);
       yield* h.runtime.cancel(running.id);
       assert.deepEqual(yield* h.runtime.result(running.id), { status: "cancelled" });
-      yield* check("return (await mcp.live.echo()).structuredContent.name", "echo");
+      yield* check(
+        "const r=await mcp.live.echo(); return (await r.json()).structuredContent.name",
+        "echo",
+      );
       assert.match(yield* log, /notifications\/cancelled/);
       assert.equal(yield* calls, waiting + 2);
       const last = yield* h.runtime.evaluate({ code: 'return mcp.live.echo({query:"wait"})' });

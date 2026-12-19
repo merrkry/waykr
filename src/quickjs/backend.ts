@@ -57,7 +57,7 @@ const invoke = Effect.fnUntraced(function* (
     return { id, error: Cause.pretty(exit.cause) };
   }
   const details: Record<string, number> = {};
-  for (const key of ["id", "offset", "start", "limit"] as const) {
+  for (const key of ["id", "offset", "start", "limit", "attachment"] as const) {
     const value: unknown = Object.getOwnPropertyDescriptor(error, key)?.value;
     if (typeof value === "number") {
       details[key] = value;

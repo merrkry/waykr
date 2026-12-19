@@ -1,5 +1,8 @@
 import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope } from "effect";
 import type { Fiber } from "effect";
+import { makeAttachments, AttachmentExpired } from "./attachments.js";
+import type { Part } from "./attachments.js";
+import type { RetainedSource } from "./source.js";
 import { makeAdmission } from "./admission.js";
 import type { Admission, CapacityPressure } from "./admission.js";
 import { readContent } from "./consumer.js";
@@ -65,6 +68,7 @@ interface Entry<B extends Execution> {
   label: string;
   execution: B;
   channels: Array<History>;
+  attachments?: ReturnType<typeof makeAttachments>;
   state: State;
 }
 
@@ -121,6 +125,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       for (const channel of entry.channels) {
         channel.dispose();
       }
+      entry.attachments?.dispose();
       dropResult(id);
       completed.delete(id);
       entries.delete(id);
@@ -316,11 +321,53 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return { ...summary(entry), output: { start, ...page, eof: eof && page.next === bytes } };
     });
 
+    const retain = Effect.fnUntraced(function* (
+      id: number,
+      reply: Uint8Array,
+      parts: Iterable<Part>,
+    ) {
+      const entry = yield* lookup(id);
+      const attachments = (entry.attachments ??= makeAttachments(id, open, limits.historyBytes));
+      return yield* Effect.try({
+        try: () => attachments.retain(reply, parts),
+        catch: asInputError,
+      });
+    });
+
+    const attachments = Effect.fnUntraced(function* (id: number, attachment: number) {
+      const entry = yield* lookup(id);
+      const group = entry.attachments?.get(attachment);
+      if (!group) {
+        return yield* new AttachmentExpired({ id, attachment });
+      }
+      return group;
+    });
+
+    const readAttachment = Effect.fnUntraced(function* (
+      ref: RetainedSource,
+      offset: number,
+      limit: number,
+    ) {
+      const group = yield* attachments(ref.id, ref.attachment);
+      return yield* Effect.try({
+        try: () => group.read(ref, offset, limit),
+        catch: asInputError,
+      });
+    });
+
     const content = Effect.fnUntraced(function* (
       id: number,
       offset: number,
       { waitMs, maxBytes = 65_536 }: ReadOptions = {},
+      attachment?: number,
     ) {
+      if (attachment !== undefined) {
+        const group = yield* attachments(id, attachment);
+        return yield* Effect.try({
+          try: () => readContent(group.output, offset, maxBytes),
+          catch: asInputError,
+        });
+      }
       if (waitMs !== undefined && (!Number.isSafeInteger(waitMs) || waitMs < 0)) {
         return yield* new Cause.IllegalArgumentError("Invalid content wait");
       }
@@ -394,6 +441,8 @@ export const makeSupervisor = <B extends Execution = Execution>(
       observe,
       status: (id: number) => Effect.map(lookup(id), summary),
       content,
+      retain,
+      readAttachment,
       result,
       cancel,
       release,

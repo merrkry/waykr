@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect";
 import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
-import { invalid } from "./execution/history.js";
+import { asInputError, invalid } from "./execution/history.js";
 import { makeSupervisor, OutputExpired } from "./execution/supervisor.js";
 import type { Limits } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
@@ -70,6 +70,22 @@ const makeHost = Effect.fnUntraced(function* (
       }
       return Stream.make(result.value.value);
     }
+    if (ref.type === "reply" || ref.type === "attachment") {
+      // Check the reference before launch. A queued process may start after
+      // eviction, so fetch even the first bytes only when stdin pulls them.
+      yield* supervisor.readAttachment(ref, 0, 0);
+      return Stream.unfold(0, (offset) =>
+        Effect.gen(function* () {
+          if (offset < 0) {
+            return undefined;
+          }
+          const page = yield* supervisor
+            .readAttachment(ref, offset, 65_536)
+            .pipe(Effect.mapError(asInputError));
+          return [page.data, page.eof ? -1 : page.next] as const;
+        }),
+      );
+    }
     const { log, start, until } = yield* output(ref);
     if (start > 0 && until > 0) {
       return yield* new OutputExpired({ id: ref.id, offset: 0, start });
@@ -113,7 +129,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
           ...extra,
           apply_patch: binding(Schema.Tuple([Schema.String]), ([patch]) => target.patch(patch)),
           api: apiBinding(mcp),
-          ...(mcp && { "mcp.call": mcpBinding(mcp) }),
+          ...(mcp && { "mcp.call": mcpBinding(mcp, host, id) }),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
         };
