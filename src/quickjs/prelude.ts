@@ -63,7 +63,23 @@ export const bootstrap = `((code, input, names, call, output) => {
   }
   const bindings = parse(names)
   for (const name of bindings) {
-    if (!name.startsWith("execution.") && !name.startsWith("history.")) globalThis[name] = (...args) => invoke(name, ...args)
+    if (name !== "mcp.call" && !name.startsWith("execution.") && !name.startsWith("history.")) globalThis[name] = (...args) => invoke(name, ...args)
+  }
+
+  if (bindings.includes("mcp.call")) {
+    // Promise resolution and JSON serialization probe these names implicitly.
+    const available = key => typeof key === "string" && key !== "then" && key !== "toJSON"
+    const callTool = (...args) => invoke("mcp.call", ...args)
+    globalThis.mcp = new Proxy(callTool, {
+      get(_, server) {
+        if (!available(server)) return undefined
+        return new Proxy(Object.create(null), {
+          get(_, tool) {
+            if (available(tool)) return (...args) => callTool(server, tool, ...args)
+          }
+        })
+      }
+    })
   }
 
   if (bindings.includes("history.query")) {

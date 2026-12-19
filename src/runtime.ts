@@ -8,6 +8,7 @@ import { processTools } from "./quickjs/process.js";
 import { makeLocalEnvironment } from "./environment.js";
 import type { Environment } from "./environment.js";
 import type { Registry } from "./mcp/registry.js";
+import { mcpBinding } from "./quickjs/mcp.js";
 import { apiBinding } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
 import type { Command, ProcessExecution } from "./process/backend.js";
@@ -112,6 +113,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
           ...extra,
           apply_patch: binding(Schema.Tuple([Schema.String]), ([patch]) => target.patch(patch)),
           api: apiBinding(mcp),
+          ...(mcp && { "mcp.call": mcpBinding(mcp) }),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
         };
