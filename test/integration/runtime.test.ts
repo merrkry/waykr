@@ -14,6 +14,7 @@ for (const scenario of [
   "sources",
   "python",
   "management",
+  "mcp",
   "harness",
   "compaction",
   "loop",

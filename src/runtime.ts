@@ -7,6 +7,7 @@ import type { Limits } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
 import { makeLocalEnvironment } from "./environment.js";
 import type { Environment } from "./environment.js";
+import type { Registry } from "./mcp/registry.js";
 import { apiBinding } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
 import type { Command, ProcessExecution } from "./process/backend.js";
@@ -81,6 +82,7 @@ const makeHost = Effect.fnUntraced(function* (
 export type Host = Effect.Success<ReturnType<typeof makeHost>>;
 
 interface RuntimeOptions {
+  mcp?: Registry | undefined;
   generation?: number;
   environment?: Environment | undefined;
   limits?: Limits | undefined;
@@ -90,6 +92,7 @@ interface RuntimeOptions {
 export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   environment,
   limits = {},
+  mcp,
   generation = 0,
   publish = () => {},
 }: RuntimeOptions = {}) {
@@ -108,7 +111,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
         return {
           ...extra,
           apply_patch: binding(Schema.Tuple([Schema.String]), ([patch]) => target.patch(patch)),
-          api: apiBinding(),
+          api: apiBinding(mcp),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
         };
