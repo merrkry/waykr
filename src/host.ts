@@ -31,32 +31,7 @@ const makeHost = Effect.fn("makeHost")(function* ({ dataDir, configPath }: HostO
   }
   const store = yield* openSessionStore(database);
   const scope = yield* Effect.scope;
-  const active = new Set<string>();
-  // Reserve before reading history so simultaneous resumes cannot open stale snapshots.
-  const reserve = (id: string) =>
-    Effect.acquireRelease(
-      Effect.suspend(() => {
-        if (active.has(id)) {
-          return invalid("Session already active");
-        }
-        active.add(id);
-        return Effect.void;
-      }),
-      () =>
-        Effect.sync(() => {
-          active.delete(id);
-        }),
-    );
-  const acquire = Effect.fn("acquireSession")(function* (id?: string) {
-    if (id !== undefined) {
-      yield* reserve(id);
-      return yield* store.open(id);
-    }
-    const session = yield* store.open();
-    yield* reserve(session.id);
-    return session;
-  });
-  return { store, scope, acquire, config };
+  return { store, scope, config };
 });
 
 const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>("waykr/Host");
@@ -68,7 +43,7 @@ export async function openLocalHost(
   const runtime = ManagedRuntime.make(
     Layer.effect(HostService, makeHost(options)).pipe(Layer.provideMerge(platform)),
   );
-  const { store, scope, acquire, config } = await runtime
+  const { store, scope, config } = await runtime
     .runPromise(HostService)
     .catch(async (error: unknown) => {
       await runtime.dispose();
@@ -90,7 +65,7 @@ export async function openLocalHost(
         }
         const child = yield* Scope.fork(scope);
         const build = Effect.gen(function* () {
-          const session = yield* acquire(id);
+          const session = yield* store.acquire(id);
           return yield* makeLocalAgent({
             ...settings,
             discovery: { ...config?.discovery, ...settings.discovery },

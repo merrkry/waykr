@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import { Effect, FileSystem, Path, Semaphore, Stream } from "effect";
+import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../input.js";
 import { rowsOrError, tables } from "./history.js";
 import type { parameters } from "./history.js";
+import { claimSession } from "./owner.js";
 import { makeRunStore } from "./runs.js";
 import { decodeMessage, encodeMessage, forkNotice, project } from "./messages.js";
 import type { SessionContext, SessionEvent } from "./messages.js";
+
+const isSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 
 const makeReader = Effect.fnUntraced(function* (path: string) {
   const spawn = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -45,7 +48,14 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     filename === undefined
       ? paths.join(yield* fs.makeTempDirectoryScoped(), "history.db")
       : paths.resolve(filename);
-  yield* Effect.scoped(fs.open(path, { flag: "a", mode: 0o600 }));
+  // Closing a second descriptor for an existing database can release another
+  // SQLite connection's POSIX locks in this process.
+  yield* Effect.scoped(fs.open(path, { flag: "wx", mode: 0o600 })).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "AlreadyExists",
+      () => Effect.void,
+    ),
+  );
   const sql = yield* SqliteClient.make({ filename: path, busyTimeout: "100 millis" }).pipe(
     Effect.provide(Reactivity.layer),
   );
@@ -106,11 +116,10 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
       }),
     );
 
-  const open = (existing?: string) =>
+  const load = (id: string, create: boolean) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        const id = existing ?? randomUUID();
-        if (existing === undefined) {
+        if (create) {
           yield* sql`INSERT INTO sessions VALUES (${id},${Date.now()},NULL,NULL)`;
         }
         let sequence = yield* latest(id);
@@ -177,7 +186,26 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
         };
       }),
     );
-  return { query, open, fork, runs: yield* makeRunStore(sql) };
+  const runs = yield* makeRunStore(sql);
+  const owners = paths.join(paths.dirname(yield* fs.realPath(path)), "owners");
+  const acquire = Effect.fn("acquireSession")(function* (existing?: string) {
+    const id = existing ?? randomUUID();
+    if (existing !== undefined) {
+      if (!isSessionId(id)) {
+        return yield* invalid("Unknown session");
+      }
+      // Never create a lock file for an unknown session.
+      yield* latest(id);
+    }
+    yield* fs.makeDirectory(owners, { recursive: true, mode: 0o700 });
+    yield* claimSession(paths.join(owners, id));
+    if (existing !== undefined) {
+      yield* runs.interruptAbandoned(id);
+    }
+    return yield* load(id, existing === undefined);
+  });
+  const open = (existing?: string) => load(existing ?? randomUUID(), existing === undefined);
+  return { query, open, acquire, fork, runs };
 });
 export type SessionStore = Effect.Success<ReturnType<typeof openSessionStore>>;
 export type Session = Effect.Success<ReturnType<SessionStore["open"]>>;
