@@ -122,30 +122,22 @@ const poolScenario = Effect.gen(function* () {
   });
   yield* waitUntil(() => wakeParked !== undefined && pool.stats().parked === 1, "parked waiter");
 
+  // Signal without awaiting a reply. Suspending at mark() would let the pool
+  // park a loop and reuse its worker before the loop starts.
   const spinStarted = yield* Deferred.make<void>();
   const floodStarted = yield* Deferred.make<void>();
-  const spinner = submitPoolTask(
-    pool,
-    { code: "await mark(); while (true) {}" },
-    ["mark"],
-    (req, reply) => {
-      Deferred.doneUnsafe(spinStarted, Effect.void);
-      reply({ id: req.id, value: null });
-    },
+  const spinner = submitPoolTask(pool, { code: "mark(); while (true) {}" }, ["mark"], () =>
+    Deferred.doneUnsafe(spinStarted, Effect.void),
   );
   const flood = submitPoolTask(
     pool,
-    { code: 'await mark(); for (;;) { try { text("x".repeat(65536)) } catch {} }' },
+    { code: 'mark(); for (;;) { try { text("x".repeat(65536)) } catch {} }' },
     ["mark"],
-    (req, reply) => {
-      Deferred.doneUnsafe(floodStarted, Effect.void);
-      reply({ id: req.id, value: null });
-    },
+    () => Deferred.doneUnsafe(floodStarted, Effect.void),
   );
   yield* Deferred.await(spinStarted);
   yield* Deferred.await(floodStarted);
-  // Ensure both hostile loops are actively occupying two workers before testing responsiveness.
-  yield* waitUntil(() => pool.stats().busy === 2, "both hostile loops running");
+  assert.equal(pool.stats().busy, 2);
 
   const fresh = submitPoolTask(pool, { code: "return 42" });
   wakeParked!();
