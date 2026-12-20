@@ -43,7 +43,8 @@ export function project(context: SessionContext, sequence: number, message: Sess
   if (message.role === "compaction") {
     context.compaction = message;
     context.entries = context.entries.filter((entry) => entry.sequence > message.throughSequence);
-  } else if (message.role === "system" && !message.sections) {
+  } else if (message.role === "system" && message.toolsAdded) {
+    // The full initial prompt declares exec. Fork and MCP updates only supply sections.
     context.initial = message;
   } else {
     context.entries.push({ sequence, message });

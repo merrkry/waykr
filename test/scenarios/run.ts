@@ -16,7 +16,7 @@ import type { RunEvent } from "../../src/index.js";
 const faux = fauxProvider();
 const models = createModels();
 models.setProvider(faux.provider);
-const options = { model: faux.getModel(), models };
+const options = { model: faux.getModel(), models, context: false };
 const edit = fauxToolCall("exec", { code: 'return bash("echo hello >> answer")' });
 
 async function scored(cwd: string) {

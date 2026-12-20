@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Effect, Stream } from "effect";
+import { Effect, FileSystem, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import { platform } from "../../src/platform.js";
 
@@ -21,6 +21,7 @@ for (const scenario of [
   "mcp-attachments",
   "harness",
   "compaction",
+  "context",
   "loop",
   "run",
   "exec",
@@ -33,10 +34,16 @@ for (const scenario of [
     (runtime) =>
       Effect.gen(function* () {
         const flags = runtime === "node" && scenario === "pool" ? ["--expose-gc"] : [];
+        // Bun resolves the home directory at process startup.
+        const root =
+          scenario === "context"
+            ? yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+            : undefined;
         const host = yield* ChildProcess.make(
           runtime,
-          [...flags, `dist/test/scenarios/${scenario}.js`],
+          [...flags, `dist/test/scenarios/${scenario}.js`, ...(root ? [root] : [])],
           {
+            ...(root && { env: { HOME: root + "/home" }, extendEnv: true }),
             stderr: "inherit",
             forceKillAfter: "1 second",
           },
