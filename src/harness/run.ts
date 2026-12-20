@@ -5,6 +5,8 @@ import { Data, Effect, Predicate } from "effect";
 import { makeSubmissions, snapshot } from "./submission.js";
 import type { Insertion, SubmitOptions } from "./submission.js";
 import type { Session, SessionStore } from "../session/store.js";
+import { agentMessageId, userMessage } from "../session/transcript.js";
+import type { TranscriptEvent } from "../session/transcript.js";
 import type {
   Outcome,
   RequestRecord,
@@ -35,10 +37,8 @@ export interface RunOptions {
 
 type Progress =
   | { type: "run_start"; start: RunStart }
-  | { type: "user_message"; messageId: string; content: UserMessage["content"] }
-  | { type: "text_delta"; text: string }
-  | { type: "tool_start"; id: string }
-  | { type: "tool_end"; id: string; isError: boolean; executionId?: number }
+  | TranscriptEvent
+  | { type: "text_delta"; messageId: string; text: string }
   | { type: "request_start"; request: RequestStart }
   | { type: "request_end"; request: RequestRecord }
   | { type: "run_end"; reason: Outcome["reason"]; stats: RunStats };
@@ -125,7 +125,7 @@ function trackRun(
     async insert(message: UserMessage, insertion?: Insertion) {
       const messageId = await persist(session.appendPrompt(message, runId, insertion?.key));
       insertion?.accept({ messageId, runId });
-      await emit({ type: "user_message", messageId, content: message.content });
+      await emit(userMessage(messageId, message.content));
     },
     steer(content: string) {
       const cost = 1 + estimateTextTokens(content);
@@ -141,16 +141,22 @@ function trackRun(
       return steering.splice(0);
     },
     emit,
-    toolStarted(id: string) {
+    textDelta(text: string) {
+      // Input received during generation waits for the next turn. The
+      // successful reply is the next event written by this session's owner.
+      return emit({ type: "text_delta", messageId: agentMessageId(session.sequence + 1), text });
+    },
+    toolStarted(id: string, name: string) {
       toolCalls++;
-      return emit({ type: "tool_start", id });
+      return emit({ type: "tool_start", id, name });
     },
     async begin() {
       await persist(store.runs.start(start));
       await emit({ type: "run_start", start });
     },
-    compacted() {
+    compacted(sequence: number) {
       compactions++;
+      return emit({ type: "compaction", id: String(sequence) });
     },
     async request(spec: RequestSpec) {
       const request: RequestStart = {

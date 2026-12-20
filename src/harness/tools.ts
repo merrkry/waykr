@@ -54,12 +54,12 @@ export function makeTools(runtime: Runtime, bindings: Bindings, raw: boolean, im
     }
   }
 
-  return async (call: ToolCall, batch: Batch, run: Run) => {
-    await run.toolStarted(call.id);
+  return async (call: ToolCall, batch: Batch, run: Run, id: string) => {
+    await run.toolStarted(id, call.name);
     const { message, executionId } = await execute(call, batch, run.signal);
     await run.emit({
       type: "tool_end",
-      id: call.id,
+      id,
       isError: message.isError,
       ...(executionId !== undefined && { executionId }),
     });
