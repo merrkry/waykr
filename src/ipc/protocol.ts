@@ -8,7 +8,7 @@ import { MessageContent, Progress, TranscriptEvent } from "../session/events.js"
 import { SessionInfo } from "../session/list.js";
 
 // This is the local Waykr protocol. It evolves independently of ACP.
-export const protocolVersion = 4;
+export const protocolVersion = 5;
 const maxBufferSize = 16 * 1024 * 1024;
 export const framing = RpcSerialization.layerNdjsonWith({ maxBufferSize });
 
@@ -41,6 +41,7 @@ export const SessionSettings = Schema.Struct({
 });
 
 const handle = Schema.String.check(Schema.isUUID(4));
+export const OnDisconnect = Schema.Literals(["close", "detach"]);
 const opened = Schema.Struct({ handle, sessionId: Schema.String, cwd: directory });
 const reference = { protocol, handle };
 const error = Schema.Union([
@@ -108,7 +109,7 @@ export const service = RpcGroup.make(
     error,
   }),
   Rpc.make("createSession", {
-    payload: { protocol, cwd: directory, settings: SessionSettings },
+    payload: { protocol, cwd: directory, settings: SessionSettings, onDisconnect: OnDisconnect },
     success: opened,
     error,
   }),
@@ -118,8 +119,21 @@ export const service = RpcGroup.make(
       sessionId: Schema.String,
       cwd: Schema.optionalKey(directory),
       settings: SessionSettings,
+      onDisconnect: OnDisconnect,
     },
     success: opened,
+    error,
+  }),
+  Rpc.make("attachSession", {
+    payload: { protocol, sessionId: Schema.String, onDisconnect: OnDisconnect },
+    success: opened,
+    error,
+  }),
+  Rpc.make("detachSession", { payload: reference, error }),
+  Rpc.make("currentRunId", { payload: reference, success: Schema.NullOr(Schema.String), error }),
+  Rpc.make("waitForRun", {
+    payload: { ...reference, runId: Schema.String },
+    success: Schema.NullOr(RunRecord),
     error,
   }),
   Rpc.make("transcript", { payload: reference, success: TranscriptEvent, stream: true, error }),
@@ -142,5 +156,5 @@ export const service = RpcGroup.make(
     error,
   }),
   Rpc.make("closeSession", { payload: reference, error }),
-  Rpc.make("closeSessions", { payload: { protocol }, error }),
+  Rpc.make("disconnect", { payload: { protocol }, error }),
 );

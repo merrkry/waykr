@@ -17,14 +17,25 @@ const socket = join(cwd, "waykr.sock");
 const config = join(cwd, "config.jsonc");
 if (process.argv[3] === "hold") {
   const client = await connect({ socket });
-  const session = await client.createSession({ cwd });
-  const { runId } = await session.submit("block-here", { idempotencyKey: "before-disconnect" });
+  const session = await client.createSession({
+    cwd,
+    onDisconnect: process.argv[4] === "detach" ? "detach" : "close",
+  });
+  const { runId } = await session.submit("block-here", {
+    idempotencyKey: "before-disconnect",
+    onEvent(event) {
+      if (event.type === "user_message") {
+        return new Promise<never>(() => {});
+      }
+    },
+  });
   console.log(session.sessionId, runId);
   await new Promise<never>(() => {});
 }
 
-async function disconnect(client: Awaited<ReturnType<typeof connect>>) {
-  const child = spawn(process.execPath, [import.meta.filename, cwd, "hold"], {
+type Client = Awaited<ReturnType<typeof connect>>;
+async function disconnect(client: Client, policy: "close" | "detach") {
+  const child = spawn(process.execPath, [import.meta.filename, cwd, "hold", policy], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   const exit = once(child, "exit");
@@ -42,6 +53,14 @@ async function disconnect(client: Awaited<ReturnType<typeof connect>>) {
   assert.ok(id && runId);
   for (let attempt = 0; ; attempt++) {
     try {
+      if (policy === "detach") {
+        await using attached = await client.attachSession(id);
+        assert.equal(await attached.currentRunId(), runId);
+        assert.equal((await attached.getRun(runId))?.reason, "running");
+        await attached.abort(runId);
+        assert.equal((await attached.waitForRun(runId))?.reason, "aborted");
+        return;
+      }
       await using resumed = await client.resumeSession(id);
       assert.equal((await resumed.getRun(runId))?.reason, "aborted");
       const retry = await resumed.submit("do not replay", { idempotencyKey: "before-disconnect" });
@@ -49,12 +68,81 @@ async function disconnect(client: Awaited<ReturnType<typeof connect>>) {
       assert.equal(retry.completion, undefined);
       return;
     } catch (error) {
-      if (!(error instanceof SessionError && error.code === "busy" && attempt < 100)) {
+      if (!(
+        error instanceof SessionError &&
+        error.code === (policy === "detach" ? "notFound" : "busy") &&
+        attempt < 100
+      )) {
         throw error;
       }
       await delay(10);
     }
   }
+}
+
+async function transfer(client: Client, other: Client) {
+  await using owner = await client.createSession({ cwd });
+  const id = owner.sessionId;
+  const signal = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const first = await owner.submit("block-here", {
+    signal: signal.signal,
+    onEvent(event) {
+      if (event.type === "user_message") {
+        entered.resolve();
+        return new Promise<never>(() => {});
+      }
+    },
+  });
+  await entered.promise;
+  assert.ok(first.completion);
+  const stopped = assert.rejects(first.completion, { code: "detached" });
+  const waiting = assert.rejects(owner.waitForRun(first.runId), { code: "detached" });
+  const key = { idempotencyKey: "queued" };
+  const queued = assert.rejects(owner.submit("continue-here", key), { code: "detached" });
+  await owner.detach();
+  await Promise.all([stopped, waiting, queued]);
+  await owner.close();
+  signal.abort();
+  await assert.rejects(owner.abort(), { code: "notFound" });
+  await assert.rejects(client.resumeSession(id), { code: "busy" });
+  await using next = await other.attachSession(id);
+  await assert.rejects(client.attachSession(id), { code: "notFound" });
+  assert.equal(await next.currentRunId(), first.runId);
+  const finished = next.waitForRun(first.runId);
+  await next.abort(first.runId);
+  assert.equal((await finished)?.reason, "aborted");
+  const duplicate = await next.submit("ignored", key);
+  assert.equal((await next.waitForRun(duplicate.runId))?.reason, "completed");
+  const inputs = [];
+  for await (const event of next.transcript()) {
+    if (event.type === "user_message") {
+      inputs.push(event.content);
+    }
+  }
+  assert.deepEqual(inputs, ["block-here", "continue-here"]);
+  await next.detach();
+  await using transient = await connect({ socket });
+  await using retained = await transient.attachSession(id, { onDisconnect: "detach" });
+  await using closing = await transient.createSession({ cwd });
+  const cancelled = await closing.submit("block-here");
+  const running = await retained.submit("finish on disconnect", {
+    onEvent(event) {
+      if (event.type === "user_message") {
+        return new Promise<never>(() => {});
+      }
+    },
+  });
+  await transient.close();
+  await using history = await client.resumeSession(closing.sessionId);
+  assert.equal((await history.waitForRun(cancelled.runId))?.reason, "aborted");
+  await using recovered = await client.attachSession(id);
+  assert.equal((await recovered.waitForRun(running.runId))?.reason, "completed");
+  assert.equal(await recovered.currentRunId(), undefined);
+  await recovered.close();
+  await using explicit = await client.resumeSession(id, { onDisconnect: "detach" });
+  await explicit.close();
+  await assert.rejects(other.attachSession(id), { code: "notFound" });
 }
 
 await chmod(cwd, 0o700);
@@ -90,6 +178,8 @@ try {
   assert.match((await lines[Symbol.asyncIterator]().next()).value ?? "", /listening/);
   await using client = await connect({ socket });
   await using other = await connect({ socket });
+  await transfer(client, other);
+  await disconnect(other, "detach");
   await using a = await client.createSession({ cwd, discovery: { agentsMd: true } });
   await using b = await other.createSession({ cwd });
   const events: Array<RunEvent> = [];
@@ -181,7 +271,7 @@ try {
   cancel.abort();
   await assert.rejects(queued, { name: "AbortError" });
   const followup = a.submit("next");
-  await disconnect(other);
+  await disconnect(other, "close");
   assert.equal((await a.getRun(submission.runId))?.reason, "running");
   const parallel = await b.run("other");
   assert.equal(parallel.reason, "completed");

@@ -6,7 +6,14 @@ import { application } from "./application.js";
 import { SignInRequiredError } from "./auth/error.js";
 import { defaultProcessEnv } from "./process/env.js";
 import { remoteRuns } from "./ipc/observe.js";
-import { fitsFrame, framing, protocolVersion, service, SessionSettings } from "./ipc/protocol.js";
+import {
+  fitsFrame,
+  framing,
+  OnDisconnect,
+  protocolVersion,
+  service,
+  SessionSettings,
+} from "./ipc/protocol.js";
 import { ConnectionError, socketPath } from "./ipc/socket.js";
 import { listQuery } from "./session/list.js";
 import type { ListSessionsOptions } from "./session/list.js";
@@ -27,7 +34,14 @@ export interface ConnectOptions {
   configPath?: string;
 }
 
-export interface RemoteSessionOptions extends Omit<typeof SessionSettings.Type, "processEnv"> {
+export interface RemoteAttachmentOptions {
+  /** Applies on socket loss and client disposal. Detach reserves capacity at open.
+   * Explicit session close always stops work. */
+  onDisconnect?: typeof OnDisconnect.Type;
+}
+
+export interface RemoteSessionOptions
+  extends RemoteAttachmentOptions, Omit<typeof SessionSettings.Type, "processEnv"> {
   /** Relative to the caller. Resume defaults to the session's last directory. */
   cwd?: string;
   /** Complete tool environment. Defaults to the caller's defaultProcessEnv(). */
@@ -35,6 +49,7 @@ export interface RemoteSessionOptions extends Omit<typeof SessionSettings.Type, 
 }
 
 const settingsFor = Schema.decodeUnknownOption(SessionSettings, { onExcessProperty: "error" });
+const isPolicy = Schema.is(OnDisconnect);
 const isSessionCode = Schema.is(SessionErrorCode);
 
 function failure(error: unknown) {
@@ -107,12 +122,9 @@ export async function connect(options: ConnectOptions) {
     async function shutdown() {
       try {
         if (usedSessions) {
-          // Wait for writer locks to be released on a graceful close.
-          // EOF also releases them when the transport has already failed.
+          // Apply disconnect policies before returning from graceful shutdown.
           await runtime.runPromise(
-            client
-              .closeSessions({ protocol })
-              .pipe(Effect.timeout("5 seconds"), Effect.ignoreCause),
+            client.disconnect({ protocol }).pipe(Effect.timeout("5 seconds"), Effect.ignoreCause),
           );
         }
       } finally {
@@ -125,17 +137,23 @@ export async function connect(options: ConnectOptions) {
       if (closing) {
         throw new ConnectionError("Waykr client closed");
       }
-      const { cwd, processEnv = defaultProcessEnv(), ...overrides } = options;
+      const {
+        cwd,
+        onDisconnect = "close",
+        processEnv = defaultProcessEnv(),
+        ...overrides
+      } = options;
       if (cwd === "") {
         throw new ConnectionError("Expected a working directory");
       }
       const settings = settingsFor({ ...overrides, processEnv });
-      if (Option.isNone(settings)) {
+      if (Option.isNone(settings) || !isPolicy(onDisconnect)) {
         throw new ConnectionError("Invalid remote session settings");
       }
       const request = {
         protocol,
         settings: settings.value,
+        onDisconnect,
         ...(cwd !== undefined && { cwd: resolve(cwd) }),
       } as const;
       if (!fitsFrame({ ...request, sessionId })) {
@@ -148,6 +166,10 @@ export async function connect(options: ConnectOptions) {
           : client.resumeSession({ ...request, sessionId })
         ).pipe(Effect.mapError(failure)),
       );
+      return session(opened);
+    }
+
+    function session(opened: { handle: string; sessionId: string; cwd: string }) {
       const ref = { protocol, handle: opened.handle } as const;
       const release = () =>
         closing ?? runtime.runPromise(client.closeSession(ref).pipe(Effect.mapError(failure)));
@@ -172,6 +194,23 @@ export async function connect(options: ConnectOptions) {
       createSession: (options: RemoteSessionOptions = {}) => open(options),
       resumeSession: (sessionId: string, options: RemoteSessionOptions = {}) =>
         open(options, sessionId),
+      /** Claim a live session on this server with its existing environment. */
+      async attachSession(
+        sessionId: string,
+        { onDisconnect = "close" }: RemoteAttachmentOptions = {},
+      ) {
+        if (closing) {
+          throw new ConnectionError("Waykr client closed");
+        }
+        const request = { protocol, sessionId, onDisconnect } as const;
+        if (!isPolicy(onDisconnect) || !fitsFrame(request)) {
+          throw new ConnectionError("Invalid attachment settings");
+        }
+        usedSessions = true;
+        return session(
+          await runtime.runPromise(client.attachSession(request).pipe(Effect.mapError(failure))),
+        );
+      },
       async listSessions(options: ListSessionsOptions = {}) {
         const query = await Effect.runPromise(listQuery(options));
         return runtime.runPromise(

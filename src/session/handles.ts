@@ -5,7 +5,7 @@ import type { RunRecord, RequestRecord } from "./records.js";
 import type { Session } from "./store.js";
 
 export interface DetachedOptions {
-  /** Maximum sessions retained without a controller, default 8. Zero disables detach. */
+  /** Maximum detached sessions including reservations, default 8. Zero disables detach. */
   maxSessions?: number;
   /** Time to keep the environment after the last run and queued prompt, default 5 minutes. */
   idleTimeoutMs?: number;
@@ -49,6 +49,11 @@ export interface Agent
   detach(): Promise<void>;
 }
 
+export interface AttachmentOptions {
+  /** Claim a detached slot up front so a later detach cannot fail for lack of capacity. */
+  reserveDetach?: boolean;
+}
+
 interface Entry {
   live: Live;
   timer?: NodeJS.Timeout;
@@ -63,8 +68,15 @@ export function makeHandles({ maxSessions = 8, idleTimeoutMs = 300_000 }: Detach
   }
   const retained = new Map<string, Entry>();
   let closed = false;
+  let reserved = 0;
 
-  function acquire(live: Live): Agent {
+  function requireSlot() {
+    if (retained.size + reserved >= maxSessions) {
+      throw new SessionError({ code: "detachLimit" });
+    }
+  }
+
+  function acquire(live: Live, reservation: boolean): Agent {
     const { sessionId, cwd } = live;
     let released: Promise<void> | undefined;
     function current() {
@@ -73,7 +85,15 @@ export function makeHandles({ maxSessions = 8, idleTimeoutMs = 300_000 }: Detach
       }
       return live;
     }
-    const close = () => (released ??= live.close());
+    function close() {
+      if (!released) {
+        if (reservation) {
+          reserved--;
+        }
+        released = live.close();
+      }
+      return released;
+    }
 
     return {
       sessionId,
@@ -106,8 +126,10 @@ export function makeHandles({ maxSessions = 8, idleTimeoutMs = 300_000 }: Detach
       },
       async detach() {
         current();
-        if (retained.size >= maxSessions) {
-          throw new SessionError({ code: "detachLimit" });
+        if (reservation) {
+          reserved--;
+        } else {
+          requireSlot();
         }
         released = Promise.resolve();
         const entry: Entry = { live };
@@ -132,9 +154,22 @@ export function makeHandles({ maxSessions = 8, idleTimeoutMs = 300_000 }: Detach
   }
 
   return {
-    acquire,
+    async open({ reserveDetach = false }: AttachmentOptions, build: () => Promise<Live>) {
+      if (reserveDetach) {
+        requireSlot();
+        reserved++;
+      }
+      try {
+        return acquire(await build(), reserveDetach);
+      } catch (error) {
+        if (reserveDetach) {
+          reserved--;
+        }
+        throw error;
+      }
+    },
     /** Reclaim a live session on this host. Never reopens history or reruns a prompt. */
-    async attachSession(this: void, id: string) {
+    async attachSession(this: void, id: string, { reserveDetach = false }: AttachmentOptions = {}) {
       const entry = retained.get(id);
       if (!entry) {
         throw new SessionError({ code: "notFound" });
@@ -142,7 +177,10 @@ export function makeHandles({ maxSessions = 8, idleTimeoutMs = 300_000 }: Detach
       retained.delete(id);
       clearTimeout(entry.timer);
       entry.live.attach();
-      return acquire(entry.live);
+      if (reserveDetach) {
+        reserved++;
+      }
+      return acquire(entry.live, reserveDetach);
     },
     shutdown() {
       closed = true;

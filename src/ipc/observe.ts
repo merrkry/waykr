@@ -114,10 +114,24 @@ export function remoteRuns(
   }
 
   let disposed: Promise<void> | undefined;
-  const close = () => (disposed ??= ordered(release));
+  let detached = false;
+  const close = () =>
+    (disposed ??= ordered(async () => {
+      if (!detached) {
+        await release();
+      }
+    }));
   return {
     close,
     [Symbol.asyncDispose]: close,
+    /** Relinquish this handle. Pending observations reject with SessionError("detached").
+     * Keep the submission receipt to inspect the outcome on a new attachment. */
+    detach() {
+      return ordered(async () => {
+        await Effect.runPromise(client.detachSession(ref).pipe(Effect.mapError(failure)));
+        detached = true;
+      });
+    },
     async run(input: Input, options: RunOptions = {}): Promise<RunResult> {
       const result = await observe(input, options);
       if (!result) {
@@ -168,6 +182,20 @@ export function remoteRuns(
     },
     async cacheStats() {
       return Effect.runPromise(client.cacheStats(ref).pipe(Effect.mapError(failure)));
+    },
+    async currentRunId() {
+      await admitted;
+      return (
+        (await Effect.runPromise(client.currentRunId(ref).pipe(Effect.mapError(failure)))) ??
+        undefined
+      );
+    },
+    async waitForRun(runId: string) {
+      return (
+        (await Effect.runPromise(
+          client.waitForRun(checked({ ...ref, runId })).pipe(Effect.mapError(failure)),
+        )) ?? undefined
+      );
     },
     async getRun(runId: string) {
       return (
