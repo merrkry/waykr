@@ -5,6 +5,9 @@ import { platform } from "./platform.js";
 import { openLocalHost } from "./host.js";
 import type { HostOptions } from "./config.js";
 
+export { chatGPT } from "./auth/chatgpt.js";
+export type { LoginOptions as ChatGPTLoginOptions } from "./auth/authorize.js";
+export type { Account as ChatGPTAccount } from "./auth/store.js";
 export type { Discovery } from "./context.js";
 export type { HostOptions } from "./config.js";
 export type { SessionOptions } from "./host.js";
