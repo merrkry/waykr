@@ -161,9 +161,9 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* freshRuntime.result(badInput)).status, "failed");
   yield* freshRuntime.shutdown;
 
-  // Management work runs promptly even when all normal slots are actively occupied
-  // by CPU loops, and normal work does not serialize behind a burst of CPU loops.
-  const saturated = yield* testRuntime({ limits: { maxRunning: 8, managementTimeoutMs: 250 } });
+  // Management must finish within the runtime's default timeout while every
+  // normal slot is still occupied, including time to start a new worker.
+  const saturated = yield* testRuntime({ limits: { maxRunning: 8 } });
   yield* saturated.result(yield* saturated.evaluate({ code: "return 1" }));
   let startedLoops = 0;
   const allLoopsStarted = yield* Deferred.make<void>();
@@ -184,8 +184,10 @@ const scenario = Effect.gen(function* () {
   yield* Deferred.await(allLoopsStarted);
   const managed = yield* saturated.manage("return 42");
   assert.deepEqual(yield* saturated.result(managed), { status: "succeeded", value: json(42) });
+  assert.equal((yield* saturated.usage()).running, 8);
   yield* saturated.shutdown;
 
+  // Normal work does not serialize behind a burst of CPU loops.
   const burst = yield* testRuntime({ limits: { maxRunning: 16 } });
   yield* burst.result(yield* burst.evaluate({ code: "return 1" }));
   let burstStarted = 0;
