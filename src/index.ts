@@ -1,14 +1,36 @@
 import { createModels } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
+import { ConfigProvider, Effect, Schema } from "effect";
+import { Config, resolveUserPaths } from "./config.js";
+import { platform } from "./platform.js";
 import { openLocalHost } from "./host.js";
-import type { HostOptions } from "./host.js";
+import type { HostOptions } from "./config.js";
 
 export type { Discovery } from "./context.js";
-export type { HostOptions, SessionOptions } from "./host.js";
+export type { HostOptions } from "./config.js";
+export type { SessionOptions } from "./host.js";
 export type { McpServer } from "./mcp/client.js";
 export type { RunOptions, RunEvent } from "./harness/run.js";
 export type { RequestRecord, RunRecord, RunResult } from "./session/runs.js";
+
+/** Resolve the user's storage and optional configuration paths without opening a host. */
+export function userPaths(overrides: HostOptions = {}) {
+  // Effect's default provider caches the environment after its first lookup.
+  return Effect.runPromise(
+    resolveUserPaths(overrides).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord({ ...process.env }),
+      ),
+      Effect.provide(platform),
+    ),
+  );
+}
+
+export function configSchema() {
+  return Schema.toJsonSchemaDocument(Config, { onExcessProperty: "error" }).schema;
+}
 
 /** Open an embedded host. Closing it stops all sessions before releasing storage. */
 export function openHost(options: HostOptions = {}) {

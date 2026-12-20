@@ -30,7 +30,7 @@ export interface RunStats {
 
 export type RunResult = RunStart & RunStats & Outcome;
 export type RunRecord = RunStart &
-  ({ reason: "running" } | (RunStats & { reason: Outcome["reason"] }));
+  ({ reason: "running" | "interrupted" } | (RunStats & { reason: Outcome["reason"] }));
 
 export type RequestSpec =
   | { purpose: "conversation"; attempt: number; maxTokens?: never }
@@ -58,6 +58,8 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
     record TEXT NOT NULL CHECK(json_valid(record))
   ) STRICT`;
+  yield* sql`CREATE INDEX IF NOT EXISTS running_sessions ON runs(session_id)
+    WHERE json_extract(record, '$.reason') = 'running'`;
   yield* sql`CREATE TABLE IF NOT EXISTS requests (
     run_id TEXT NOT NULL REFERENCES runs(id), request_index INTEGER NOT NULL,
     record TEXT NOT NULL CHECK(json_valid(record)), PRIMARY KEY(run_id,request_index)
@@ -66,6 +68,11 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
   const decodeRun: (json: string) => RunRecord = JSON.parse;
   const decodeRequest: (json: string) => RequestRecord = JSON.parse;
   return {
+    // Recovery cannot reconstruct final usage or know when work stopped.
+    interruptAbandoned: (sessionId: string) => sql`
+      UPDATE runs SET record = json_set(record, '$.reason', 'interrupted')
+      WHERE session_id = ${sessionId} AND json_extract(record, '$.reason') = 'running'
+    `,
     start: (run: RunStart) =>
       sql`INSERT INTO runs VALUES (${run.runId},${run.sessionId},${JSON.stringify({ ...run, reason: "running" })})`,
     finish: (run: RunRecord) =>
