@@ -3,20 +3,7 @@ import type { UserMessage } from "@earendil-works/pi-ai";
 import type { SqliteClient } from "@effect/sql-sqlite-node";
 import { Effect, Option, Stream } from "effect";
 import { decodeMessage } from "./messages.js";
-
-/** Displayable history. A complete agent message replaces any earlier text deltas. */
-export type TranscriptEvent =
-  | { type: "user_message"; messageId: string; content: UserMessage["content"] }
-  | { type: "agent_message"; messageId: string; text: string }
-  | { type: "tool_start"; id: string; name: string }
-  | {
-      type: "tool_end";
-      id: string;
-      isError: boolean;
-      /** Live only. Execution handles are local to the current supervisor. */
-      executionId?: number;
-    }
-  | { type: "compaction"; id: string };
+import type { TranscriptEvent } from "./events.js";
 
 export function userMessage(messageId: string, input: UserMessage["content"]): TranscriptEvent {
   const content =

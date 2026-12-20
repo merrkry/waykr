@@ -5,8 +5,11 @@ import { chmod, lstat, mkdir, readFile, rmdir, symlink, writeFile } from "node:f
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { connect } from "../../src/client.js";
+import { createModels, fauxAssistantMessage as reply, fauxProvider } from "@earendil-works/pi-ai";
+import { openLocalHost } from "../../src/host.js";
+import { connect, SessionError, SignInRequiredError } from "../../src/client.js";
 import { openHost } from "../../src/index.js";
 
 const root = process.argv[2]!;
@@ -77,6 +80,13 @@ async function start(...args: Array<string>) {
   };
 }
 
+if (process.argv[3]) {
+  const client = await connect({ socket: process.argv[3] });
+  const session = await client.createSession();
+  console.log(session.sessionId);
+  await new Promise<never>(() => {});
+}
+
 await chmod(root, 0o700);
 await writeFile(
   configPath,
@@ -90,6 +100,59 @@ await using embedded = await openHost({ dataDir, configPath });
 for (const cwd of [root, dataDir]) {
   const session = await embedded.createSession({ cwd });
   await session.close();
+}
+
+async function collect<A>(stream: AsyncIterable<A>) {
+  const values = [];
+  for await (const item of stream) {
+    values.push(item);
+  }
+  return values;
+}
+
+async function history() {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  await using host = await openLocalHost({ dataDir }, models);
+  await using session = await host.createSession({ model: faux.getModel(), cwd: root });
+  faux.setResponses(Array.from({ length: 10 }, () => reply("offline reply")));
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await session.run([{ type: "text", text: "hello " + i }])).reason, "completed");
+  }
+  return { id: session.sessionId, events: await collect(session.transcript()) };
+}
+
+async function disconnect(socket: string) {
+  const child = spawn(process.execPath, [import.meta.filename, root, socket], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const exited = once(child, "exit");
+  const lines = createInterface({ input: child.stdout });
+  let id;
+  try {
+    const { value } = await lines[Symbol.asyncIterator]().next();
+    assert.ok(typeof value === "string");
+    id = value;
+    await assert.rejects(embedded.resumeSession(id), /already active/);
+  } finally {
+    lines.close();
+    child.kill("SIGKILL");
+    await exited;
+  }
+  // The server may not have received EOF yet.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const session = await embedded.resumeSession(id);
+      await session.close();
+      return;
+    } catch (error) {
+      if (!(error instanceof SessionError && error.code === "busy" && attempt < 100)) {
+        throw error;
+      }
+      await delay(10);
+    }
+  }
 }
 
 async function shared() {
@@ -117,7 +180,52 @@ async function shared() {
   await assert.rejects(first.listSessions({ cursor: "bad" }), /Invalid session cursor/);
   await assert.rejects(first.listSessions({ cwd: "" }), /working directory/);
   await assert.rejects(first.listSessions({ limit: 0 }), /page size/);
+  await assert.rejects(first.resumeSession("bad"), { code: "notFound" });
+  await assert.rejects(first.createSession({ cwd: "" }), /working directory/);
+  const unsupported = { cwd: root, inference: { apiKey: "private" } };
+  await assert.rejects(first.createSession(unsupported), {
+    message: "Invalid remote session settings",
+  });
+  await assert.rejects(first.createSession({ auth: { type: "chatgpt" } }), SignInRequiredError);
+  await assert.rejects(first.createSession({ model: { provider: "unknown", id: "unknown" } }), {
+    code: "unknownModel",
+  });
+
+  const agent = await first.createSession();
+  assert.equal(agent.cwd, process.cwd());
+  const id = agent.sessionId;
+  await assert.rejects(second.resumeSession(id), { code: "busy" });
+  await assert.rejects(embedded.resumeSession(id), { code: "busy" });
+  await Promise.all([agent.close(), agent.close()]);
+  const reopened = await first.resumeSession(id, { cwd: "." });
+  await assert.rejects(collect(agent.transcript()), { code: "notFound" });
+  await agent.close();
+  assert.deepEqual(await collect(reopened.transcript()), []);
+  await assert.rejects(second.resumeSession(id), { code: "busy" });
+
+  const saved = await history();
+  const other = await second.resumeSession(saved.id);
+  assert.equal(other.cwd, root);
+  assert.equal(saved.events.length, 20);
+  for await (const event of other.transcript()) {
+    assert.deepEqual(event, saved.events[0]);
+    // Leave the replay suspended until a separate request on this socket finishes.
+    await delay(50);
+    await Promise.race([
+      second.listSessions(),
+      delay(1000, undefined, { ref: false }).then(() => assert.fail("stalled behind replay")),
+    ]);
+    break;
+  }
   await first.close();
+  await reopened.close();
+  await using resumed = await second.resumeSession(id);
+  assert.equal(resumed.cwd, process.cwd());
+  await disconnect(socket);
+  assert.deepEqual(await collect(other.transcript()), saved.events);
+  await assert.rejects(embedded.resumeSession(saved.id), { code: "busy" });
+  await other.close();
+  await resumed.close();
   assert.deepEqual(
     await second.listSessions({ cwd: root }),
     await embedded.listSessions({ cwd: root }),
@@ -167,7 +275,7 @@ const other = createServer((socket) => {
 other.listen(wrong);
 await once(other, "listening");
 try {
-  await assert.rejects(connect({ socket: wrong }), /protocol 1.*protocol 99/);
+  await assert.rejects(connect({ socket: wrong }), /protocol 2.*protocol 99/);
 } finally {
   other.close();
 }

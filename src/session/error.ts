@@ -1,4 +1,4 @@
-import { Data } from "effect";
+import { Data, Record, Schema } from "effect";
 
 const messages = {
   notFound: "Unknown session",
@@ -7,6 +7,8 @@ const messages = {
   missingModel: "Select a model in the session options or configuration file",
   unknownModel: "Unknown model",
 };
+
+export const SessionErrorCode = Schema.Literals(Record.keys(messages));
 
 /** Safe to report to a client without exposing storage or provider details. */
 export class SessionError extends Data.TaggedError("SessionError")<{

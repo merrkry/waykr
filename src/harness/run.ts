@@ -6,7 +6,7 @@ import { makeSubmissions, snapshot } from "./submission.js";
 import type { Insertion, SubmitOptions } from "./submission.js";
 import type { Session, SessionStore } from "../session/store.js";
 import { agentMessageId, userMessage } from "../session/transcript.js";
-import type { TranscriptEvent } from "../session/transcript.js";
+import type { TranscriptEvent } from "../session/events.js";
 import type {
   Outcome,
   RequestRecord,

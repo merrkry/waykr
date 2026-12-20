@@ -1,14 +1,18 @@
 import { resolve } from "node:path";
 import { layerNet } from "@effect/platform-node-shared/NodeSocket";
-import { Context, Effect, Layer, ManagedRuntime, Schedule } from "effect";
+import { Context, Effect, Layer, ManagedRuntime, Option, Schedule, Schema, Stream } from "effect";
 import { RpcClient } from "effect/rpc";
 import { application } from "./application.js";
-import { framing, protocolVersion, service } from "./ipc/protocol.js";
+import { SignInRequiredError } from "./auth/error.js";
+import { defaultProcessEnv } from "./process/env.js";
+import { fitsFrame, framing, protocolVersion, service, SessionSettings } from "./ipc/protocol.js";
 import { ConnectionError, socketPath } from "./ipc/socket.js";
 import { listQuery } from "./session/list.js";
 import type { ListSessionsOptions } from "./session/list.js";
-import { SessionError } from "./session/error.js";
+import { SessionError, SessionErrorCode } from "./session/error.js";
 
+export { SignInRequiredError, SessionError, defaultProcessEnv };
+export type { TranscriptEvent } from "./session/events.js";
 export { ConnectionError } from "./ipc/socket.js";
 export type { ListSessionsOptions, SessionInfo } from "./session/list.js";
 
@@ -17,6 +21,25 @@ export interface ConnectOptions {
   /** When supplied, require the running server to have opened these paths. */
   dataDir?: string;
   configPath?: string;
+}
+
+export interface RemoteSessionOptions extends Omit<typeof SessionSettings.Type, "processEnv"> {
+  /** Relative to the caller. Resume defaults to the session's last directory. */
+  cwd?: string;
+  /** Complete tool environment. Defaults to the caller's defaultProcessEnv(). */
+  processEnv?: Readonly<Record<string, string>>;
+}
+
+const settingsFor = Schema.decodeUnknownOption(SessionSettings, { onExcessProperty: "error" });
+const isSessionCode = Schema.is(SessionErrorCode);
+
+function failure(error: unknown) {
+  if (isSessionCode(error)) {
+    return new SessionError({ code: error });
+  }
+  return error === "signInRequired"
+    ? new SignInRequiredError()
+    : new ConnectionError("Waykr request failed");
 }
 
 const makeClient = RpcClient.make(service, { disableTracing: true });
@@ -35,7 +58,7 @@ export async function connect(options: ConnectOptions) {
   const runtime = ManagedRuntime.make(
     Layer.effect(Client, makeClient).pipe(Layer.provide(transport)),
   );
-  const close = () => runtime.dispose();
+
   try {
     const client = await runtime.runPromise(Client);
     const status = await runtime
@@ -59,27 +82,88 @@ export async function connect(options: ConnectOptions) {
     if (options.configPath !== undefined && resolve(options.configPath) !== status.configPath) {
       throw new ConnectionError("Server configuration does not match --config");
     }
+    let closing: Promise<void> | undefined;
+    let usedSessions = false;
+    const protocol = protocolVersion;
+    async function shutdown() {
+      try {
+        if (usedSessions) {
+          // Wait for writer locks to be released on a graceful close.
+          // EOF also releases them when the transport has already failed.
+          await runtime.runPromise(
+            client
+              .closeSessions({ protocol })
+              .pipe(Effect.timeout("5 seconds"), Effect.ignoreCause),
+          );
+        }
+      } finally {
+        await runtime.dispose();
+      }
+    }
+    const close = () => (closing ??= shutdown());
+
+    async function open(options: RemoteSessionOptions, sessionId?: string) {
+      if (closing) {
+        throw new ConnectionError("Waykr client closed");
+      }
+      const { cwd, processEnv = defaultProcessEnv(), ...overrides } = options;
+      if (cwd === "") {
+        throw new ConnectionError("Expected a working directory");
+      }
+      const settings = settingsFor({ ...overrides, processEnv });
+      if (Option.isNone(settings)) {
+        throw new ConnectionError("Invalid remote session settings");
+      }
+      const request = {
+        protocol,
+        settings: settings.value,
+        ...(cwd !== undefined && { cwd: resolve(cwd) }),
+      } as const;
+      if (!fitsFrame({ ...request, sessionId })) {
+        throw new ConnectionError("Remote session settings exceed the protocol frame limit");
+      }
+      usedSessions = true;
+      const opened = await runtime.runPromise(
+        (sessionId === undefined
+          ? client.createSession({ ...request, cwd: request.cwd ?? process.cwd() })
+          : client.resumeSession({ ...request, sessionId })
+        ).pipe(Effect.mapError(failure)),
+      );
+      const ref = { protocol, handle: opened.handle } as const;
+      let disposed: Promise<void> | undefined;
+      const release = () =>
+        (disposed ??=
+          closing ?? runtime.runPromise(client.closeSession(ref).pipe(Effect.mapError(failure))));
+      return {
+        sessionId: opened.sessionId,
+        cwd: opened.cwd,
+        /** Stream the history snapshot taken when iteration starts on the server. */
+        transcript() {
+          return Stream.toAsyncIterable(
+            client.transcript(ref, { streamBufferSize: 1 }).pipe(Stream.mapError(failure)),
+          );
+        },
+        close: release,
+        [Symbol.asyncDispose]: release,
+      };
+    }
+
     return {
       status: { ...status, socket },
+      createSession: (options: RemoteSessionOptions = {}) => open(options),
+      resumeSession: (sessionId: string, options: RemoteSessionOptions = {}) =>
+        open(options, sessionId),
       async listSessions(options: ListSessionsOptions = {}) {
         const query = await Effect.runPromise(listQuery(options));
         return runtime.runPromise(
-          client
-            .listSessions({ protocol: protocolVersion, ...query })
-            .pipe(
-              Effect.mapError((error) =>
-                error === "invalidCursor"
-                  ? new SessionError({ code: "invalidCursor" })
-                  : new ConnectionError("Could not list sessions"),
-              ),
-            ),
+          client.listSessions({ protocol, ...query }).pipe(Effect.mapError(failure)),
         );
       },
       close,
       [Symbol.asyncDispose]: close,
     };
   } catch (error) {
-    await close();
+    await runtime.dispose();
     throw error;
   }
 }
