@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { Schema } from "effect";
 import { Rpc, RpcGroup, RpcSerialization } from "effect/rpc";
-import { Config } from "../config.js";
+import { sessionDefaults } from "../session/settings.js";
 import { SessionErrorCode } from "../session/error.js";
 import { RequestRecord, RunRecord, RunResult } from "../session/records.js";
 import { MessageContent, Progress, TranscriptEvent } from "../session/events.js";
@@ -28,14 +28,11 @@ const status = Schema.Struct({
   pid: Schema.Int,
   dataDir: Schema.String,
   configPath: Schema.optionalKey(Schema.String),
-  configuredDiscovery: Config.fields.discovery,
+  configuredDiscovery: sessionDefaults.discovery,
 });
 
 export const SessionSettings = Schema.Struct({
-  model: Config.fields.model,
-  auth: Config.fields.auth,
-  discovery: Config.fields.discovery,
-  limits: Config.fields.limits,
+  ...sessionDefaults,
   systemPrompt: Schema.optionalKey(Schema.String),
   processEnv: Schema.Record(Schema.String, Schema.String),
 });

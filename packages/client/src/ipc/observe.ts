@@ -1,7 +1,6 @@
 import { Effect, Stream } from "effect";
 import type { RpcClient, RpcGroup } from "effect/rpc";
-import type { RunOptions } from "../harness/run.js";
-import type { Submission, SubmitOptions } from "../harness/submission.js";
+import type { RunOptions, Submission, SubmitOptions } from "../session/run.js";
 import type { RunResult } from "../session/records.js";
 import { fitsFrame, protocolVersion } from "./protocol.js";
 import type { Execution, Frame, service } from "./protocol.js";

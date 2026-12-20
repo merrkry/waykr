@@ -1,17 +1,8 @@
 {
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2024",
-    "module": "NodeNext",
-    "types": ["node"],
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "verbatimModuleSyntax": true,
-    "skipLibCheck": true,
-    "noEmitOnError": true,
     "rootDir": ".",
-    "outDir": "dist",
-    "declaration": true
+    "outDir": "dist"
   },
   "include": ["src", "test", "oxlint.config.ts"]
 }

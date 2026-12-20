@@ -1,6 +1,6 @@
+import { AuthError, SignInRequiredError } from "@waykr/client/contract";
 import { Schema } from "effect";
 import { application } from "../application.js";
-import { AuthError, SignInRequiredError } from "./error.js";
 import { openCredentials } from "./store.js";
 import { accessToken, resource } from "./tokens.js";
 import type { Http } from "./tokens.js";

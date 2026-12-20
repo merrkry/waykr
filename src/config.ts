@@ -1,3 +1,4 @@
+import { sessionDefaults } from "@waykr/client/contract";
 import { Effect, FileSystem, Path, Result, Schema, SchemaIssue } from "effect";
 import { Jsonc } from "effect/encoding";
 import { UserDirectories } from "effect/persistence";
@@ -10,34 +11,9 @@ export interface PathOptions {
   configPath?: string;
 }
 
-const name = Schema.NonEmptyString.check(Schema.isTrimmed());
-const limit = Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0)));
-
-export const Auth = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("api-key") }),
-  Schema.Struct({ type: Schema.Literal("chatgpt"), account: limit }),
-]);
-
 export const Config = Schema.Struct({
   version: Schema.Literal(1),
-  auth: Schema.optionalKey(Auth),
-  model: Schema.optionalKey(Schema.Struct({ provider: name, id: name })),
-  discovery: Schema.optionalKey(
-    Schema.Struct({
-      agentsMd: Schema.optionalKey(Schema.Boolean),
-      skills: Schema.optionalKey(Schema.Boolean),
-    }),
-  ),
-  limits: Schema.optionalKey(
-    Schema.Struct({
-      maxRunning: limit,
-      managementTimeoutMs: limit,
-      maxRecords: limit,
-      maxResultBytes: limit,
-      resultBytes: limit,
-      historyBytes: limit,
-    }),
-  ),
+  ...sessionDefaults,
 });
 const decode = Schema.decodeUnknownEffect(Config, { onExcessProperty: "error" });
 const format = SchemaIssue.makeFormatterStandardSchemaV1();

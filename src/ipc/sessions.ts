@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { SessionError } from "@waykr/client/contract";
+import type { OnDisconnect } from "@waykr/client/protocol";
 import { Deferred, Effect } from "effect";
 import type { Agent, AttachmentOptions } from "../index.js";
-import { SessionError } from "../session/error.js";
-import type { OnDisconnect } from "./protocol.js";
 
 interface Entry {
   clientId: number;

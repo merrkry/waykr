@@ -1,6 +1,6 @@
+import { AuthError, authMessage } from "@waykr/client/contract";
 import { Console, Effect, Option } from "effect";
 import { CliError, Command, Flag } from "effect/cli";
-import { AuthError, authMessage } from "../auth/error.js";
 import type { Account } from "../auth/store.js";
 import { resolveDataDir } from "../config.js";
 

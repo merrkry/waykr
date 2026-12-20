@@ -9,7 +9,12 @@ rumdl = "0.4.2"
 description = "Format project files"
 run = "oxfmt --write ."
 
+[tasks."build:client"]
+description = "Compile the standalone socket client and shared session contract"
+run = "pnpm exec tsc -p packages/client"
+
 [tasks.check]
+depends = ["build:client"]
 description = "Check formatting, Markdown, lint and types"
 run = [
   "oxfmt --check .",
@@ -19,6 +24,7 @@ run = [
 ]
 
 [tasks.build]
+depends = ["build:client"]
 description = "Compile ESM and type declarations"
 run = "pnpm exec tsc -p tsconfig.build.json"
 
@@ -28,5 +34,6 @@ depends = ["build"]
 run = "pnpm exec vitest run"
 
 [tasks."test:unit"]
+depends = ["build:client"]
 description = "Run deterministic tests without building runtime scenarios"
 run = "pnpm exec vitest run --dir src"

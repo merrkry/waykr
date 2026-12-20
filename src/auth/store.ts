@@ -3,8 +3,8 @@ import { lstat, mkdir, open } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
+import { AuthError } from "@waykr/client/contract";
 import { Predicate, Schema } from "effect";
-import { AuthError } from "./error.js";
 import { tryLock } from "../lock.js";
 
 const Tokens = Schema.Struct({

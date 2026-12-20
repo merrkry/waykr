@@ -4,13 +4,13 @@ import type {
   SimpleStreamOptions,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
+import type { RequestSpec, RequestStart } from "@waykr/client/contract";
 import { Effect } from "effect";
 import { identity } from "effect/Function";
 import type { Run } from "./run.js";
 import type { makeCacheStats } from "./cache.js";
 import { requestOptions } from "../providers.js";
 import type { Provider } from "../providers.js";
-import type { RequestSpec, RequestStart } from "../session/records.js";
 
 export type Generate = (
   context: TranscriptContext,

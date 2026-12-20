@@ -1,8 +1,7 @@
 import type { SqliteClient } from "@effect/sql-sqlite-node";
+import type { RequestRecord, RunRecord, RunStart } from "@waykr/client/contract";
 import { Effect } from "effect";
 import { invalid } from "../input.js";
-
-import type { RequestRecord, RunRecord, RunStart } from "./records.js";
 
 // The SQL reader exposed to executions only permits sessions and events.
 // Diagnostics carry no response text, provider error bodies or credentials.

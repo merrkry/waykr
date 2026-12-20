@@ -1,7 +1,7 @@
+import { SessionError } from "@waykr/client/contract";
+import type { RequestRecord, RunRecord } from "@waykr/client/contract";
 import type { Effect } from "effect";
 import type { makeLocalAgent } from "../agent.js";
-import { SessionError } from "./error.js";
-import type { RunRecord, RequestRecord } from "./records.js";
 import type { Session } from "./store.js";
 
 export interface DetachedOptions {

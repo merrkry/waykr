@@ -6,21 +6,26 @@ import { openLocalHost } from "./host.js";
 import type { PathOptions } from "./config.js";
 import type { HostOptions } from "./host.js";
 
+export { SessionError, SignInRequiredError, defaultProcessEnv } from "@waykr/client/contract";
+export type {
+  ListSessionsOptions,
+  RequestRecord,
+  RunEvent,
+  RunOptions,
+  RunRecord,
+  RunResult,
+  SessionInfo,
+  Submission,
+  SubmitOptions,
+  TranscriptEvent,
+} from "@waykr/client/contract";
 export { chatGPT } from "./auth/chatgpt.js";
-export { SignInRequiredError } from "./auth/error.js";
 export type { LoginOptions as ChatGPTLoginOptions } from "./auth/authorize.js";
 export type { Account as ChatGPTAccount } from "./auth/store.js";
-export { defaultProcessEnv } from "./process/env.js";
 export type { Discovery } from "./context.js";
 export type { PathOptions } from "./config.js";
 export type { HostOptions, SessionOptions } from "./host.js";
 export type { McpServer } from "./mcp/client.js";
-export type { Submission, SubmitOptions } from "./harness/submission.js";
-export type { RunOptions, RunEvent } from "./harness/run.js";
-export { SessionError } from "./session/error.js";
-export type { ListSessionsOptions, SessionInfo } from "./session/list.js";
-export type { RequestRecord, RunRecord, RunResult } from "./session/records.js";
-export type { TranscriptEvent } from "./session/events.js";
 
 /** Resolve the user's storage and optional configuration paths without opening a host. */
 export function userPaths(overrides: PathOptions = {}) {
