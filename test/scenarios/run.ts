@@ -12,7 +12,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import { openLocalHost } from "../../src/host.js";
-import { openHost } from "../../src/index.js";
+import { openHost, SessionError } from "../../src/index.js";
 import type { RunEvent, TranscriptEvent } from "../../src/index.js";
 
 const faux = fauxProvider();
@@ -49,9 +49,16 @@ async function independent() {
   await assert.rejects(a.run("still busy"), /already active/);
   await Promise.all([a.close(), a.close()]);
   assert.equal((await first).reason, "aborted");
-  const opening = host.resumeSession(a.sessionId, settings);
-  await assert.rejects(host.resumeSession(a.sessionId, settings), /already active/);
-  const resumed = await opening;
+  const attempts = await Promise.allSettled([
+    host.resumeSession(a.sessionId, settings),
+    host.resumeSession(a.sessionId, settings),
+  ]);
+  const resumed = attempts.find((attempt) => attempt.status === "fulfilled")?.value;
+  const failure: unknown = attempts.find((attempt) => attempt.status === "rejected")?.reason;
+  assert.ok(resumed);
+  assert.equal(resumed.sessionId, a.sessionId);
+  assert.ok(failure instanceof SessionError);
+  assert.equal(failure.code, "busy");
   await host.close();
   await assert.rejects(resumed.run("closed"), /closed/i);
   await assert.rejects(host.createSession(settings), /disposed/i);
