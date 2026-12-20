@@ -23,6 +23,7 @@ for (const scenario of [
   "compaction",
   "context",
   "config",
+  "credentials",
   "catalog",
   "ownership",
   "submission",
@@ -43,6 +44,7 @@ for (const scenario of [
         const root = [
           "context",
           "config",
+          "credentials",
           "catalog",
           "ownership",
           "submission",
