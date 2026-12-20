@@ -1,25 +1,23 @@
 import type { Models } from "@earendil-works/pi-ai";
 import { Context, Effect, Exit, FileSystem, Layer, ManagedRuntime, Path, Scope } from "effect";
 import { makeLocalAgent } from "./agent.js";
+import { readConfig } from "./config.js";
+import type { HostOptions } from "./config.js";
 import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
 import { platform } from "./platform.js";
 import { openSessionStore } from "./session/store.js";
 
-export interface HostOptions {
-  /** Omit for a temporary store removed when the host closes. */
-  dataDir?: string;
-}
-
 export interface SessionOptions extends Omit<AgentConfig, "models" | "model"> {
-  model: { provider: string; id: string };
+  model?: { provider: string; id: string };
   /** Base for local file and process operations. The caller supplies any sandbox. */
   cwd?: string;
   discovery?: Discovery;
 }
 
-const makeHost = Effect.fn("makeHost")(function* ({ dataDir }: HostOptions) {
+const makeHost = Effect.fn("makeHost")(function* ({ dataDir, configPath }: HostOptions) {
+  const config = configPath === undefined ? undefined : yield* readConfig(configPath);
   let database: string | undefined;
   if (dataDir !== undefined) {
     const fs = yield* FileSystem.FileSystem;
@@ -58,7 +56,7 @@ const makeHost = Effect.fn("makeHost")(function* ({ dataDir }: HostOptions) {
     yield* reserve(session.id);
     return session;
   });
-  return { store, scope, acquire };
+  return { store, scope, acquire, config };
 });
 
 const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>("waykr/Host");
@@ -70,7 +68,7 @@ export async function openLocalHost(
   const runtime = ManagedRuntime.make(
     Layer.effect(HostService, makeHost(options)).pipe(Layer.provideMerge(platform)),
   );
-  const { store, scope, acquire } = await runtime
+  const { store, scope, acquire, config } = await runtime
     .runPromise(HostService)
     .catch(async (error: unknown) => {
       await runtime.dispose();
@@ -82,14 +80,26 @@ export async function openLocalHost(
   function open(settings: SessionOptions, id?: string) {
     return runtime.runPromise(
       Effect.gen(function* () {
-        const model = models.getModel(settings.model.provider, settings.model.id);
+        const selected = settings.model ?? config?.model;
+        if (!selected) {
+          return yield* invalid("Select a model in the session options or configuration file");
+        }
+        const model = models.getModel(selected.provider, selected.id);
         if (!model) {
           return yield* invalid("Unknown model");
         }
         const child = yield* Scope.fork(scope);
         const build = Effect.gen(function* () {
           const session = yield* acquire(id);
-          return yield* makeLocalAgent({ ...settings, model, models, store, session });
+          return yield* makeLocalAgent({
+            ...settings,
+            discovery: { ...config?.discovery, ...settings.discovery },
+            limits: { ...config?.limits, ...settings.limits },
+            model,
+            models,
+            store,
+            session,
+          });
         });
         const { sessionId, run, steer, abort, cacheStats } = yield* build.pipe(
           Scope.provide(child),
@@ -114,8 +124,8 @@ export async function openLocalHost(
     );
   }
   return {
-    createSession: (settings: SessionOptions) => open(settings),
-    resumeSession: (sessionId: string, settings: SessionOptions) => open(settings, sessionId),
+    createSession: (settings: SessionOptions = {}) => open(settings),
+    resumeSession: (sessionId: string, settings: SessionOptions = {}) => open(settings, sessionId),
     close: closeHost,
     [Symbol.asyncDispose]: closeHost,
   };
