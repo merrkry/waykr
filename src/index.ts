@@ -9,6 +9,7 @@ export { chatGPT } from "./auth/chatgpt.js";
 export { SignInRequiredError } from "./auth/error.js";
 export type { LoginOptions as ChatGPTLoginOptions } from "./auth/authorize.js";
 export type { Account as ChatGPTAccount } from "./auth/store.js";
+export { defaultProcessEnv } from "./process/env.js";
 export type { Discovery } from "./context.js";
 export type { HostOptions } from "./config.js";
 export type { SessionOptions } from "./host.js";

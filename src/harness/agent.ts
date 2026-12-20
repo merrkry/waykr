@@ -52,7 +52,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   };
   const mcp =
     options.mcpServers && Object.keys(options.mcpServers).length
-      ? yield* makeRegistry(options.mcpServers, environment.resolve)
+      ? yield* makeRegistry(options.mcpServers, environment)
       : undefined;
   const runtime = yield* makeRuntime({
     mcp,

@@ -3,6 +3,8 @@ import { http, make, stdio, Transport } from "effect/ai/McpClient";
 import { v2025_06_18, v2025_11_25, v2026_07_28 } from "effect/ai/McpProtocol";
 import { FetchHttpClient } from "effect/http";
 import { ChildProcess } from "effect/process";
+import type { Environment } from "../environment.js";
+import { childEnv } from "../process/env.js";
 import { application } from "../application.js";
 
 const protocols = {
@@ -38,7 +40,7 @@ const Server = Schema.Union([
 ]);
 
 /** Trusted host configuration. The protocol defaults to 2026-07-28 without fallback.
- * A stdio child inherits the host environment with env overrides and resolves relative
+ * A stdio child uses the session process environment with env overrides and resolves relative
  * working directories from the agent cwd. Streamable HTTP uses the configured endpoint
  * directly and reserves protocol headers for the client. The transport limit
  * defaults to 1 MiB and can be raised to 8 MiB for source-backed replies. */
@@ -84,7 +86,10 @@ export const configure = Effect.fnUntraced(function* (
   return { ...server, url: url.href, headers };
 });
 
-export const connect = Effect.fnUntraced(function* (server: McpServer) {
+export const connect = Effect.fnUntraced(function* (
+  server: McpServer,
+  processEnv: Environment["processEnv"],
+) {
   const protocol = protocols[server.protocolVersion ?? "2026-07-28"];
   const maxMessageBytes = server.maxMessageBytes ?? 1024 * 1024;
   const transport =
@@ -92,8 +97,7 @@ export const connect = Effect.fnUntraced(function* (server: McpServer) {
       ? yield* stdio({
           command: ChildProcess.make(server.executable, server.args ?? [], {
             cwd: server.cwd,
-            env: server.env,
-            extendEnv: true,
+            env: { ...processEnv, ...childEnv(server.env ?? {}) },
             forceKillAfter: "1 second",
           }),
           protocol,

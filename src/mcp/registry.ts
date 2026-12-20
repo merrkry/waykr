@@ -4,6 +4,7 @@ import { Cause, Clock, Duration, Effect, Exit, Fiber, Option, RcMap, Semaphore }
 import type { McpClient } from "effect/ai/McpClient";
 import type { McpClientError } from "effect/ai/McpClientError";
 import type { Tool } from "effect/ai/McpSchema";
+import type { Environment } from "../environment.js";
 import { configure, connect } from "./client.js";
 import type { McpServer } from "./client.js";
 
@@ -60,7 +61,7 @@ function callError({ reason }: McpClientError) {
 
 export const makeRegistry = Effect.fn("makeRegistry")(function* (
   servers: Readonly<Record<string, McpServer>>,
-  resolve: (path: string) => string,
+  { resolve, processEnv }: Pick<Environment, "resolve" | "processEnv">,
 ) {
   const aliases = Object.keys(servers).sort();
   if (aliases.length > 32) {
@@ -73,7 +74,10 @@ export const makeRegistry = Effect.fn("makeRegistry")(function* (
     }
     configs.set(alias, yield* configure(servers[alias], resolve));
   }
-  const clients = yield* RcMap.make({ lookup: connect, idleTimeToLive: Duration.infinity });
+  const clients = yield* RcMap.make({
+    lookup: (server: McpServer) => connect(server, processEnv),
+    idleTimeToLive: Duration.infinity,
+  });
   const scope = yield* Effect.scope;
 
   function entry(name: string, config: McpServer) {
