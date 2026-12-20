@@ -4,7 +4,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { Effect, Predicate, Struct } from "effect";
 import { application } from "./application.js";
-import { authMessage } from "./auth/error.js";
+import { SignInRequiredError, authMessage } from "./auth/error.js";
 import { connectChatGPTPlan } from "./auth/plan.js";
 import type { ChatGPTPlan } from "./auth/plan.js";
 import { resource } from "./auth/tokens.js";
@@ -51,7 +51,7 @@ export const prepareProvider = Effect.fn("prepareProvider")(function* (
   }
   const chatGPT = yield* Effect.tryPromise({
     try: () => connectChatGPTPlan(directory, auth.account, http),
-    catch: (error) => invalid(authMessage(error)),
+    catch: (error) => (error instanceof SignInRequiredError ? error : invalid(authMessage(error))),
   });
   // The ChatGPT endpoint requires exec to be declared in additional_tools.
   // Keep the shared API-key model unchanged.

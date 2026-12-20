@@ -1,0 +1,18 @@
+import { Data } from "effect";
+
+const messages = {
+  notFound: "Unknown session",
+  busy: "Session already active",
+  invalidCursor: "Invalid session cursor",
+  missingModel: "Select a model in the session options or configuration file",
+  unknownModel: "Unknown model",
+};
+
+/** Safe to report to a client without exposing storage or provider details. */
+export class SessionError extends Data.TaggedError("SessionError")<{
+  code: keyof typeof messages;
+}> {
+  override get message() {
+    return messages[this.code];
+  }
+}

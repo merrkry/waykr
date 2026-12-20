@@ -7,6 +7,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../input.js";
 import { makeCatalog } from "./catalog.js";
+import { SessionError } from "./error.js";
 import { rowsOrError, tables } from "./history.js";
 import type { parameters } from "./history.js";
 import { claimSession } from "./owner.js";
@@ -90,7 +91,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
       FROM sessions WHERE id = ${id}
     `;
     if (!row) {
-      return yield* invalid("Unknown session");
+      return yield* new SessionError({ code: "notFound" });
     }
     return row.sequence;
   });
@@ -238,7 +239,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     const id = existing ?? randomUUID();
     if (existing !== undefined) {
       if (!isSessionId(id)) {
-        return yield* invalid("Unknown session");
+        return yield* new SessionError({ code: "notFound" });
       }
       // Never create a lock file for an unknown session.
       yield* latest(id);

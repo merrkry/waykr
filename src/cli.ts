@@ -6,9 +6,10 @@ import { Effect, Layer } from "effect";
 import { Command } from "effect/cli";
 import { application } from "./application.js";
 import { auth } from "./cli/auth.js";
+import { acp } from "./cli/acp.js";
 import { platform } from "./platform.js";
 
-const waykr = Command.make(application.name).pipe(Command.withSubcommands([auth]));
+const waykr = Command.make(application.name).pipe(Command.withSubcommands([acp, auth]));
 runMain(
   Command.run(waykr, { version: application.version }).pipe(
     Effect.provide(Layer.mergeAll(platform, stdio, terminal)),

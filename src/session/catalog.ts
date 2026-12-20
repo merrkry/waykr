@@ -1,5 +1,6 @@
 import type { SqliteClient } from "@effect/sql-sqlite-node";
 import { Effect, Path, Schema } from "effect";
+import { SessionError } from "./error.js";
 import { invalid } from "../input.js";
 
 export interface SessionInfo {
@@ -68,7 +69,7 @@ export const makeCatalog = Effect.fnUntraced(function* (sql: SqliteClient.Sqlite
       }
       if (cursor !== undefined) {
         const [timestamp, id] = yield* decodeCursor(cursor).pipe(
-          Effect.mapError(() => invalid("Invalid session cursor")),
+          Effect.mapError(() => new SessionError({ code: "invalidCursor" })),
         );
         conditions.push(sql`(updated_at, session_id) < (${timestamp}, ${id})`);
       }
