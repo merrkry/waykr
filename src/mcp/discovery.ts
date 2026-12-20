@@ -1,9 +1,9 @@
-import { searchCatalog } from "@earendil-works/pi-codemode/discovery";
-import type { DiscoveryNamespace, DiscoveryTool } from "@earendil-works/pi-codemode/discovery";
 import { Clock, Effect, Result } from "effect";
 import type { Schema } from "effect";
 import type { Tool } from "effect/ai/McpSchema";
 import { parseJson } from "../json.js";
+import { rankTools } from "./ranking.js";
+import type { SearchSource } from "./ranking.js";
 import type { Catalog, Registry } from "./registry.js";
 
 const pageBytes = 8 * 1024;
@@ -181,44 +181,14 @@ export function listTools(server: string, catalog: Catalog, cursor?: string) {
   };
 }
 
-interface SearchSource {
-  server: string;
-  catalog: Catalog;
-  description?: string;
-}
-
-function rank(query: string, sources: ReadonlyArray<SearchSource>, scoped: boolean) {
-  const namespaces: Array<DiscoveryNamespace> = [];
-  const tools: Array<DiscoveryTool> = [];
-  const originals = new Map<string, { server: string; tool: Tool }>();
-  for (const { server, catalog, description } of sources) {
-    namespaces.push({ name: server, ...(description && { description }) });
-    // Pi looks up ranked tools by name alone. Quote the alias to keep even
-    // pairs such as ("a__b", "c") and ("a", "b__c") distinct.
-    const prefix = scoped ? "" : JSON.stringify(server) + "__";
-    for (const tool of catalog.tools.values()) {
-      const name = prefix + tool.name;
-      originals.set(name, { server, tool });
-      tools.push({
-        name,
-        namespace: server,
-        description: tool.description ?? tool.title ?? "",
-        inputSchema: tool.inputSchema,
-      });
-    }
-  }
-  const hits = searchCatalog(
-    { namespaces, tools },
-    query,
-    searchLimit + 1,
-    scoped ? namespaces : undefined,
-  );
-  const matches = hits.slice(0, searchLimit).map((hit, index) => {
-    const original = originals.get(hit.name);
-    if (!original) {
-      throw new Error("Missing MCP search result");
-    }
-    const { server, tool } = original;
+function searchResults(
+  query: string,
+  sources: ReadonlyArray<SearchSource>,
+  scope: "server" | "global",
+) {
+  // One extra hit distinguishes a full page from truncated results.
+  const hits = rankTools(query, sources, searchLimit + 1, scope);
+  const matches = hits.slice(0, searchLimit).map(({ server, tool }, index) => {
     const brief = {
       server,
       name: tool.name,
@@ -256,7 +226,7 @@ export const search = Effect.fnUntraced(function* (
     return yield* withCatalog(registry, server, {}, (catalog) => ({
       server,
       status: "ready",
-      ...rank(query, [{ server, catalog }], true),
+      ...searchResults(query, [{ server, tools: catalog.tools.values() }], "server"),
     }));
   }
   const now = yield* Clock.currentTimeMillis;
@@ -270,9 +240,9 @@ export const search = Effect.fnUntraced(function* (
     }
     sources.push({
       server: row.name,
-      catalog,
+      tools: catalog.tools.values(),
       ...(row.description && { description: row.description }),
     });
   }
-  return { ...rank(query, sources, false), unsearched };
+  return { ...searchResults(query, sources, "global"), unsearched };
 });
