@@ -58,23 +58,31 @@ export const readConfig = Effect.fn("readConfig")(function* (file: string) {
   );
 });
 
-export const resolveUserPaths = Effect.fn("resolveUserPaths")(function* (options: HostOptions) {
+export const resolveDataDir = Effect.fn("resolveDataDir")(function* (override?: string) {
   const path = yield* Path.Path;
-  const dirs = UserDirectories.make();
-  const dataDir = options.dataDir === undefined ? yield* dirs.data("waykr") : options.dataDir;
-  if (options.dataDir === undefined && !path.isAbsolute(dataDir)) {
+  const dataDir = override ?? (yield* UserDirectories.make().data("waykr"));
+  if (override === undefined && !path.isAbsolute(dataDir)) {
     return yield* invalid("Expected an absolute user data directory");
   }
-  if (!dataDir || options.configPath === "") {
+  if (!dataDir) {
+    return yield* invalid("Expected non-empty paths");
+  }
+  return path.resolve(dataDir);
+});
+
+export const resolveUserPaths = Effect.fn("resolveUserPaths")(function* (options: HostOptions) {
+  const path = yield* Path.Path;
+  const dataDir = yield* resolveDataDir(options.dataDir);
+  if (options.configPath === "") {
     return yield* invalid("Expected non-empty paths");
   }
   if (options.configPath !== undefined) {
-    return { dataDir: path.resolve(dataDir), configPath: path.resolve(options.configPath) };
+    return { dataDir, configPath: path.resolve(options.configPath) };
   }
   const fs = yield* FileSystem.FileSystem;
-  const configPath = path.join(yield* dirs.config("waykr"), "config.jsonc");
+  const configPath = path.join(yield* UserDirectories.make().config("waykr"), "config.jsonc");
   if (!path.isAbsolute(configPath)) {
     return yield* invalid("Expected an absolute user configuration directory");
   }
-  return { dataDir: path.resolve(dataDir), ...((yield* fs.exists(configPath)) && { configPath }) };
+  return { dataDir, ...((yield* fs.exists(configPath)) && { configPath }) };
 });

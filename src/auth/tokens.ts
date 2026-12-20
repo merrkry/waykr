@@ -1,5 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 import { Predicate, Schema } from "effect";
+import { AuthError } from "./error.js";
 import type { RegistrationAccess, Tokens } from "./store.js";
 
 export const issuer = "https://auth.openai.com";
@@ -59,7 +60,7 @@ export async function exchange(
     body.set("grant_type", "refresh_token");
     body.set("refresh_token", previous.refresh);
   } else {
-    throw new Error("Sign in with ChatGPT first");
+    throw new AuthError("Sign in with ChatGPT first");
   }
   // Once sent, finish a rotating refresh even if the initiating run is
   // cancelled. Dropping the replacement can invalidate the saved session.
@@ -74,25 +75,25 @@ export async function exchange(
     });
     payload = await response.json();
   } catch {
-    throw new Error("ChatGPT token exchange failed");
+    throw new AuthError("ChatGPT token exchange failed");
   }
   if (!response.ok) {
     const code = errorCode(payload);
     if (previous && code && invalidRefresh.has(code)) {
       account.clear();
-      throw new Error("ChatGPT session expired. Sign in again");
+      throw new AuthError("ChatGPT session expired. Sign in again");
     }
-    throw new Error("ChatGPT token exchange failed (HTTP " + response.status + ")");
+    throw new AuthError("ChatGPT token exchange failed (HTTP " + response.status + ")");
   }
   if (!isGrant(payload) || payload.token_type.toLowerCase() !== "bearer") {
-    throw new Error("Invalid ChatGPT token response");
+    throw new AuthError("Invalid ChatGPT token response");
   }
   const scopes = payload.scope?.trim().split(/\s+/u) ?? previous?.scopes;
   const expiresAt = Date.now() + payload.expires_in * 1000;
   // Only a validated interactive sign-in replaces the retained identity hint.
   const idToken = previous?.idToken ?? payload.id_token;
   if (!scopes || !idToken || !Number.isSafeInteger(expiresAt)) {
-    throw new Error("Incomplete ChatGPT token response");
+    throw new AuthError("Incomplete ChatGPT token response");
   }
   return {
     access: payload.access_token,
@@ -106,14 +107,14 @@ export async function exchange(
 export async function accessToken(account: RegistrationAccess, http: Http) {
   let { tokens } = account.record;
   if (!tokens) {
-    throw new Error("Sign in with ChatGPT first");
+    throw new AuthError("Sign in with ChatGPT first");
   }
   if (tokens.expiresAt <= Date.now() + 180_000) {
     tokens = await exchange(http, account);
     account.rotate(tokens);
   }
   if (!tokens.scopes.includes(directScope)) {
-    throw new Error("ChatGPT plan usage was not granted");
+    throw new AuthError("ChatGPT plan usage was not granted");
   }
   return tokens.access;
 }
