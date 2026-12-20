@@ -5,6 +5,12 @@ export class AuthError extends Error {
   readonly _tag = "AuthError";
 }
 
+export class SignInRequiredError extends AuthError {
+  constructor() {
+    super("Sign in with ChatGPT first");
+  }
+}
+
 export function authMessage(error: unknown) {
   return Predicate.isTagged(error, "AuthError") && Predicate.isError(error)
     ? error.message

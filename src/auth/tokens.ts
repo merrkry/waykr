@@ -1,6 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 import { Predicate, Schema } from "effect";
-import { AuthError } from "./error.js";
+import { AuthError, SignInRequiredError } from "./error.js";
 import type { RegistrationAccess, Tokens } from "./store.js";
 
 export const issuer = "https://auth.openai.com";
@@ -60,7 +60,7 @@ export async function exchange(
     body.set("grant_type", "refresh_token");
     body.set("refresh_token", previous.refresh);
   } else {
-    throw new AuthError("Sign in with ChatGPT first");
+    throw new SignInRequiredError();
   }
   // Once sent, finish a rotating refresh even if the initiating run is
   // cancelled. Dropping the replacement can invalidate the saved session.
@@ -107,7 +107,7 @@ export async function exchange(
 export async function accessToken(account: RegistrationAccess, http: Http) {
   let { tokens } = account.record;
   if (!tokens) {
-    throw new AuthError("Sign in with ChatGPT first");
+    throw new SignInRequiredError();
   }
   if (tokens.expiresAt <= Date.now() + 180_000) {
     tokens = await exchange(http, account);

@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { application } from "../application.js";
-import { AuthError } from "./error.js";
+import { AuthError, SignInRequiredError } from "./error.js";
 import { openCredentials } from "./store.js";
 import { accessToken, resource } from "./tokens.js";
 import type { Http } from "./tokens.js";
@@ -22,7 +22,7 @@ export async function connectChatGPTPlan(dataDir: string, account: number | unde
     .accounts()
     .find((a) => (account === undefined ? a.active : a.id === account));
   if (!selected?.signedIn) {
-    throw new AuthError("Sign in with ChatGPT first");
+    throw new SignInRequiredError();
   }
   // Pin both the registration and installation. Another login may change
   // the active account, and a replacement database could reuse the same ID.

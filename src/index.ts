@@ -6,6 +6,7 @@ import { openLocalHost } from "./host.js";
 import type { HostOptions } from "./config.js";
 
 export { chatGPT } from "./auth/chatgpt.js";
+export { SignInRequiredError } from "./auth/error.js";
 export type { LoginOptions as ChatGPTLoginOptions } from "./auth/authorize.js";
 export type { Account as ChatGPTAccount } from "./auth/store.js";
 export type { Discovery } from "./context.js";
@@ -14,6 +15,7 @@ export type { SessionOptions } from "./host.js";
 export type { McpServer } from "./mcp/client.js";
 export type { Submission, SubmitOptions } from "./harness/submission.js";
 export type { RunOptions, RunEvent } from "./harness/run.js";
+export { SessionError } from "./session/error.js";
 export type { ListSessionsOptions, SessionInfo } from "./session/catalog.js";
 export type { RequestRecord, RunRecord, RunResult } from "./session/runs.js";
 export type { TranscriptEvent } from "./session/transcript.js";

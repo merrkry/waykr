@@ -1,0 +1,172 @@
+import { ContentBlock, RequestError } from "@agentclientprotocol/sdk/experimental/v2";
+import type {
+  PromptRequest,
+  SessionUpdate,
+  StateUpdate,
+} from "@agentclientprotocol/sdk/experimental/v2";
+import type { Agent, RunEvent, RunResult, TranscriptEvent } from "../index.js";
+
+function input(block: ContentBlock) {
+  if (ContentBlock.isText(block)) {
+    return { type: "text" as const, text: block.text };
+  }
+  if (ContentBlock.isResourceLink(block)) {
+    // A reference is not permission to fetch or open the resource.
+    return { type: "text" as const, text: JSON.stringify({ name: block.name, uri: block.uri }) };
+  }
+  throw RequestError.invalidParams(undefined, "Expected text or a resource link");
+}
+
+function update(event: TranscriptEvent): SessionUpdate {
+  switch (event.type) {
+    case "user_message":
+      return {
+        sessionUpdate: event.type,
+        messageId: event.messageId,
+        content:
+          typeof event.content === "string"
+            ? [{ type: "text", text: event.content }]
+            : event.content,
+      };
+    case "agent_message":
+      return {
+        sessionUpdate: event.type,
+        messageId: event.messageId,
+        content: [{ type: "text", text: event.text }],
+      };
+    case "tool_start":
+      return {
+        sessionUpdate: "tool_call_update",
+        toolCallId: event.id,
+        name: event.name,
+        title: event.name,
+        status: "in_progress",
+      };
+    case "tool_end":
+      return {
+        sessionUpdate: "tool_call_update",
+        toolCallId: event.id,
+        status: event.isError ? "failed" : "completed",
+      };
+    case "compaction":
+      return { sessionUpdate: "compaction_update", compactionId: event.id, status: "completed" };
+  }
+}
+
+function idle(reason: RunResult["reason"]): StateUpdate {
+  switch (reason) {
+    case "completed":
+      return { state: "idle", stopReason: "end_turn" };
+    case "length":
+      return { state: "idle", stopReason: "max_tokens" };
+    case "aborted":
+      return { state: "idle", stopReason: "cancelled" };
+    default:
+      // Provider and storage errors can include credentials or private diagnostics.
+      return {
+        state: "idle",
+        stopReason: "error",
+        error: { code: -32_603, message: "Agent run failed" },
+      };
+  }
+}
+
+export function session(agent: Agent, send: (update: SessionUpdate) => Promise<void>) {
+  let running: string | undefined;
+  let pending = Promise.resolve();
+  // Serialize delivery, not requests. A replay occupies one slot so that
+  // concurrent live updates follow the snapshot and cancellation stays responsive.
+  function enqueue(deliver: () => Promise<void>) {
+    const next = pending.then(deliver);
+    pending = next.catch(() => {});
+    return next;
+  }
+
+  function finish(runId: string, reason: RunResult["reason"]) {
+    if (running === runId) {
+      running = undefined;
+      return enqueue(() => send({ sessionUpdate: "state_update", ...idle(reason) }));
+    }
+  }
+
+  function progress(event: RunEvent) {
+    switch (event.type) {
+      case "run_start":
+      case "request_start":
+      case "request_end":
+        return;
+      case "user_message":
+        running = event.runId;
+        return enqueue(async () => {
+          await send(update(event));
+          await send({ sessionUpdate: "state_update", state: "running" });
+        });
+      case "run_end":
+        return finish(event.runId, event.reason);
+      case "text_delta":
+        return enqueue(() =>
+          send({
+            sessionUpdate: "agent_message_chunk",
+            messageId: event.messageId,
+            content: { type: "text", text: event.text },
+          }),
+        );
+      default:
+        return enqueue(() => send(update(event)));
+    }
+  }
+
+  return {
+    cwd: agent.cwd,
+    cancel: () => agent.abort(),
+    async close() {
+      agent.abort();
+      await agent.close();
+      await pending;
+    },
+    async prompt({ prompt, idempotencyKey }: PromptRequest) {
+      if (!prompt.length) {
+        throw RequestError.invalidParams();
+      }
+      const blocks = prompt.map(input);
+      const { messageId, runId, completion } = await agent
+        .submit(blocks, {
+          ...(typeof idempotencyKey === "string" && { idempotencyKey }),
+          onEvent: progress,
+        })
+        .catch((error: unknown) => {
+          if (error instanceof Error && error.name === "AbortError") {
+            throw RequestError.requestCancelled();
+          }
+          if (error instanceof RangeError) {
+            throw RequestError.invalidParams();
+          }
+          throw RequestError.internalError(undefined, "Could not insert prompt");
+        });
+      // Cancellation can detach an in-flight event callback. Completion remains
+      // authoritative even if run_end never reaches it, or a storage write fails.
+      void completion?.then(
+        (result) => {
+          void finish(runId, result.reason);
+        },
+        () => {
+          void finish(runId, "storage_error");
+        },
+      );
+      return { messageId };
+    },
+    resume(replay: boolean) {
+      const snapshot = replay ? agent.transcript() : undefined;
+      const state: StateUpdate = running ? { state: "running" } : { state: "idle" };
+      return enqueue(async () => {
+        if (snapshot) {
+          for await (const event of snapshot) {
+            await send(update(event));
+          }
+          await send({ sessionUpdate: "replay_complete" });
+        }
+        await send({ sessionUpdate: "state_update", ...state });
+      });
+    },
+  };
+}

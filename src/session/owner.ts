@@ -1,5 +1,6 @@
 import { Effect } from "effect";
-import { asInputError, invalid } from "../input.js";
+import { SessionError } from "./error.js";
+import { asInputError } from "../input.js";
 import { tryLock } from "../lock.js";
 
 export const claimSession = Effect.fn("claimSession")(function* (file: string) {
@@ -8,6 +9,6 @@ export const claimSession = Effect.fn("claimSession")(function* (file: string) {
     (db) => Effect.sync(() => db?.close()),
   );
   if (!lock) {
-    return yield* invalid("Session already active");
+    return yield* new SessionError({ code: "busy" });
   }
 });

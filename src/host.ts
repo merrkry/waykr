@@ -20,6 +20,7 @@ import { invalid } from "./input.js";
 import { platform } from "./platform.js";
 import { prepareProvider } from "./providers.js";
 import type { ListSessionsOptions } from "./session/catalog.js";
+import { SessionError } from "./session/error.js";
 import { openSessionStore } from "./session/store.js";
 
 export interface SessionOptions extends Omit<AgentConfig, "models" | "model" | "chatGPT"> {
@@ -54,7 +55,7 @@ const makeHost = Effect.fn("makeHost")(function* ({ dataDir, configPath }: HostO
 const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>("waykr/Host");
 
 export async function openLocalHost(
-  options: HostOptions,
+  options: HostOptions & { discoveryDefaults?: Discovery },
   models: Pick<Models, "getModel" | "streamSimple">,
   http: Http = fetch,
 ) {
@@ -75,11 +76,11 @@ export async function openLocalHost(
       Effect.gen(function* () {
         const selected = settings.model ?? config?.model;
         if (!selected) {
-          return yield* invalid("Select a model in the session options or configuration file");
+          return yield* new SessionError({ code: "missingModel" });
         }
         const model = models.getModel(selected.provider, selected.id);
         if (!model) {
-          return yield* invalid("Unknown model");
+          return yield* new SessionError({ code: "unknownModel" });
         }
         const auth = settings.auth === undefined ? config?.auth : settings.auth;
         if (auth !== undefined && !Schema.is(Auth)(auth)) {
@@ -92,7 +93,11 @@ export async function openLocalHost(
           const agent = yield* makeLocalAgent({
             ...settings,
             cwd,
-            discovery: { ...config?.discovery, ...settings.discovery },
+            discovery: {
+              ...options.discoveryDefaults,
+              ...config?.discovery,
+              ...settings.discovery,
+            },
             limits: { ...config?.limits, ...settings.limits },
             ...provider,
             models,
