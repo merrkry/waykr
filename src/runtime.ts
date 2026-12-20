@@ -1,11 +1,10 @@
 import { Effect, Schema, Stream } from "effect";
 import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
-import { asInputError, invalid } from "./execution/history.js";
+import { asInputError, invalid } from "./input.js";
 import { makeSupervisor, OutputExpired } from "./execution/supervisor.js";
 import type { Limits } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
-import { makeLocalEnvironment } from "./environment.js";
 import type { Environment } from "./environment.js";
 import type { Registry } from "./mcp/registry.js";
 import { catalogBindings, mcpBinding } from "./quickjs/mcp.js";
@@ -98,10 +97,10 @@ const makeHost = Effect.fnUntraced(function* (
 
 export type Host = Effect.Success<ReturnType<typeof makeHost>>;
 
-interface RuntimeOptions {
+export interface RuntimeOptions {
   mcp?: Registry | undefined;
   generation?: number;
-  environment?: Environment | undefined;
+  environment: Environment;
   limits?: Limits | undefined;
   publish?: Publish;
 }
@@ -112,11 +111,10 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   mcp,
   generation = 0,
   publish = () => {},
-}: RuntimeOptions = {}) {
-  const target = environment ?? (yield* makeLocalEnvironment());
+}: RuntimeOptions) {
   // Register pool shutdown before supervisor so scope close stops executions first.
   const pool = yield* makeQuickJSPool();
-  const host = yield* makeHost(target, limits, publish, generation);
+  const host = yield* makeHost(environment, limits, publish, generation);
   const catalog = mcp && catalogBindings(mcp);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
@@ -129,7 +127,9 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
         return withApi({
           ...extra,
           ...catalog,
-          apply_patch: binding(Schema.Tuple([Schema.String]), ([patch]) => target.patch(patch)),
+          apply_patch: binding(Schema.Tuple([Schema.String]), ([patch]) =>
+            environment.patch(patch),
+          ),
           ...(mcp && { "mcp.call": mcpBinding(mcp, host, id) }),
           ...processBindings(tools),
           ...executionBindings(host, (spec) => start(spec, id), tools.spawn),

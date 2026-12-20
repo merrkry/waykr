@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect } from "effect";
 import { json } from "../../src/execution/result.js";
-import { makeRuntime } from "../../src/runtime.js";
 import type { RuntimeEvent } from "../../src/runtime.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
   const events: Array<RuntimeEvent> = [];
   const pressure = yield* Deferred.make<void>();
-  const host = yield* makeRuntime({
+  const host = yield* testRuntime({
     limits: { maxRunning: 2, maxRecords: 2, managementTimeoutMs: 500 },
     publish: (event) => {
       events.push(event);
@@ -52,5 +51,4 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(yield* host.result(parent), { status: "succeeded", value: json("42") });
 });
 
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

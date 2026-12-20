@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, Predicate, Queue, Schema } from "effect";
 import { ImageSource } from "../execution/source.js";
 import type { Output } from "../execution/consumer.js";
-import { asInputError } from "../execution/history.js";
+import { asInputError } from "../input.js";
 import type { History } from "../execution/history.js";
 import { bytes, json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";

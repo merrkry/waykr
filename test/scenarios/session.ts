@@ -6,9 +6,8 @@ import {
   getSystemMessageText,
 } from "@earendil-works/pi-ai";
 import { Effect, FileSystem } from "effect";
-import { makeHarness } from "../../src/harness/agent.js";
-import { platform } from "../../src/platform.js";
 import { openSessionStore } from "../../src/session/store.js";
+import { runScenario, testHarness } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -19,7 +18,7 @@ const scenario = Effect.gen(function* () {
       const faux = fauxProvider();
       const models = createModels();
       models.setProvider(faux.provider);
-      const h = yield* makeHarness({ store, models, model: faux.getModel() });
+      const h = yield* testHarness({ store, models, model: faux.getModel() });
       assert.match(String(yield* Effect.flip(store.fork(h.sessionId))), /completed agent turn/i);
       const job = yield* h.runtime.evaluate({ code: 'notify("notice")' });
       yield* h.runtime.result(job);
@@ -100,5 +99,4 @@ const scenario = Effect.gen(function* () {
   const nested = yield* store.open(yield* store.fork(child, 4));
   assert.deepEqual(nested.context.entries.slice(0, 2), fork.context.entries.slice(0, 2));
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

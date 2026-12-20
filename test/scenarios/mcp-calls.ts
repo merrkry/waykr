@@ -9,8 +9,7 @@ import {
 import { Effect, FileSystem, Schedule } from "effect";
 import type { Schema } from "effect";
 import { json } from "../../src/execution/result.js";
-import { makeHarness } from "../../src/harness/agent.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testHarness } from "./setup.js";
 
 const faux = fauxProvider({ models: [{ id: "mcp" }] });
 const models = createModels();
@@ -35,7 +34,7 @@ const scenario = Effect.gen(function* () {
   const calls = Effect.map(log, (text) => text.split("tools/call").length - 1);
   yield* Effect.scoped(
     Effect.gen(function* () {
-      const h = yield* makeHarness({
+      const h = yield* testHarness({
         model: faux.getModel(),
         models,
         mcpServers: {
@@ -192,5 +191,4 @@ const scenario = Effect.gen(function* () {
   }
   assert.equal(yield* fs.readFileString(dir + "/mismatch.log"), "initialize\nclosed\n");
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

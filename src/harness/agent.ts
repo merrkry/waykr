@@ -1,18 +1,15 @@
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
-import { Deferred, Effect, FileSystem, Predicate } from "effect";
+import { Deferred, Effect, Predicate } from "effect";
 import { summary as mcpSummary } from "../mcp/discovery.js";
 import { makeRegistry } from "../mcp/registry.js";
 import type { McpServer } from "../mcp/client.js";
-import { makeLocalEnvironment } from "../environment.js";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import { discoveryGuide } from "../quickjs/api.js";
 import { historyBindings } from "../quickjs/history.js";
-import type { Outcome, RunResult } from "../session/runs.js";
-import { openSessionStore } from "../session/store.js";
+import type { Outcome } from "../session/runs.js";
 import type { SessionStore } from "../session/store.js";
 import { makeRuntime } from "../runtime.js";
 import { makeCacheStats } from "./cache.js";
@@ -25,8 +22,8 @@ import { execDescription, systemPrompt } from "./prompt.js";
 import { makeGenerate } from "./provider.js";
 import type { Provider } from "./provider.js";
 import { makeTools } from "./tools.js";
-import { persist, trackRun } from "./run.js";
-import type { Run, RunOptions } from "./run.js";
+import { makeRunControl, persist } from "./run.js";
+import type { Run } from "./run.js";
 
 export interface AgentConfig extends Provider {
   systemPrompt?: string;
@@ -37,34 +34,22 @@ export interface AgentConfig extends Provider {
 }
 
 export interface HarnessOptions extends AgentConfig {
-  store?: SessionStore;
-  environment?: Environment;
+  store: SessionStore;
+  environment: Environment;
   loadSections?: Effect.Effect<Record<string, string>, Error>;
 }
 
-const temporaryStore = Effect.fnUntraced(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped();
-  return yield* openSessionStore(dir + "/history.db");
-});
-
 export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessOptions) {
-  if (options.sessionId !== undefined && !options.store) {
-    return yield* Effect.fail(new Error("Reopening a session requires its store"));
-  }
-  const store = options.store ?? (yield* temporaryStore());
+  const { store, environment, model } = options;
   const session = yield* store.open(options.sessionId);
   const bindings = historyBindings(store, session.id);
   const notices = makeNotices();
-  const steering: Array<UserMessage> = [];
   let batch: Batch | undefined;
-  let steeringTokens = 0;
   const wake = () => {
     if (batch) {
       Deferred.doneUnsafe(batch.wake, Effect.void);
     }
   };
-  const environment = options.environment ?? (yield* makeLocalEnvironment());
   const mcp =
     options.mcpServers && Object.keys(options.mcpServers).length
       ? yield* makeRegistry(options.mcpServers, environment.resolve)
@@ -79,8 +64,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       wake();
     },
   });
-  const { model } = options;
-  const compat = options.model.compat;
+  const { compat } = model;
   const raw = !!(
     compat &&
     "supportsOpenAIGrammarTools" in compat &&
@@ -129,13 +113,10 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     });
   }
 
-  async function loop(
-    input: UserMessage["content"],
-    signal: AbortSignal,
-    run: Run,
-  ): Promise<Outcome> {
+  async function loop(input: UserMessage["content"], run: Run): Promise<Outcome> {
+    const { signal } = run;
     let phase: "compaction_error" | "provider_error" = "provider_error";
-    const generate = makeGenerate(options, cache, signal, run);
+    const generate = makeGenerate(options, cache, run);
     function messages() {
       const { compaction, entries } = session.context;
       return convertToLlm([
@@ -226,8 +207,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       if (signal.aborted) {
         return { reason: "aborted" };
       }
-      steeringTokens = 0;
-      for (const message of steering.splice(0)) {
+      for (const message of run.takeSteering()) {
         await persist(session.append(message));
       }
       let reply;
@@ -261,26 +241,20 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         return { reason: "length", text: contentText(reply.content) };
       }
       if (calls.length) {
-        const current = newBatch(model.contextWindow, observationBudget(model, initial, reply));
-        current.pending = calls.length;
+        const current = newBatch(
+          model.contextWindow,
+          observationBudget(model, initial, reply),
+          calls.length,
+        );
         batch = current;
-        if (steering.length || notices.pending()) {
+        if (run.hasSteering() || notices.pending()) {
           wake();
         }
-        const results = await Promise.all(
-          calls.map(async (call) => {
-            await run.toolStarted(call.id);
-            const { message, executionId } = await execute(call, current, signal);
-            await run.emit({
-              type: "tool_end",
-              id: call.id,
-              isError: message.isError,
-              ...(executionId !== undefined && { executionId }),
-            });
-            return message;
-          }),
+        const results = await Promise.all(calls.map((call) => execute(call, current, run))).finally(
+          () => {
+            batch = undefined;
+          },
         );
-        batch = undefined;
         for (const result of results) {
           await persist(session.append(result));
         }
@@ -288,110 +262,12 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       if (signal.aborted) {
         return { reason: "aborted" };
       }
-      if (!calls.length && !steering.length) {
+      if (!calls.length && !run.hasSteering()) {
         return { reason: "completed", text: contentText(reply.content) };
       }
     }
   }
-  let active:
-    | { controller: AbortController; done: Promise<RunResult>; accepting: boolean }
-    | undefined;
-  let closed = false;
-  yield* Effect.addFinalizer(() =>
-    Effect.promise(async () => {
-      closed = true;
-      active?.controller.abort();
-      try {
-        await active?.done;
-      } finally {
-        session.context.entries.length = 0;
-        delete session.context.compaction;
-      }
-    }),
-  );
-  return {
-    runtime,
-    store,
-    sessionId: session.id,
-    cacheStats: cache.snapshot,
-    run(this: void, input: UserMessage["content"], settings: RunOptions = {}): Promise<RunResult> {
-      if (closed || active) {
-        return Promise.reject<RunResult>(
-          new Error(closed ? "Harness closed" : "Run already active"),
-        );
-      }
-      const { signal, timeoutMs } = settings;
-      if (
-        timeoutMs !== undefined &&
-        (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647)
-      ) {
-        return Promise.reject(new RangeError("timeoutMs must fit a nonnegative timer interval"));
-      }
-      // Take ownership before the first asynchronous write. Only a plain text
-      // block has the same meaning as a string.
-      const content =
-        typeof input === "string"
-          ? input
-          : input.length === 1 && input[0]?.type === "text" && input[0].textSignature === undefined
-            ? input[0].text
-            : structuredClone(input);
-      const controller = new AbortController();
-      const cancel = () => controller.abort();
-      const timeout = new Error("Run timed out");
-      const expire = () => controller.abort(timeout);
-      signal?.addEventListener("abort", cancel, { once: true });
-      if (signal?.aborted) {
-        cancel();
-      }
-      if (timeoutMs === 0) {
-        expire();
-      }
-      const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
-      const run = trackRun(session, model, store, controller.signal, settings);
-      async function drive() {
-        await run.begin();
-        let outcome: Outcome;
-        try {
-          outcome = controller.signal.aborted
-            ? { reason: "aborted" }
-            : await loop(content, controller.signal, run);
-          if (controller.signal.reason === timeout) {
-            outcome = { reason: "timeout" };
-          }
-        } catch (error) {
-          if (!Predicate.isTagged(error, "StorageError")) {
-            throw error;
-          }
-          outcome = { reason: "storage_error", error: String(error) };
-        }
-        if (active) {
-          active.accepting = false;
-        }
-        return run.finish(outcome);
-      }
-      const done = drive().finally(() => {
-        signal?.removeEventListener("abort", cancel);
-        clearTimeout(timer);
-        active = undefined;
-        batch = undefined;
-        steering.length = 0;
-        steeringTokens = 0;
-      });
-      active = { controller, done, accepting: true };
-      return done;
-    },
-    abort: () => active?.controller.abort(),
-    steer(this: void, content: string) {
-      if (!active?.accepting || active.controller.signal.aborted) {
-        throw new Error("No active run");
-      }
-      const cost = 1 + estimateTextTokens(content);
-      if (steeringTokens + cost > model.contextWindow) {
-        throw new RangeError("Pending steering messages exceed the context window");
-      }
-      steeringTokens += cost;
-      steering.push({ role: "user", content, timestamp: Date.now() });
-      wake();
-    },
-  };
+
+  const controls = yield* makeRunControl(session, model, store, loop, wake);
+  return { runtime, store, sessionId: session.id, cacheStats: cache.snapshot, ...controls };
 });

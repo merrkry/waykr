@@ -12,8 +12,7 @@ import {
 import type { Message, Context, Models } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { Deferred, Effect, Fiber } from "effect";
-import { makeHarness } from "../../src/harness/agent.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testHarness } from "./setup.js";
 
 function provider() {
   const faux = fauxProvider({ models: [{ id: "small", contextWindow: 16_384 }] });
@@ -33,7 +32,7 @@ const roles = (messages: Array<Message>) => messages.map((m) => m.role);
 const old = "Never deploy. " + "x".repeat(31_000);
 const scenario = Effect.gen(function* () {
   const { faux, options, requests } = provider();
-  const h = yield* makeHarness(options);
+  const h = yield* testHarness(options);
   const { store, sessionId } = h;
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
@@ -130,7 +129,7 @@ const scenario = Effect.gen(function* () {
   );
   const child = yield* store.fork(sessionId);
   for (const id of [sessionId, child]) {
-    const resumed = yield* makeHarness({ ...options, store, sessionId: id });
+    const resumed = yield* testHarness({ ...options, store, sessionId: id });
     faux.appendResponses([reply("ok")]);
     yield* Effect.promise(() => resumed.run("resume"));
     const replay = requests.at(-1)!.messages;
@@ -147,7 +146,7 @@ const scenario = Effect.gen(function* () {
 const refresh = Effect.gen(function* () {
   const { faux, options, requests } = provider();
   let guidance = "Original";
-  const h = yield* makeHarness({
+  const h = yield* testHarness({
     ...options,
     loadSections: Effect.sync(() => ({ project_context: guidance })),
   });
@@ -179,7 +178,7 @@ const refresh = Effect.gen(function* () {
 
 const failure = Effect.gen(function* () {
   const { faux, options, requests } = provider();
-  const h = yield* makeHarness(options);
+  const h = yield* testHarness(options);
   faux.setResponses([
     reply("y".repeat(1000)),
     reply("partial", { stopReason: "length" }),
@@ -205,12 +204,12 @@ const failure = Effect.gen(function* () {
 // conversational reply. Only the complete replacement belongs in history.
 const interrupted = Effect.gen(function* () {
   const { faux, options, requests } = provider();
-  const { store } = yield* makeHarness(options);
+  const { store } = yield* testHarness(options);
   const source = yield* store.open();
   for (const content of ["first", "second"]) {
     yield* source.append({ role: "user", timestamp: 1, content: content + ".".repeat(30_000) });
   }
-  const h = yield* makeHarness({ ...options, store, sessionId: source.id });
+  const h = yield* testHarness({ ...options, store, sessionId: source.id });
   const stopped = Promise.withResolvers<void>();
   faux.setResponses([
     reply("first pass"),
@@ -242,7 +241,7 @@ const interrupted = Effect.gen(function* () {
 const rejected = () => reply([], { stopReason: "error", errorMessage: "prompt is too long" });
 const overflow = Effect.gen(function* () {
   const { faux, options, requests } = provider();
-  const h = yield* makeHarness(options);
+  const h = yield* testHarness(options);
   faux.setResponses([
     reply(fauxToolCall("exec", { code: 'notify("done");return 42' }), { stopReason: "toolUse" }),
     rejected(),
@@ -276,11 +275,11 @@ const overflow = Effect.gen(function* () {
 
 const oversized = Effect.gen(function* () {
   const { faux, options, requests } = provider();
-  const { store } = yield* makeHarness(options);
+  const { store } = yield* testHarness(options);
   const source = yield* store.open();
   const long = "🍎".repeat(24_000);
   yield* source.append({ role: "user", timestamp: 1, content: long });
-  const h = yield* makeHarness({ ...options, store, sessionId: source.id });
+  const h = yield* testHarness({ ...options, store, sessionId: source.id });
   faux.setResponses([rejected(), reply("first fragment"), reply("complete"), reply("ok")]);
   yield* Effect.promise(() => h.run("next"));
   assert.equal(requests.length, 4);
@@ -294,16 +293,13 @@ const oversized = Effect.gen(function* () {
   assert.match(contentText(requests[3]!.messages[1]!.content), /complete/);
 });
 
-await Effect.runPromise(
-  Effect.scoped(
-    Effect.gen(function* () {
-      yield* scenario;
-      yield* refresh;
-      yield* failure;
-      yield* interrupted;
-      yield* overflow;
-      yield* oversized;
-    }).pipe(Effect.provide(platform)),
-  ),
+await runScenario(
+  Effect.gen(function* () {
+    yield* scenario;
+    yield* refresh;
+    yield* failure;
+    yield* interrupted;
+    yield* overflow;
+    yield* oversized;
+  }),
 );
-console.log(process.versions.bun ? "bun" : "node");

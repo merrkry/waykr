@@ -3,8 +3,8 @@ import { Deferred, Effect, Fiber, Schema, Stream } from "effect";
 import { makeLocalEnvironment } from "../../src/environment.js";
 import { readContent } from "../../src/execution/consumer.js";
 import { makeObserver, newBatch } from "../../src/harness/observe.js";
-import { platform } from "../../src/platform.js";
 import { makeRuntime } from "../../src/runtime.js";
+import { runScenario } from "./setup.js";
 
 const batch = () => newBatch(128_000, 20_000);
 const deadline = () => performance.now() + 3000;
@@ -92,5 +92,4 @@ const scenario = Effect.gen(function* () {
   assert.match(JSON.stringify(tail.content), /tail/);
   assert.doesNotMatch(JSON.stringify(tail.content), /imageError/);
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

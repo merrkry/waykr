@@ -3,12 +3,8 @@
 import { DatabaseSync, constants } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { Schema } from "effect";
+import { request } from "./history.js";
 
-const request = Schema.Struct({
-  path: Schema.String,
-  sql: Schema.String,
-  params: Schema.Array(Schema.Union([Schema.Null, Schema.String, Schema.Finite])),
-});
 const tables = new Set(["sessions", "events", "json_each", "json_tree"]);
 const allowed = new Set<number>([
   constants.SQLITE_SELECT,

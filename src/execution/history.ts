@@ -1,5 +1,6 @@
-import { Array as Arr, Deferred, Effect, Iterable, PlatformError, Stream } from "effect";
+import { Array as Arr, Deferred, Effect, Iterable, Stream } from "effect";
 import type { Schema } from "effect";
+import { asInputError, invalid } from "../input.js";
 import { parseJson } from "../json.js";
 
 interface Segment {
@@ -12,14 +13,6 @@ interface Segment {
 
 interface Page extends Segment {
   evict(): void;
-}
-
-export function invalid(description: string) {
-  return PlatformError.badArgument({ module: "Waykr", method: "input", description });
-}
-
-export function asInputError(error: unknown) {
-  return PlatformError.isPlatformError(error) ? error : invalid(String(error));
 }
 
 function pageReader(pages: ReadonlyArray<Segment>, info: () => { start: number; bytes: number }) {

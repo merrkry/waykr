@@ -5,8 +5,7 @@ import { Deferred, Effect } from "effect";
 import { makeQuickJSPool } from "../../src/quickjs/pool.js";
 import type { ExecutionMessage, QuickJSPool } from "../../src/quickjs/pool.js";
 import type { Program, Reply } from "../../src/quickjs/vm.js";
-import { makeRuntime } from "../../src/runtime.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 function submitPoolTask(
   pool: QuickJSPool,
@@ -233,7 +232,7 @@ const nodeScenario = Effect.gen(function* () {
   assert.equal(next.value, 2);
   yield* pool.shutdown;
 
-  const runtime = yield* makeRuntime();
+  const runtime = yield* testRuntime();
   const waiting = yield* Deferred.make<void>();
   let ref: WeakRef<{ n: number }> | undefined;
   function submit() {
@@ -255,14 +254,11 @@ const nodeScenario = Effect.gen(function* () {
   yield* runtime.cancel(id);
 });
 
-await Effect.runPromise(
-  Effect.scoped(
-    Effect.gen(function* () {
-      yield* poolScenario;
-      if (!process.versions.bun) {
-        yield* nodeScenario;
-      }
-    }).pipe(Effect.provide(platform)),
-  ),
+await runScenario(
+  Effect.gen(function* () {
+    yield* poolScenario;
+    if (!process.versions.bun) {
+      yield* nodeScenario;
+    }
+  }),
 );
-console.log(process.versions.bun ? "bun" : "node");

@@ -21,19 +21,8 @@ export function makeCacheStats() {
   let cacheRead = 0;
   let cacheWrite = 0;
   let longestHitGapMs: number | undefined;
-  let pending: { startedAt: number; ttlMs: number | undefined } | undefined;
 
-  function start(ttlMs: number | undefined) {
-    pending = { startedAt: Date.now(), ttlMs };
-  }
-
-  function finish(message: AssistantMessage) {
-    const request = pending;
-    pending = undefined;
-    if (!request) {
-      return;
-    }
-    const { startedAt, ttlMs } = request;
+  function record(message: AssistantMessage, startedAt: number, ttlMs?: number) {
     const { provider, usage, stopReason } = message;
     const model = message.responseModel ?? message.model;
     const tokens = usage.input + usage.cacheRead + usage.cacheWrite;
@@ -84,5 +73,5 @@ export function makeCacheStats() {
       recent: samples,
     };
   }
-  return { start, finish, snapshot };
+  return { record, snapshot };
 }

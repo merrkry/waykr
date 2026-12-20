@@ -4,10 +4,8 @@ import { fileURLToPath } from "node:url";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Schedule } from "effect";
 import { makeLocalEnvironment } from "../../src/environment.js";
-import { makeHarness } from "../../src/harness/agent.js";
 import { json } from "../../src/execution/result.js";
-import { platform } from "../../src/platform.js";
-import { makeRuntime } from "../../src/runtime.js";
+import { runScenario, testHarness, testRuntime } from "./setup.js";
 
 const joinCode = `
   const reply = await mcp.tracker["list-issues"]({})
@@ -69,7 +67,7 @@ const scenario = Effect.gen(function* () {
     models.setProvider(faux.provider);
     const serverDir = yield* fs.makeTempDirectoryScoped();
     yield* fs.writeFileString(serverDir + "/issues.json", JSON.stringify(issues));
-    const { runtime } = yield* makeHarness({
+    const { runtime } = yield* testHarness({
       model: faux.getModel(),
       models,
       environment: yield* makeLocalEnvironment(dir),
@@ -116,7 +114,7 @@ const scenario = Effect.gen(function* () {
     );
   }
 
-  const small = yield* makeRuntime({ limits: { historyBytes: 64 } });
+  const small = yield* testRuntime({ limits: { historyBytes: 64 } });
   const gap = yield* small.evaluate({
     code: `
     const p = await spawn({runtime:"process", executable:"python3", args:["-c","print(' ' * 128 + '[]')"]})
@@ -125,7 +123,7 @@ const scenario = Effect.gen(function* () {
   `,
   });
   assert.deepEqual(yield* small.result(gap), { status: "succeeded", value: json("OutputExpired") });
-  const runtime = yield* makeRuntime();
+  const runtime = yield* testRuntime();
   for (const [output, code, expected] of [
     ["invalid", 0, "SyntaxError"],
     ['{"id":', 0, "SyntaxError"],
@@ -148,5 +146,4 @@ const scenario = Effect.gen(function* () {
     });
   }
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

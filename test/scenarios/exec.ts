@@ -3,8 +3,7 @@ import { createModels } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { Effect } from "effect";
-import { makeHarness } from "../../src/harness/agent.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testHarness } from "./setup.js";
 
 function response(input?: string) {
   const events: Array<object> = [];
@@ -55,12 +54,12 @@ const forkRequests = Effect.fnUntraced(function* () {
         });
       },
     },
-  } satisfies Parameters<typeof makeHarness>[0];
-  const parent = yield* makeHarness(options);
+  } satisfies Parameters<typeof testHarness>[0];
+  const parent = yield* testHarness(options);
   yield* Effect.promise(() => parent.run("remember this"));
   const id = yield* parent.store.fork(parent.sessionId);
   yield* Effect.promise(() => parent.run("parent only"));
-  const child = yield* makeHarness({ ...options, store: parent.store, sessionId: id });
+  const child = yield* testHarness({ ...options, store: parent.store, sessionId: id });
   assert.equal(child.cacheStats().requests, 0);
   const result = yield* Effect.promise(() => child.run("child only"));
   assert.equal(result.usage.cacheRead, 2400);
@@ -84,7 +83,7 @@ const forkRequests = Effect.fnUntraced(function* () {
     ),
     [{ n: 0 }],
   );
-  const resumed = yield* makeHarness({ ...options, store: parent.store, sessionId: id });
+  const resumed = yield* testHarness({ ...options, store: parent.store, sessionId: id });
   assert.equal(resumed.cacheStats().requests, 0);
   yield* Effect.promise(() => resumed.run("continue child"));
   assert.deepEqual(sessions, [parent.sessionId, parent.sessionId, id, id]);
@@ -93,6 +92,24 @@ const forkRequests = Effect.fnUntraced(function* () {
   const prefix = original.messages.slice(0, -1);
   assert.equal(prefix.length, 3);
   assert.deepEqual(fork.tools, original.tools);
+  assert.partialDeepStrictEqual(fork.tools, [
+    {
+      type: "function",
+      function: {
+        name: "exec",
+        parameters: {
+          type: "object",
+          properties: {
+            code: { type: "string" },
+            waitMs: { type: "integer", minimum: 0, maximum: 1_800_000 },
+            management: { type: "boolean" },
+          },
+          required: ["code"],
+          additionalProperties: false,
+        },
+      },
+    },
+  ]);
   assert.deepEqual(fork.messages.slice(0, -2), prefix);
   assert.ok(JSON.stringify(fork.messages.at(-2)).includes(parent.sessionId));
   assert.match(JSON.stringify(fork.messages.at(-1)), /child only/);
@@ -109,14 +126,14 @@ const scenario = Effect.gen(function* () {
     tools: Array<{ name: string; type: string; format: { syntax: string } }>;
     input: Array<{ type: string; role?: string; input?: string; output?: string }>;
   }> = [];
-  const original = yield* makeHarness({
+  const original = yield* testHarness({
     model: { ...model, compat: { supportsOpenAIGrammarTools: false } },
     systemPrompt: "Keep the original prompt",
     models,
     inference: { apiKey: "test", fetch: async () => response() },
   });
   assert.equal((yield* Effect.promise(() => original.run("start"))).reason, "completed");
-  const h = yield* makeHarness({
+  const h = yield* testHarness({
     store: original.store,
     sessionId: yield* original.store.fork(original.sessionId),
     model: { ...model, compat: { ...model.compat, supportsMidConvoSystemMessages: true } },
@@ -147,5 +164,4 @@ const scenario = Effect.gen(function* () {
     /patch is undefined/,
   );
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

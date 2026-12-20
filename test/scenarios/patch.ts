@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { Effect, FileSystem } from "effect";
-import { makeRuntime } from "../../src/runtime.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
-  const runtime = yield* makeRuntime();
+  const runtime = yield* testRuntime();
   const run = Effect.fnUntraced(function* (body: string) {
     const id = yield* runtime.evaluate({
       code: "return apply_patch(input)",
@@ -82,5 +81,4 @@ const scenario = Effect.gen(function* () {
   yield* reject(`*** Update File: ${script}\n@@\n+more`, /UTF-8/);
   assert.deepEqual(Array.from(yield* fs.readFile(script)), [0xff, 0x0a]);
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

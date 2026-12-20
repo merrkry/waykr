@@ -11,10 +11,9 @@ import type { TranscriptContext, Message } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { json } from "../../src/execution/result.js";
 import type { RunEvent } from "../../src/index.js";
-import { makeHarness } from "../../src/harness/agent.js";
 import { openSessionStore } from "../../src/session/store.js";
 import { makeLocalEnvironment } from "../../src/environment.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testHarness } from "./setup.js";
 
 function provider() {
   const faux = fauxProvider({ models: [{ id: "test", input: ["text", "image"] }] });
@@ -51,7 +50,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const peer = yield* Deferred.make<number>();
   const received = Promise.withResolvers<TranscriptContext>();
   const allowReply = Promise.withResolvers<void>();
-  const harness = yield* makeHarness({
+  const harness = yield* testHarness({
     ...options,
     environment: {
       ...(yield* makeLocalEnvironment()),
@@ -171,7 +170,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
 
 const lookup = Effect.fnUntraced(function* () {
   const { faux, ...options } = provider();
-  const harness = yield* makeHarness(options);
+  const harness = yield* testHarness(options);
   const code = `const child = await spawn({runtime: "quickjs", code: 'return api("Job.content")'})
     const [index, miss, help] = await Promise.all([api(), api("missing"), child.result()])
     return {child: child.id, index, miss, help}`;
@@ -216,7 +215,7 @@ const replay = Effect.fnUntraced(function* () {
   const { id, previous } = yield* Effect.scoped(
     Effect.gen(function* () {
       const store = yield* openSessionStore(path);
-      const h = yield* makeHarness({ ...options, store, environment });
+      const h = yield* testHarness({ ...options, store, environment });
       let previous = 0;
       faux.setResponses([
         calls(exec('return (await file("private").text()).length')),
@@ -231,11 +230,11 @@ const replay = Effect.fnUntraced(function* () {
     }),
   );
   const store = yield* openSessionStore(path);
-  const resumed = yield* makeHarness({ ...options, store, sessionId: id, environment });
+  const resumed = yield* testHarness({ ...options, store, sessionId: id, environment });
   const branch = yield* store.fork(id);
   const directory = yield* fs.makeTempDirectoryScoped();
   yield* fs.writeFileString(directory + "/marker", "new environment");
-  const fork = yield* makeHarness({
+  const fork = yield* testHarness({
     ...options,
     store,
     sessionId: branch,
@@ -302,7 +301,7 @@ const replay = Effect.fnUntraced(function* () {
       { role: "user", n: 2 },
     ],
   );
-  const reopened = yield* makeHarness({ ...options, store, sessionId: branch });
+  const reopened = yield* testHarness({ ...options, store, sessionId: branch });
   let context: Array<Message> = [];
   faux.setResponses([
     ({ messages }) => {
@@ -314,7 +313,7 @@ const replay = Effect.fnUntraced(function* () {
   assert.deepEqual(context.slice(0, restored.length), restored);
   assert.equal(context.filter((m) => m.content === text).length, 1);
   const inherited = context.slice(1);
-  const nested = yield* makeHarness({
+  const nested = yield* testHarness({
     ...options,
     store,
     sessionId: yield* store.fork(branch),
@@ -339,7 +338,7 @@ const scenario = Effect.gen(function* () {
   yield* interrupt("user");
   yield* interrupt("notification");
   const { faux, ...options } = provider();
-  const h = yield* makeHarness({
+  const h = yield* testHarness({
     ...options,
     systemPrompt: "Custom prompt",
     limits: { maxRunning: 2 },
@@ -580,5 +579,4 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(yield* h.runtime.result(busy.id), { status: "cancelled" });
   yield* h.runtime.cancel(other);
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

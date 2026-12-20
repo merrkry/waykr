@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { Api, Model, Usage } from "@earendil-works/pi-ai";
+import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import type { Api, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
 import { Data, Effect, Predicate } from "effect";
-import type { SessionStore } from "../session/store.js";
+import type { Session, SessionStore } from "../session/store.js";
 import type {
   Outcome,
   RequestRecord,
@@ -12,7 +13,7 @@ import type {
   RunStats,
 } from "../session/runs.js";
 
-export class StorageError extends Data.TaggedError("StorageError")<{ cause: unknown }> {
+class StorageError extends Data.TaggedError("StorageError")<{ cause: unknown }> {
   override get message() {
     return "Failed to write agent history: " + String(this.cause);
   }
@@ -20,22 +21,6 @@ export class StorageError extends Data.TaggedError("StorageError")<{ cause: unkn
 
 export function persist<A, E>(write: Effect.Effect<A, E>) {
   return Effect.runPromise(Effect.mapError(write, (cause) => new StorageError({ cause })));
-}
-
-// Stop waiting even when a consumer or provider ignores cancellation. A late resolution
-// cannot publish a message, start a tool or change the next request's counters.
-export async function interruptible<A>(work: Promise<A>, signal: AbortSignal) {
-  const stop = Promise.withResolvers<never>();
-  const abort = () => stop.reject(signal.reason);
-  signal.addEventListener("abort", abort, { once: true });
-  if (signal.aborted) {
-    abort();
-  }
-  try {
-    return await Promise.race([work, stop.promise]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
 }
 
 export interface RunOptions {
@@ -73,8 +58,8 @@ function addUsage(total: Usage, usage: Usage) {
     (total.cost.totalFromProvider ?? true) && !!usage.cost.totalFromProvider;
 }
 
-export function trackRun(
-  session: { id: string; sequence: number },
+function trackRun(
+  session: Session,
   model: Model<Api>,
   store: SessionStore,
   signal: AbortSignal,
@@ -99,6 +84,8 @@ export function trackRun(
     totalTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
+  const steering: Array<UserMessage> = [];
+  let steeringTokens = 0;
   let requests = 0;
   let retries = 0;
   let toolCalls = 0;
@@ -117,7 +104,10 @@ export function trackRun(
       try {
         const result = onEvent(structuredClone({ ...progress, runId, sessionId }));
         if (Predicate.isPromise(result)) {
-          await interruptible(result, signal);
+          await Effect.runPromise(
+            Effect.tryPromise(() => result),
+            { signal },
+          );
         }
       } catch {
         onEvent = undefined;
@@ -127,6 +117,20 @@ export function trackRun(
   }
   return {
     sessionId,
+    signal,
+    steer(content: string) {
+      const cost = 1 + estimateTextTokens(content);
+      if (steeringTokens + cost > model.contextWindow) {
+        throw new RangeError("Pending steering messages exceed the context window");
+      }
+      steeringTokens += cost;
+      steering.push({ role: "user", content, timestamp: Date.now() });
+    },
+    hasSteering: () => steering.length > 0,
+    takeSteering() {
+      steeringTokens = 0;
+      return steering.splice(0);
+    },
     emit,
     toolStarted(id: string) {
       toolCalls++;
@@ -176,3 +180,96 @@ export function trackRun(
   };
 }
 export type Run = ReturnType<typeof trackRun>;
+
+export const makeRunControl = Effect.fnUntraced(function* (
+  session: Session,
+  model: Model<Api>,
+  store: SessionStore,
+  loop: (input: UserMessage["content"], run: Run) => Promise<Outcome>,
+  wake: () => void,
+) {
+  let active:
+    | { run: Run; abort: () => void; done: Promise<RunResult>; accepting: boolean }
+    | undefined;
+  let closed = false;
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      closed = true;
+      active?.abort();
+      try {
+        await active?.done;
+      } finally {
+        session.context.entries.length = 0;
+        delete session.context.compaction;
+      }
+    }),
+  );
+  return {
+    run(this: void, input: UserMessage["content"], settings: RunOptions = {}): Promise<RunResult> {
+      if (closed || active) {
+        return Promise.reject<RunResult>(
+          new Error(closed ? "Harness closed" : "Run already active"),
+        );
+      }
+      const { timeoutMs } = settings;
+      if (
+        timeoutMs !== undefined &&
+        (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647)
+      ) {
+        return Promise.reject(new RangeError("timeoutMs must fit a nonnegative timer interval"));
+      }
+      // Take ownership before the first asynchronous write. Only a plain text
+      // block has the same meaning as a string.
+      const content =
+        typeof input === "string"
+          ? input
+          : input.length === 1 && input[0]?.type === "text" && input[0].textSignature === undefined
+            ? input[0].text
+            : structuredClone(input);
+      const controller = new AbortController();
+      const signal = settings.signal
+        ? AbortSignal.any([controller.signal, settings.signal])
+        : controller.signal;
+      const timeout = new Error("Run timed out");
+      const expire = () => controller.abort(timeout);
+      if (timeoutMs === 0) {
+        expire();
+      }
+      const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
+      const run = trackRun(session, model, store, signal, settings);
+      async function drive() {
+        await run.begin();
+        let outcome: Outcome;
+        try {
+          outcome = signal.aborted ? { reason: "aborted" } : await loop(content, run);
+          if (signal.reason === timeout) {
+            outcome = { reason: "timeout" };
+          }
+        } catch (error) {
+          if (!Predicate.isTagged(error, "StorageError")) {
+            throw error;
+          }
+          outcome = { reason: "storage_error", error: String(error) };
+        }
+        if (active) {
+          active.accepting = false;
+        }
+        return run.finish(outcome);
+      }
+      const done = drive().finally(() => {
+        clearTimeout(timer);
+        active = undefined;
+      });
+      active = { run, abort: () => controller.abort(), done, accepting: true };
+      return done;
+    },
+    abort: () => active?.abort(),
+    steer(this: void, content: string) {
+      if (!active?.accepting || active.run.signal.aborted) {
+        throw new Error("No active run");
+      }
+      active.run.steer(content);
+      wake();
+    },
+  };
+});

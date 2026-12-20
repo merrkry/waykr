@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { Deferred, Effect, Fiber } from "effect";
 import { bytes, json } from "../../src/execution/result.js";
 import { CapacityExceeded } from "../../src/execution/supervisor.js";
-import { makeRuntime } from "../../src/runtime.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 const joinCode = `
   const commits = input.commits
@@ -22,7 +21,7 @@ const countCode = `
 `;
 
 const composition = Effect.fnUntraced(function* (recursive: boolean) {
-  const runtime = yield* makeRuntime({ limits: { maxRunning: recursive ? 3 : 2 } });
+  const runtime = yield* testRuntime({ limits: { maxRunning: recursive ? 3 : 2 } });
   const reading = yield* Deferred.make<void>();
   const issues = yield* Deferred.make<Array<number>>();
   let queries = 0;
@@ -78,7 +77,7 @@ const composition = Effect.fnUntraced(function* (recursive: boolean) {
 const scenario = Effect.gen(function* () {
   yield* composition(false);
   yield* composition(true);
-  const runtime = yield* makeRuntime();
+  const runtime = yield* testRuntime();
   const run = Effect.fnUntraced(function* (code: string, input: number | null = null) {
     const id = yield* runtime.evaluate({ code, input });
     const result = yield* runtime.result(id);
@@ -223,7 +222,7 @@ const scenario = Effect.gen(function* () {
   yield* Deferred.succeed(gate, 42);
   assert.equal(yield* run("return execution(input).result()", child.id), 42);
 
-  const tiny = yield* makeRuntime({
+  const tiny = yield* testRuntime({
     limits: {
       resultBytes: 64,
       historyBytes: 3,
@@ -258,5 +257,4 @@ const scenario = Effect.gen(function* () {
   });
 });
 
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

@@ -7,7 +7,8 @@ import type {
   SimpleStreamOptions,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { interruptible } from "./run.js";
+import { Effect } from "effect";
+import { identity } from "effect/Function";
 import type { Run } from "./run.js";
 import type { makeCacheStats } from "./cache.js";
 import type { RequestSpec } from "../session/runs.js";
@@ -29,30 +30,33 @@ export type Generate = (
 export function makeGenerate(
   provider: Provider,
   cache: ReturnType<typeof makeCacheStats>,
-  signal: AbortSignal,
   run: Run,
 ): Generate {
   const { model } = provider;
+  const { signal } = run;
   return async (context, spec) => {
     signal.throwIfAborted();
     const start = await run.request(spec);
     let reply: AssistantMessage | undefined;
     let httpResponses = 0;
     let lastHttpStatus: number | undefined;
-    // A provider can attach listeners that retain its entire request. Only
-    // link the request's signal to the run while this request is in flight.
-    const controller = new AbortController();
-    const abort = () => controller.abort(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
+    const onResponse: NonNullable<SimpleStreamOptions["onResponse"]> = ({ status }) => {
+      httpResponses++;
+      lastHttpStatus = status;
+    };
     try {
-      const response = await send(context, controller.signal, spec, ({ status }) => {
-        httpResponses++;
-        lastHttpStatus = status;
-      });
+      // Give Pi a signal scoped to this request. Interrupting the wait also
+      // releases the run when the provider ignores cancellation.
+      const response = await Effect.runPromise(
+        Effect.tryPromise({
+          try: (requestSignal) => send(context, requestSignal, spec, onResponse),
+          catch: identity,
+        }),
+        { signal },
+      );
       reply = response.reply;
       return response;
     } finally {
-      signal.removeEventListener("abort", abort);
       await run.record({
         ...start,
         endedAt: Date.now(),
@@ -79,18 +83,14 @@ export function makeGenerate(
       onResponse,
       ...(spec.purpose === "summary" && { maxTokens: spec.maxTokens }),
     };
-    cache.start(getPromptCacheTtlMs(model, options));
+    const ttlMs = getPromptCacheTtlMs(model, options);
+    const startedAt = Date.now();
     const stream = provider.models.streamSimple(model, context, options);
     let streamed = false;
-    // Drain both streams. Awaiting just result() leaves every delta in Pi's queue.
-    const iterator = stream[Symbol.asyncIterator]();
-    for (;;) {
-      const next = await interruptible(iterator.next(), signal);
+    // Awaiting just result() leaves every delta in Pi's queue.
+    for await (const event of stream) {
+      // A late event must not reach the consumer or update the next run's counters.
       signal.throwIfAborted();
-      if (next.done) {
-        throw new Error("Provider stream ended without a final response");
-      }
-      const event = next.value;
       if (
         spec.purpose === "conversation" &&
         event.type !== "start" &&
@@ -105,9 +105,10 @@ export function makeGenerate(
       }
       if (event.type === "done" || event.type === "error") {
         const reply = event.type === "done" ? event.message : event.error;
-        cache.finish(reply);
+        cache.record(reply, startedAt, ttlMs);
         return { reply, streamed };
       }
     }
+    throw new Error("Provider stream ended without a final response");
   }
 }

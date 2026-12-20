@@ -134,6 +134,7 @@ async function scored(cwd: string) {
 
 async function interrupt() {
   let count = 0;
+  const late = createAssistantMessageEventStream();
   const started = Promise.withResolvers<void>();
   const agent = await openAgent({
     ...options,
@@ -142,7 +143,7 @@ async function interrupt() {
         count++;
         if (count <= 2) {
           started.resolve();
-          return createAssistantMessageEventStream();
+          return count === 1 ? late : createAssistantMessageEventStream();
         }
         if (count === 3) {
           throw new Error("offline");
@@ -152,12 +153,23 @@ async function interrupt() {
     },
   });
   const controller = new AbortController();
-  const first = agent.run("stop me", { signal: controller.signal });
+  const events: Array<RunEvent> = [];
+  const first = agent.run("stop me", {
+    signal: controller.signal,
+    onEvent(event) {
+      events.push(event);
+    },
+  });
   await started.promise;
   await assert.rejects(agent.run("other"), /already active/);
+  agent.steer("discard this steering message");
   controller.abort();
+  assert.throws(() => agent.steer("too late"), /No active run/);
   const failed = await first;
   assert.equal(failed.reason, "aborted");
+  const immediate = await agent.run("do not start", { timeoutMs: 0 });
+  assert.equal(immediate.reason, "timeout");
+  assert.equal(immediate.requests, 0);
   const timeout = await agent.run("too slow", { timeoutMs: 100 });
   assert.equal(timeout.reason, "timeout");
   assert.equal((await agent.getRequests(timeout.runId))[0]?.stopReason, "aborted");
@@ -169,9 +181,23 @@ async function interrupt() {
   const cancelled = await agent.run("ignore", { signal: AbortSignal.abort() });
   assert.equal(cancelled.reason, "aborted");
   assert.equal(cancelled.requests, 0);
-  faux.setResponses([reply("recovered")]);
+  faux.setResponses([
+    ({ messages }) => {
+      assert.ok(!messages.some((message) => message.content === "discard this steering message"));
+      return reply("recovered");
+    },
+  ]);
   assert.equal((await agent.run("next")).reason, "completed");
-  await Promise.all([agent.close(), agent.close()]);
+  const message = reply("too late");
+  late.push({ type: "text_delta", contentIndex: 0, delta: "too late", partial: message });
+  await setImmediate();
+  assert.ok(!events.some((event) => event.type === "text_delta"));
+  late.push({ type: "done", message, reason: "stop" });
+  await setImmediate();
+  assert.equal(agent.cacheStats().requests, 1);
+  assert.equal(events.at(-1)?.type, "run_end");
+  assert.equal((await agent.getRequests(failed.runId))[0]?.stopReason, "aborted");
+  await agent.close();
   await assert.rejects(agent.run("after close"), /closed/i);
 }
 
@@ -241,14 +267,17 @@ async function shutdown(cwd: string) {
   const pid = Number(await readFile(join(cwd, "pid"), "utf8"));
   assert.ok(pid > 1 && Number.isSafeInteger(pid));
   assert.ok(process.kill(pid, 0));
-  await agent.close();
+  const closing = agent.close();
+  await agent[Symbol.asyncDispose]();
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  await closing;
   assert.equal((await run).reason, "aborted");
   assert.ok(providerSignal?.aborted);
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 }
 
 const cwd = await mkdtemp(join(tmpdir(), "waykr-run-"));
 try {
+  await assert.rejects(openAgent({ ...options, sessionId: "unknown" }), /requires its store/);
   await scored(cwd);
   await interrupt();
   await progress();

@@ -5,9 +5,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
 import { Effect, Schema } from "effect";
 import { json } from "../../src/execution/result.js";
-import { makeHarness } from "../../src/harness/agent.js";
 import { configure } from "../../src/mcp/client.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testHarness } from "./setup.js";
 
 const decode = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -164,7 +163,7 @@ const scenario = Effect.gen(function* () {
     const error = yield* Effect.flip(configure({ ...endpoint(), ...invalid }, String));
     assert.equal(error.message, "Invalid MCP server configuration");
   }
-  const h = yield* makeHarness({
+  const h = yield* testHarness({
     model: faux.getModel(),
     models,
     mcpServers: { current: endpoint(), nov: endpoint("2025-11-25"), jun: endpoint("2025-06-18") },
@@ -223,11 +222,10 @@ const scenario = Effect.gen(function* () {
   ]);
 });
 try {
-  await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
+  await runScenario(scenario);
   assert.equal(sessions.size, 0);
   assert.equal(closed.length, 2);
 } finally {
   server.close();
   server.closeAllConnections();
 }
-console.log(process.versions.bun ? "bun" : "node");

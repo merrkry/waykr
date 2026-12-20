@@ -3,7 +3,7 @@ import { estimateTextAndImageContentTokens } from "@earendil-works/pi-ai/utils/e
 import { Cause, Deferred, Effect } from "effect";
 import type { Schema } from "effect";
 import { makeOutputConsumer } from "../execution/consumer.js";
-import { asInputError } from "../execution/history.js";
+import { asInputError } from "../input.js";
 import type { Payload } from "../execution/result.js";
 import { maxImageBytes, renderImage } from "../image.js";
 import type { Runtime } from "../runtime.js";
@@ -23,13 +23,17 @@ const estimatedImageTokens = estimateTextAndImageContentTokens([
 const textBudget = 32 * 1024;
 // Leave enough room to identify each outstanding call and tell the model how
 // to resume it. A batch with more calls than fit still needs one reply per ID.
-export const continuationBytes = 256;
+const continuationBytes = 256;
 
-export function newBatch(contextWindow: number, tokens: number): Batch {
+export function availableBytes(batch: Batch) {
+  return batch.bytes - Math.max(0, batch.pending - 1) * continuationBytes;
+}
+
+export function newBatch(contextWindow: number, tokens: number, pending = 0): Batch {
   return {
     wake: Deferred.makeUnsafe(),
     bytes: Math.min(textBudget, Math.max(continuationBytes, tokens * 3)),
-    pending: 0,
+    pending,
     imageBytes: maxImageBytes,
     // Small compressed files still consume context when the model sees them.
     imageTokens: Math.min(tokens, Math.max(estimatedImageTokens, Math.floor(contextWindow / 4))),
@@ -110,7 +114,6 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
 
   return Effect.fnUntraced(function* (root: number, deadline: number, batch: Batch) {
     const content: Array<TextContent | ImageContent> = [];
-    const available = () => batch.bytes - Math.max(0, batch.pending - 1) * continuationBytes;
     const append = (data: unknown) => {
       const text = JSON.stringify(data);
       batch.bytes -= Buffer.byteLength(text);
@@ -154,7 +157,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
         const reference = part?.type === "reference" ? part.reference : undefined;
         const defer = () =>
           append({ id, kind, status, output: "Batch output limit reached", continueWith: resume });
-        if (available() <= continuationBytes) {
+        if (availableBytes(batch) <= continuationBytes) {
           defer();
           break;
         }
@@ -188,7 +191,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
         };
         // Size the actual model-facing JSON before advancing the cursor. Keep
         // space for the result or a continuation even if this page fills it.
-        const budget = available() - continuationBytes;
+        const budget = availableBytes(batch) - continuationBytes;
         if (loaded?.error && size(update) > budget) {
           const overhead = size({ ...update, imageError: "…" });
           update.imageError = prefix(loaded.error, budget - overhead) + "…";
@@ -235,10 +238,10 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
       }
       const outcome = result.success;
       if (outcome.status === "failed") {
-        append(present(outcome.error, id, "error", available()));
+        append(present(outcome.error, id, "error", availableBytes(batch)));
       }
       if (outcome.status === "succeeded") {
-        append(present(outcome.value, id, "result", available()));
+        append(present(outcome.value, id, "result", availableBytes(batch)));
         if (outcome.value.type === "execution") {
           id = outcome.value.value;
           continue;

@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import type { Schema } from "effect";
-import { invalid } from "./history.js";
+import { invalid } from "../input.js";
 import type { History } from "./history.js";
 
 export type Output = Pick<History, "info" | "readPage" | "waitFor">;

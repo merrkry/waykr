@@ -1,5 +1,5 @@
 import { Effect, Stream } from "effect";
-import { asInputError, invalid } from "../execution/history.js";
+import { asInputError, invalid } from "../input.js";
 import { OutputExpired } from "../execution/supervisor.js";
 import type { ReadOptions } from "../execution/consumer.js";
 import type { OutputSource as Output, RetainedSource } from "../execution/source.js";

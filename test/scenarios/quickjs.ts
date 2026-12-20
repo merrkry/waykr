@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { Deferred, Effect } from "effect";
 import { json } from "../../src/execution/result.js";
 import { WithBytes } from "../../src/quickjs/backend.js";
-import { makeRuntime } from "../../src/runtime.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
-  const runtime = yield* makeRuntime({ limits: { maxRunning: 2 } });
+  const runtime = yield* testRuntime({ limits: { maxRunning: 2 } });
   const error = yield* runtime.evaluate(
     { code: 'try { await fail() } catch (e) { throw TypeError("guest: " + e.message) }' },
     {
@@ -75,7 +74,7 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(yield* runtime.result(clean), { status: "succeeded", value: json("undefined") });
 
   // Many suspended scripts parked behind a shared dependency remain unaffected by a CPU loop.
-  const many = yield* makeRuntime({ limits: { maxRunning: 32 } });
+  const many = yield* testRuntime({ limits: { maxRunning: 32 } });
   const sharedGate = yield* Deferred.make<number>();
   const producer = yield* many.evaluate(
     { code: "return await waitShared()" },
@@ -151,7 +150,7 @@ const scenario = Effect.gen(function* () {
 
   // Program input is captured at submission even when dispatch waits for worker startup.
   const mutableInput = { x: 1 };
-  const freshRuntime = yield* makeRuntime();
+  const freshRuntime = yield* testRuntime();
   const captured = yield* freshRuntime.evaluate({ code: "return input.x", input: mutableInput });
   mutableInput.x = 2;
   assert.deepEqual(yield* freshRuntime.result(captured), { status: "succeeded", value: json(1) });
@@ -164,7 +163,7 @@ const scenario = Effect.gen(function* () {
 
   // Management work runs promptly even when all normal slots are actively occupied
   // by CPU loops, and normal work does not serialize behind a burst of CPU loops.
-  const saturated = yield* makeRuntime({ limits: { maxRunning: 8, managementTimeoutMs: 250 } });
+  const saturated = yield* testRuntime({ limits: { maxRunning: 8, managementTimeoutMs: 250 } });
   yield* saturated.result(yield* saturated.evaluate({ code: "return 1" }));
   let startedLoops = 0;
   const allLoopsStarted = yield* Deferred.make<void>();
@@ -187,7 +186,7 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(yield* saturated.result(managed), { status: "succeeded", value: json(42) });
   yield* saturated.shutdown;
 
-  const burst = yield* makeRuntime({ limits: { maxRunning: 16 } });
+  const burst = yield* testRuntime({ limits: { maxRunning: 16 } });
   yield* burst.result(yield* burst.evaluate({ code: "return 1" }));
   let burstStarted = 0;
   const allBurstStarted = yield* Deferred.make<void>();
@@ -217,7 +216,7 @@ const scenario = Effect.gen(function* () {
   }
   yield* burst.shutdown;
 
-  const heavyHold = yield* makeRuntime({ limits: { managementTimeoutMs: 120 } });
+  const heavyHold = yield* testRuntime({ limits: { managementTimeoutMs: 120 } });
   const held = yield* Deferred.make<void>();
   const bigVm = yield* heavyHold.evaluate(
     {
@@ -242,7 +241,7 @@ const scenario = Effect.gen(function* () {
     };
     process.on("worker", onWorker);
     try {
-      const forced = yield* makeRuntime();
+      const forced = yield* testRuntime();
       const pinged = yield* Deferred.make<void>();
       const heavy = yield* forced.evaluate(
         {
@@ -263,7 +262,7 @@ const scenario = Effect.gen(function* () {
 
     // Cancelling while a worker is already terminating from messageerror still waits for exit.
     const raceEvents: Array<string> = [];
-    const raceRuntime = yield* makeRuntime();
+    const raceRuntime = yield* testRuntime();
     let raceId = 0;
     const onRaceWorker = (w: { once(event: "exit" | "messageerror", fn: () => void): void }) => {
       w.once("exit", () => raceEvents.push("exit"));
@@ -310,5 +309,4 @@ const scenario = Effect.gen(function* () {
   });
 });
 
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

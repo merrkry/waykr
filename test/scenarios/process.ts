@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { Effect, Stream } from "effect";
-import { platform } from "../../src/platform.js";
 import { processTools } from "../../src/quickjs/process.js";
-import { makeRuntime } from "../../src/runtime.js";
 import { bytes, json } from "../../src/execution/result.js";
 import { ExecutionExpired, ResultExpired } from "../../src/execution/supervisor.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 const output = (id: number, stream: "stdout" | "stderr" | "combined" = "stdout") => ({
   type: "output" as const,
@@ -13,7 +12,7 @@ const output = (id: number, stream: "stdout" | "stderr" | "combined" = "stdout")
 });
 
 const scenario = Effect.gen(function* () {
-  const runtime = yield* makeRuntime();
+  const runtime = yield* testRuntime();
   const raw = yield* runtime.spawn({ executable: "printf", args: ["%s", "$HOME; echo literal"] });
   assert.deepEqual(yield* runtime.result(raw), {
     status: "succeeded",
@@ -28,7 +27,7 @@ const scenario = Effect.gen(function* () {
   yield* runtime.release(raw);
   assert.equal((yield* runtime.usage()).historyBytes, 0);
 
-  const tiny = yield* makeRuntime({ limits: { historyBytes: 4, maxRecords: 2, resultBytes: 16 } });
+  const tiny = yield* testRuntime({ limits: { historyBytes: 4, maxRecords: 2, resultBytes: 16 } });
   const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
   const image = yield* tiny.evaluate({ code: "return new Uint8Array(input)", input: [...png] });
   assert.deepEqual(yield* tiny.result(image), { status: "succeeded", value: bytes(png) });
@@ -108,7 +107,7 @@ const scenario = Effect.gen(function* () {
     assert.match(String(yield* Effect.flip(sh.start("cat", { stdin: channel }))), /expired/);
   }
 
-  const small = yield* makeRuntime({ limits: { historyBytes: 32_768 } });
+  const small = yield* testRuntime({ limits: { historyBytes: 32_768 } });
   const limited = processTools(small);
   const bigId = yield* limited.start("head -c 100000 /dev/zero");
   yield* small.result(bigId);
@@ -144,5 +143,4 @@ const scenario = Effect.gen(function* () {
   });
 });
 
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

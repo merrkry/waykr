@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { Deferred, Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
 import { json } from "../../src/execution/result.js";
-import { platform } from "../../src/platform.js";
-import { makeRuntime } from "../../src/runtime.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
-  const runtime = yield* makeRuntime();
+  const runtime = yield* testRuntime();
   const run = Effect.fnUntraced(function* (code: string, input: Schema.Json = null) {
     const result = yield* runtime.result(yield* runtime.evaluate({ code, input }));
     assert.equal(result.status, "succeeded", JSON.stringify(result));
@@ -198,7 +197,7 @@ const scenario = Effect.gen(function* () {
     ],
   );
 
-  const tiny = yield* makeRuntime({ limits: { historyBytes: 32_768 } });
+  const tiny = yield* testRuntime({ limits: { historyBytes: 32_768 } });
   const noisy = yield* tiny.spawn({ executable: "bash", args: ["-c", "head -c 100000 /dev/zero"] });
   yield* tiny.result(noisy);
   const check = yield* tiny.evaluate({
@@ -217,5 +216,4 @@ const scenario = Effect.gen(function* () {
   });
 });
 
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);
