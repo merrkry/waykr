@@ -119,7 +119,7 @@ const request = {
 // Keep routing independent of Pi's session-keyed resources for every API
 // the built-in catalog uses, including Anthropic thread continuation.
 for (const target of models.getModels("opencode-go")) {
-  const options = requestOptions({ model: target, models }, first.sessionId, request);
+  const options = await requestOptions({ model: target, models }, first.sessionId, request);
   assert.equal(options.sessionId, undefined);
   assert.equal(options.headers?.["x-opencode-session"], first.sessionId);
 }
@@ -136,7 +136,11 @@ for (const target of [
     sessionId: "injected",
     headers: { "x-opencode-session": "injected" },
   };
-  const options = requestOptions({ model: target, models, inference }, first.sessionId, request);
+  const options = await requestOptions(
+    { model: target, models, inference },
+    first.sessionId,
+    request,
+  );
   assert.deepEqual(options, neutral.inference);
   const stream = models.streamSimple(
     target,

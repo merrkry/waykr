@@ -1,6 +1,6 @@
-import { Console, Effect, Option, Predicate } from "effect";
+import { Console, Effect, Option } from "effect";
 import { CliError, Command, Flag } from "effect/cli";
-import { AuthError } from "../auth/error.js";
+import { AuthError, authMessage } from "../auth/error.js";
 import type { Account } from "../auth/store.js";
 import { resolveDataDir } from "../config.js";
 
@@ -87,14 +87,7 @@ const run = Effect.fn("auth")(function* (directory: Option.Option<string>, actio
       }
       return "ChatGPT account #" + id + " is signed out.";
     },
-    catch: (error) =>
-      new CliError.UserError({
-        cause: undefined,
-        userMessage:
-          Predicate.isTagged(error, "AuthError") && Predicate.isError(error)
-            ? error.message
-            : "Could not access ChatGPT credentials",
-      }),
+    catch: (error) => new CliError.UserError({ cause: undefined, userMessage: authMessage(error) }),
   });
   yield* Console.log(message);
 });

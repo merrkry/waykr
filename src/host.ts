@@ -1,17 +1,31 @@
 import type { Models } from "@earendil-works/pi-ai";
-import { Context, Effect, Exit, FileSystem, Layer, ManagedRuntime, Path, Scope } from "effect";
+import {
+  Context,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  ManagedRuntime,
+  Path,
+  Schema,
+  Scope,
+} from "effect";
 import { makeLocalAgent } from "./agent.js";
-import { readConfig } from "./config.js";
+import type { Http } from "./auth/tokens.js";
+import { Auth, readConfig } from "./config.js";
 import type { HostOptions } from "./config.js";
 import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
 import { platform } from "./platform.js";
+import { prepareProvider } from "./providers.js";
 import type { ListSessionsOptions } from "./session/catalog.js";
 import { openSessionStore } from "./session/store.js";
 
-export interface SessionOptions extends Omit<AgentConfig, "models" | "model"> {
+export interface SessionOptions extends Omit<AgentConfig, "models" | "model" | "chatGPT"> {
   model?: { provider: string; id: string };
+  /** ChatGPT uses the selected account at session open unless an account number is supplied. */
+  auth?: typeof Auth.Type;
   /** Base for local files and processes. Resume defaults to the last working directory.
    * The caller supplies any sandbox. */
   cwd?: string;
@@ -21,19 +35,20 @@ export interface SessionOptions extends Omit<AgentConfig, "models" | "model"> {
 const makeHost = Effect.fn("makeHost")(function* ({ dataDir, configPath }: HostOptions) {
   const config = configPath === undefined ? undefined : yield* readConfig(configPath);
   let database: string | undefined;
+  let directory: string | undefined;
   if (dataDir !== undefined) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     if (!dataDir) {
       return yield* invalid("Expected a data directory");
     }
-    const dir = path.resolve(dataDir);
-    yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
-    database = path.join(dir, "history.db");
+    directory = path.resolve(dataDir);
+    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    database = path.join(directory, "history.db");
   }
   const store = yield* openSessionStore(database);
   const scope = yield* Effect.scope;
-  return { store, scope, config };
+  return { store, scope, config, directory };
 });
 
 const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>("waykr/Host");
@@ -41,11 +56,12 @@ const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>
 export async function openLocalHost(
   options: HostOptions,
   models: Pick<Models, "getModel" | "streamSimple">,
+  http: Http = fetch,
 ) {
   const runtime = ManagedRuntime.make(
     Layer.effect(HostService, makeHost(options)).pipe(Layer.provideMerge(platform)),
   );
-  const { store, scope, config } = await runtime
+  const { store, scope, config, directory } = await runtime
     .runPromise(HostService)
     .catch(async (error: unknown) => {
       await runtime.dispose();
@@ -65,6 +81,11 @@ export async function openLocalHost(
         if (!model) {
           return yield* invalid("Unknown model");
         }
+        const auth = settings.auth === undefined ? config?.auth : settings.auth;
+        if (auth !== undefined && !Schema.is(Auth)(auth)) {
+          return yield* invalid("Unknown authentication settings");
+        }
+        const provider = yield* prepareProvider(model, settings.inference, auth, directory, http);
         const child = yield* Scope.fork(scope);
         const build = Effect.gen(function* () {
           const { session, cwd } = yield* store.acquire(id, settings.cwd);
@@ -73,7 +94,7 @@ export async function openLocalHost(
             cwd,
             discovery: { ...config?.discovery, ...settings.discovery },
             limits: { ...config?.limits, ...settings.limits },
-            model,
+            ...provider,
             models,
             store,
             session,

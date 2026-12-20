@@ -66,10 +66,11 @@ export function makeGenerate(
   ) {
     signal.throwIfAborted();
     const options = {
-      ...requestOptions(provider, run.sessionId, spec),
+      ...(await requestOptions(provider, run.sessionId, spec, requestSignal)),
       signal: requestSignal,
       onResponse,
     };
+    requestSignal.throwIfAborted();
     const ttlMs = getPromptCacheTtlMs(model, options);
     const startedAt = Date.now();
     const stream = provider.models.streamSimple(model, context, options);

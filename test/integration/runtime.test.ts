@@ -33,6 +33,7 @@ for (const scenario of [
   "run",
   "exec",
   "providers",
+  "chatgpt",
   "patch",
   "environment",
   "session",
@@ -53,6 +54,7 @@ for (const scenario of [
           "ownership",
           "submission",
           "providers",
+          "chatgpt",
         ].includes(scenario)
           ? yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
           : undefined;

@@ -2,17 +2,72 @@ import { createModels, getOpenCodeSessionHeaders } from "@earendil-works/pi-ai";
 import type { Api, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
-import { Struct } from "effect";
+import { Effect, Predicate, Struct } from "effect";
 import { application } from "./application.js";
+import { authMessage } from "./auth/error.js";
+import { connectChatGPTPlan } from "./auth/plan.js";
+import type { ChatGPTPlan } from "./auth/plan.js";
+import { resource } from "./auth/tokens.js";
+import type { Http } from "./auth/tokens.js";
+import type { Auth } from "./config.js";
+import { invalid } from "./input.js";
 import type { RequestStart } from "./session/runs.js";
 
 const inferenceKeys = ["apiKey", "fetch", "reasoning", "temperature", "cacheRetention"] as const;
 
 export interface Provider {
   model: Model<Api>;
+  chatGPT?: ChatGPTPlan | undefined;
   models: Pick<Models, "streamSimple">;
   inference?: Pick<SimpleStreamOptions, (typeof inferenceKeys)[number]>;
 }
+
+export const prepareProvider = Effect.fn("prepareProvider")(function* (
+  model: Model<Api>,
+  inference: Provider["inference"],
+  auth: typeof Auth.Type | undefined,
+  directory: string | undefined,
+  http: Http,
+) {
+  if (auth?.type !== "chatgpt") {
+    return { model, chatGPT: undefined };
+  }
+  if (
+    model.provider !== "openai" ||
+    model.api !== "openai-responses" ||
+    model.baseUrl !== resource
+  ) {
+    return yield* invalid("ChatGPT requires an OpenAI Responses model");
+  }
+  if (!directory) {
+    return yield* invalid("ChatGPT requires a data directory");
+  }
+  if (
+    inference?.apiKey !== undefined ||
+    inference?.fetch !== undefined ||
+    inference?.temperature !== undefined
+  ) {
+    return yield* invalid("ChatGPT does not accept an API key, custom fetch or temperature");
+  }
+  const chatGPT = yield* Effect.tryPromise({
+    try: () => connectChatGPTPlan(directory, auth.account, http),
+    catch: (error) => invalid(authMessage(error)),
+  });
+  // The ChatGPT endpoint requires exec to be declared in additional_tools.
+  // Keep the shared API-key model unchanged.
+  return {
+    model: {
+      ...model,
+      compat: {
+        ...model.compat,
+        supportsAdditionalTools: true,
+        supportsMidConvoSystemMessages: true,
+        supportsToolSearch: false,
+      },
+    },
+    chatGPT,
+  };
+});
 
 export function builtInModels() {
   const models = createModels();
@@ -43,11 +98,32 @@ function identity(model: Model<Api>, sessionId: string): SimpleStreamOptions {
   return {};
 }
 
-export function requestOptions(
-  { model, inference }: Provider,
+export async function requestOptions(
+  { model, inference, chatGPT }: Provider,
   sessionId: string,
   request: RequestStart,
-): SimpleStreamOptions {
+  signal?: AbortSignal,
+): Promise<SimpleStreamOptions> {
+  if (chatGPT) {
+    return {
+      ...Struct.pick(inference ?? {}, ["reasoning", "cacheRetention"]),
+      ...identity(model, sessionId),
+      // Pi selects its ChatGPT encoding for a non-sk credential. Only the
+      // endpoint-bound transport sees the real credential.
+      apiKey: "chatgpt",
+      fetch: await chatGPT.transport(signal),
+      maxRetries: 0,
+      onPayload: (payload) => {
+        if (Predicate.hasProperty(payload, "input") && Array.isArray(payload.input)) {
+          for (const item of payload.input) {
+            if (Predicate.hasProperty(item, "role") && item.role === "system") {
+              item.role = "developer";
+            }
+          }
+        }
+      },
+    };
+  }
   return {
     ...Struct.pick(inference ?? {}, inferenceKeys),
     ...identity(model, sessionId),
