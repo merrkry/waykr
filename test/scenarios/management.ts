@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect } from "effect";
-import { json } from "../../src/execution/result.js";
-import type { RuntimeEvent } from "../../src/runtime.js";
+import { json } from "#agent/execution/result.js";
+import type { RuntimeEvent } from "#agent/runtime.js";
 import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {

@@ -8,12 +8,12 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createModels, fauxAssistantMessage as reply, fauxProvider } from "@earendil-works/pi-ai";
-import { openLocalHost } from "../../src/host.js";
-import { connect, SessionError, SignInRequiredError } from "../../src/client.js";
-import { openHost } from "../../src/index.js";
+import { openLocalHost } from "#agent/host.js";
+import { connect, SessionError, SignInRequiredError } from "waykr/client";
+import { openHost } from "waykr";
 
 const root = process.argv[2]!;
-const cli = fileURLToPath(new URL("../../src/cli.js", import.meta.url));
+const cli = fileURLToPath(import.meta.resolve("#waykr/cli.js"));
 const runtime = process.versions.bun ? "bun" : "node";
 const dataDir = join(root, "data");
 const configPath = join(root, "config.jsonc");

@@ -8,8 +8,8 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { openLocalHost } from "../../src/host.js";
-import { defaultProcessEnv } from "../../src/index.js";
+import { openLocalHost } from "#agent/host.js";
+import { defaultProcessEnv } from "waykr";
 
 const root = process.argv[2]!;
 const faux = fauxProvider();

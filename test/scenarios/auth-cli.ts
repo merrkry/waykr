@@ -3,8 +3,8 @@ import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openCredentials } from "../../src/auth/store.js";
-import { issuer } from "../../src/auth/tokens.js";
+import { openCredentials } from "#agent/auth/store.js";
+import { issuer } from "#agent/auth/tokens.js";
 
 async function browser(address: string) {
   assert.match(address, /^http:\/\/127\.0\.0\.1:\d+\/auth\/start\/[\w-]+$/);
@@ -25,7 +25,7 @@ async function browser(address: string) {
 }
 
 function scenario(root: string) {
-  const cli = fileURLToPath(new URL("../../src/cli.js", import.meta.url));
+  const cli = fileURLToPath(import.meta.resolve("#waykr/cli.js"));
   return (args: Array<string>, code = 0, expectedClient?: string) => {
     const child = spawnSync(process.execPath, [cli, "auth", ...args], {
       encoding: "utf8",

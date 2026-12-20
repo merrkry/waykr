@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
-import { json } from "../../src/execution/result.js";
+import { json } from "#agent/execution/result.js";
 import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {

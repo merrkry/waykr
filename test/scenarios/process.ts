@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { Effect, Stream } from "effect";
-import { processTools } from "../../src/quickjs/process.js";
-import { bytes, json } from "../../src/execution/result.js";
-import { ExecutionExpired, ResultExpired } from "../../src/execution/supervisor.js";
+import { processTools } from "#agent/quickjs/process.js";
+import { bytes, json } from "#agent/execution/result.js";
+import { ExecutionExpired, ResultExpired } from "#agent/execution/supervisor.js";
 import { runScenario, testRuntime } from "./setup.js";
 
 const output = (id: number, stream: "stdout" | "stderr" | "combined" = "stdout") => ({

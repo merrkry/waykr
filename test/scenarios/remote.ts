@@ -10,7 +10,7 @@ import { connect, SessionError } from "@waykr/client";
 import type { RunEvent } from "@waykr/client";
 
 const cwd = process.argv[2]!;
-const cli = fileURLToPath(new URL("../../src/cli.js", import.meta.url));
+const cli = fileURLToPath(import.meta.resolve("#waykr/cli.js"));
 const preload = fileURLToPath(new URL("./acp-provider.js", import.meta.url));
 const runtime = process.versions.bun ? "bun" : "node";
 const socket = join(cwd, "waykr.sock");

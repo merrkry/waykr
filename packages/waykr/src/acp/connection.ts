@@ -5,9 +5,9 @@ import type {
   NewSessionRequest,
   Stream,
 } from "@agentclientprotocol/sdk/experimental/v2";
+import { application } from "@waykr/agent/platform";
 import { SessionError, SignInRequiredError } from "@waykr/client/contract";
 import { Predicate } from "effect";
-import { application } from "../application.js";
 import type { connect } from "../client.js";
 import type { Host } from "../index.js";
 import type { SessionAgent } from "./session.js";

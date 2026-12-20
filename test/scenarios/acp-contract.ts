@@ -10,11 +10,11 @@ import type {
   PromptRequest,
   PromptResponse,
 } from "@agentclientprotocol/sdk/experimental/v2";
-import { application } from "../../src/application.js";
-import { stdio } from "../../src/acp/stdio.js";
+import { application } from "@waykr/agent/platform";
+import { stdio } from "#waykr/acp/stdio.js";
 
 const cwd = process.argv[2]!;
-const cli = fileURLToPath(new URL("../../src/cli.js", import.meta.url));
+const cli = fileURLToPath(import.meta.resolve("#waykr/cli.js"));
 const preload = fileURLToPath(new URL("./acp-provider.js", import.meta.url));
 const runtime = process.versions.bun ? "bun" : "node";
 const dataDir = join(cwd, "waykr");

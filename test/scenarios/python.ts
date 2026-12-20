@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
 import { Deferred, Effect, FileSystem, Schedule } from "effect";
-import { makeLocalEnvironment } from "../../src/environment.js";
-import { json } from "../../src/execution/result.js";
+import { makeLocalEnvironment } from "#agent/environment.js";
+import { json } from "#agent/execution/result.js";
 import { runScenario, testHarness, testRuntime } from "./setup.js";
 
 const joinCode = `

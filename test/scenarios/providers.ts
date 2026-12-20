@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { application } from "../../src/application.js";
-import { openHost } from "../../src/index.js";
-import { builtInModels, requestOptions } from "../../src/providers.js";
+import { application } from "@waykr/agent/platform";
+import { openHost } from "waykr";
+import { builtInModels, requestOptions } from "#agent/providers.js";
 
 function capture(overflowAt?: number) {
   const calls: Array<{ headers: Headers; body: object }> = [];

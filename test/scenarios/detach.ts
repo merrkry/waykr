@@ -5,9 +5,9 @@ import {
   fauxAssistantMessage as reply,
   fauxProvider,
 } from "@earendil-works/pi-ai";
-import { openLocalHost } from "../../src/host.js";
-import { SessionError } from "../../src/index.js";
-import type { RunEvent } from "../../src/index.js";
+import { openLocalHost } from "#agent/host.js";
+import { SessionError } from "waykr";
+import type { RunEvent } from "waykr";
 
 const dataDir = process.argv[2];
 assert.ok(dataDir);

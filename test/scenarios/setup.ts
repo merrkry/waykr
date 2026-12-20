@@ -1,12 +1,12 @@
 import { Effect } from "effect";
 import type { Layer, Scope } from "effect";
-import { platform } from "../../src/platform.js";
-import { makeLocalEnvironment } from "../../src/environment.js";
-import { makeLocalAgent } from "../../src/agent.js";
-import type { AgentConfig, HarnessOptions } from "../../src/harness/agent.js";
-import { makeRuntime } from "../../src/runtime.js";
-import type { RuntimeOptions } from "../../src/runtime.js";
-import { openSessionStore } from "../../src/session/store.js";
+import { platform } from "@waykr/agent/platform";
+import { makeLocalEnvironment } from "#agent/environment.js";
+import { makeLocalAgent } from "#agent/agent.js";
+import type { AgentConfig, HarnessOptions } from "#agent/harness/agent.js";
+import { makeRuntime } from "#agent/runtime.js";
+import type { RuntimeOptions } from "#agent/runtime.js";
+import { openSessionStore } from "#agent/session/store.js";
 
 export const testRuntime = Effect.fnUntraced(function* (
   options: Omit<RuntimeOptions, "environment"> = {},

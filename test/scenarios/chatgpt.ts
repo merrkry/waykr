@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { makeChatGPT } from "../../src/auth/chatgpt.js";
-import { connectChatGPTPlan } from "../../src/auth/plan.js";
-import { openCredentials } from "../../src/auth/store.js";
-import { directScope, issuer, resource } from "../../src/auth/tokens.js";
-import type { Http } from "../../src/auth/tokens.js";
-import { openLocalHost } from "../../src/host.js";
-import { openHost } from "../../src/index.js";
-import { builtInModels } from "../../src/providers.js";
+import { makeChatGPT } from "#agent/auth/chatgpt.js";
+import { connectChatGPTPlan } from "#agent/auth/plan.js";
+import { openCredentials } from "#agent/auth/store.js";
+import { directScope, issuer, resource } from "#agent/auth/tokens.js";
+import type { Http } from "#agent/auth/tokens.js";
+import { openLocalHost } from "#agent/host.js";
+import { openHost } from "waykr";
+import { builtInModels } from "#agent/providers.js";
 
 function stream(...events: Array<object>) {
   return new Response(events.map((e) => "data: " + JSON.stringify(e) + "\n\n").join(""), {

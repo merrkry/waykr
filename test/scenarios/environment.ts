@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { Effect, FileSystem } from "effect";
-import { makeLocalEnvironment } from "../../src/environment.js";
-import { json } from "../../src/execution/result.js";
-import { makeRuntime } from "../../src/runtime.js";
+import { makeLocalEnvironment } from "#agent/environment.js";
+import { json } from "#agent/execution/result.js";
+import { makeRuntime } from "#agent/runtime.js";
 import { runScenario } from "./setup.js";
 
 const scenario = Effect.gen(function* () {

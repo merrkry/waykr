@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Effect, FileSystem, Stream } from "effect";
 import { ChildProcess } from "effect/process";
-import { platform } from "../../src/platform.js";
+import { platform } from "@waykr/agent/platform";
 
 for (const scenario of [
   "codemode",
@@ -72,7 +72,7 @@ for (const scenario of [
           : undefined;
         const host = yield* ChildProcess.make(
           runtime,
-          [...flags, `dist/test/scenarios/${scenario}.js`, ...(root ? [root] : [])],
+          [...flags, `test/dist/scenarios/${scenario}.js`, ...(root ? [root] : [])],
           {
             ...(root && { env: { HOME: root + "/home" }, extendEnv: true }),
             stderr: "inherit",

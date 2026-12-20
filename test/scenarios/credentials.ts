@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmod, mkdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { openCredentials } from "../../src/auth/store.js";
+import { openCredentials } from "#agent/auth/store.js";
 import {
   accessToken,
   directScope,
@@ -12,8 +12,8 @@ import {
   issuer,
   resource,
   signOut,
-} from "../../src/auth/tokens.js";
-import type { Http } from "../../src/auth/tokens.js";
+} from "#agent/auth/tokens.js";
+import type { Http } from "#agent/auth/tokens.js";
 
 const expired = {
   access: "old-access",

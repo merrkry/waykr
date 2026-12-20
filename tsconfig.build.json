@@ -1,4 +1,9 @@
 {
-  "extends": "./tsconfig.json",
-  "exclude": ["**/*.test.ts", "oxlint.config.ts"]
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "test",
+    "outDir": "test/dist",
+    "declaration": false
+  },
+  "include": ["test/scenarios"]
 }

@@ -1,34 +1,26 @@
 {
-  "name": "waykr",
-  "version": "0.0.0",
+  "name": "waykr-workspace",
   "private": true,
-  "bin": {
-    "waykr": "./dist/src/cli.js"
-  },
   "type": "module",
-  "exports": {
-    ".": "./dist/src/index.js",
-    "./client": "./dist/src/client.js"
+  "imports": {
+    "#agent/*": "./packages/agent/dist/*",
+    "#waykr/*": "./packages/waykr/dist/*"
   },
-  "dependencies": {
+  "devDependencies": {
     "@agentclientprotocol/sdk": "2.15.0",
-    "@deepseek-ai/dsh-fs-patch": "0.2.2-alpha.3",
+    "@cloudflare/oxlint-config": "^0.3.0",
     "@earendil-works/pi-ai": "1.10.0",
-    "@effect/platform-node-shared": "^4.2.1",
-    "@effect/sql-sqlite-node": "4.2.1",
+    "@effect/vitest": "^4.2.1",
+    "@types/node": "^24.19.4",
+    "@waykr/agent": "workspace:*",
     "@waykr/client": "workspace:*",
     "effect": "^4.2.1",
     "jose": "6.3.1",
-    "quickjs-wasi": "3.7.1"
-  },
-  "devDependencies": {
-    "@cloudflare/oxlint-config": "^0.3.0",
-    "@effect/vitest": "^4.2.1",
-    "@types/node": "^24.19.4",
     "oxlint": "^1.97.0",
     "tsrs": "7.1.0-rc.3",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "waykr": "workspace:*"
   },
   "packageManager": "pnpm@12.28.0"
 }

@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import type { Worker } from "node:worker_threads";
 import { setTimeout as delay } from "node:timers/promises";
 import { Deferred, Effect } from "effect";
-import { makeQuickJSPool } from "../../src/quickjs/pool.js";
-import type { ExecutionMessage, QuickJSPool } from "../../src/quickjs/pool.js";
-import type { Program, Reply } from "../../src/quickjs/vm.js";
+import { makeQuickJSPool } from "#agent/quickjs/pool.js";
+import type { ExecutionMessage, QuickJSPool } from "#agent/quickjs/pool.js";
+import type { Program, Reply } from "#agent/quickjs/vm.js";
 import { runScenario, testRuntime } from "./setup.js";
 
 function submitPoolTask(

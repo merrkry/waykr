@@ -8,8 +8,8 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { Effect, FileSystem, Schema, Stream } from "effect";
-import { AttachmentSource } from "../../src/execution/source.js";
-import { makeObserver, newBatch } from "../../src/harness/observe.js";
+import { AttachmentSource } from "#agent/execution/source.js";
+import { makeObserver, newBatch } from "#agent/harness/observe.js";
 import { runScenario, testHarness } from "./setup.js";
 
 const png =
