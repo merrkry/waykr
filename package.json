@@ -6,7 +6,10 @@
     "waykr": "./dist/src/cli.js"
   },
   "type": "module",
-  "exports": "./dist/src/index.js",
+  "exports": {
+    ".": "./dist/src/index.js",
+    "./client": "./dist/src/client.js"
+  },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.15.0",
     "@deepseek-ai/dsh-fs-patch": "0.2.2-alpha.3",

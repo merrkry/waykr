@@ -17,7 +17,7 @@ export type { McpServer } from "./mcp/client.js";
 export type { Submission, SubmitOptions } from "./harness/submission.js";
 export type { RunOptions, RunEvent } from "./harness/run.js";
 export { SessionError } from "./session/error.js";
-export type { ListSessionsOptions, SessionInfo } from "./session/catalog.js";
+export type { ListSessionsOptions, SessionInfo } from "./session/list.js";
 export type { RequestRecord, RunRecord, RunResult } from "./session/runs.js";
 export type { TranscriptEvent } from "./session/transcript.js";
 

@@ -20,7 +20,7 @@ import { invalid } from "./input.js";
 import { platform } from "./platform.js";
 import { defaultProcessEnv } from "./process/env.js";
 import { prepareProvider } from "./providers.js";
-import type { ListSessionsOptions } from "./session/catalog.js";
+import type { ListSessionsOptions } from "./session/list.js";
 import { SessionError } from "./session/error.js";
 import { openSessionStore } from "./session/store.js";
 

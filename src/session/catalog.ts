@@ -1,23 +1,8 @@
 import type { SqliteClient } from "@effect/sql-sqlite-node";
-import { Effect, Path, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { SessionError } from "./error.js";
-import { invalid } from "../input.js";
-
-export interface SessionInfo {
-  sessionId: string;
-  cwd: string;
-  /** Milliseconds since the Unix epoch. */
-  updatedAt: number;
-}
-
-export interface ListSessionsOptions {
-  /** Match this directory exactly, excluding its descendants. */
-  cwd?: string;
-  /** Use the previous page's nextCursor with the same filter. */
-  cursor?: string;
-  /** Page size, from 1 through 100. Defaults to 50. */
-  limit?: number;
-}
+import { listQuery } from "./list.js";
+import type { ListSessionsOptions, SessionInfo } from "./list.js";
 
 const decodeCursor = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Tuple([Schema.Int, Schema.String.check(Schema.isUUID(4))])),
@@ -26,7 +11,6 @@ const decodeCursor = Schema.decodeUnknownEffect(
 // Only publish sessions after successful setup. The execution history reader
 // has no access to the working directories in this table.
 export const makeCatalog = Effect.fnUntraced(function* (sql: SqliteClient.SqliteClient) {
-  const path = yield* Path.Path;
   yield* sql`CREATE TABLE IF NOT EXISTS session_catalog (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id),
     cwd TEXT NOT NULL, updated_at INTEGER NOT NULL
@@ -56,16 +40,11 @@ export const makeCatalog = Effect.fnUntraced(function* (sql: SqliteClient.Sqlite
       }>`SELECT cwd FROM session_catalog WHERE session_id = ${id}`;
       return row?.cwd;
     }),
-    list: Effect.fn("listSessions")(function* ({ cwd, cursor, limit = 50 }: ListSessionsOptions) {
-      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-        return yield* invalid("Expected a session page size from 1 through 100");
-      }
-      if (cwd === "") {
-        return yield* invalid("Expected a working directory");
-      }
+    list: Effect.fn("listSessions")(function* (options: ListSessionsOptions) {
+      const { cwd, cursor, limit } = yield* listQuery(options);
       const conditions = [];
       if (cwd !== undefined) {
-        conditions.push(sql`cwd = ${path.resolve(cwd)}`);
+        conditions.push(sql`cwd = ${cwd}`);
       }
       if (cursor !== undefined) {
         const [timestamp, id] = yield* decodeCursor(cursor).pipe(
@@ -78,7 +57,7 @@ export const makeCatalog = Effect.fnUntraced(function* (sql: SqliteClient.Sqlite
         WHERE ${sql.and(conditions)}
         ORDER BY updated_at DESC, session_id DESC LIMIT ${limit + 1}
       `;
-      const sessions = rows.slice(0, limit);
+      const sessions = rows.slice(0, limit).map((row) => ({ ...row }));
       const last = sessions.at(-1);
       return {
         sessions,
