@@ -141,7 +141,11 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           SELECT sequence, message FROM events WHERE session_id = ${id} AND role != 'notice' AND (
             (sequence > coalesce((SELECT cutoff FROM latest), 0) AND role != 'compaction')
             OR sequence = (SELECT sequence FROM latest)
-            OR (role = 'system' AND json_extract(message, '$.sections') IS NULL)
+            OR sequence = (
+              SELECT sequence FROM events WHERE session_id = ${id} AND role = 'system'
+                AND json_type(message, '$.toolsAdded') = 'array'
+              ORDER BY sequence DESC LIMIT 1
+            )
           ) ORDER BY sequence
         `;
         const context: SessionContext = { entries: [] };
@@ -161,11 +165,22 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           return yield* invalid("Missing supervisor allocator");
         }
         // A competing writer cannot silently merge a different continuation.
-        const append = Effect.fnUntraced(function* (message: SessionEvent) {
+        const append = Effect.fnUntraced(function* (
+          message: SessionEvent,
+          following?: SessionEvent,
+        ) {
           const next = sequence + 1;
-          yield* insert(id, next, message);
-          sequence = next;
-          project(context, next, message);
+          const write = insert(id, next, message);
+          // Commit a compaction and its refreshed prompt together before updating memory.
+          if (following) {
+            yield* sql.withTransaction(Effect.andThen(write, insert(id, next + 1, following)));
+          } else {
+            yield* write;
+          }
+          project(context, ++sequence, message);
+          if (following) {
+            project(context, ++sequence, following);
+          }
         });
         return {
           id,

@@ -144,6 +144,39 @@ const scenario = Effect.gen(function* () {
   assert.equal(requests.length, 7);
 });
 
+const refresh = Effect.gen(function* () {
+  const { faux, options, requests } = provider();
+  let guidance = "Original";
+  const h = yield* makeHarness({
+    ...options,
+    loadSections: Effect.sync(() => ({ project_context: guidance })),
+  });
+  faux.setResponses([
+    reply("y".repeat(1000)),
+    reply("summary"),
+    reply("retry summary"),
+    reply("ok"),
+  ]);
+  yield* Effect.promise(() => h.run(old));
+
+  // Automatic compaction must check space with the new instructions before committing.
+  guidance = "x".repeat(80_000);
+  const failed = yield* Effect.promise(() => h.run("continue"));
+  assert.equal(failed.reason, "compaction_error");
+  assert.match(failed.error, /no generation space/);
+  const prior = (yield* h.store.open(h.sessionId)).context;
+  assert.equal(prior.compaction, undefined);
+  assert.equal(prior.initial?.sections?.project_context, "Original");
+
+  guidance = "Updated";
+  const retry = yield* Effect.promise(() => h.run("retry"));
+  assert.equal(retry.reason, "completed");
+  assert.equal(retry.compactions, 1);
+  const initial = requests.at(-1)!.messages[0];
+  assert.ok(initial?.role === "system");
+  assert.equal(initial.sections?.project_context, guidance);
+});
+
 const failure = Effect.gen(function* () {
   const { faux, options, requests } = provider();
   const h = yield* makeHarness(options);
@@ -265,6 +298,7 @@ await Effect.runPromise(
   Effect.scoped(
     Effect.gen(function* () {
       yield* scenario;
+      yield* refresh;
       yield* failure;
       yield* interrupted;
       yield* overflow;

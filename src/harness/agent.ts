@@ -39,6 +39,7 @@ export interface AgentConfig extends Provider {
 export interface HarnessOptions extends AgentConfig {
   store?: SessionStore;
   environment?: Environment;
+  loadSections?: Effect.Effect<Record<string, string>, Error>;
 }
 
 const temporaryStore = Effect.fnUntraced(function* () {
@@ -99,7 +100,10 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   if (!currentSystem) {
     return yield* Effect.fail(new Error("Missing system prompt"));
   }
-  const initial = currentSystem;
+  const readInitial = Effect.map(options.loadSections ?? Effect.succeed({}), (sections) =>
+    Object.keys(sections).length ? { ...currentSystem, sections } : currentSystem,
+  );
+  let initial = yield* readInitial;
   if (JSON.stringify(previous) !== JSON.stringify(initial)) {
     yield* session.append(initial);
   }
@@ -143,7 +147,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     async function replace(retryNotice?: string) {
       phase = "compaction_error";
       const replacement = await compact(
-        { model, generate },
+        { model, generate, readInitial: () => Effect.runPromise(readInitial, { signal }) },
         session.context,
         messages(),
         retryNotice ?? notices.pending(),
@@ -151,7 +155,10 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       );
       signal.throwIfAborted();
       if (replacement) {
-        await persist(session.append(replacement));
+        const changed =
+          JSON.stringify(initial.sections) !== JSON.stringify(replacement.initial.sections);
+        await persist(session.append(replacement.event, changed ? replacement.initial : undefined));
+        initial = replacement.initial;
         run.compacted();
       }
       phase = "provider_error";

@@ -1,6 +1,6 @@
 import type { Generate } from "./provider.js";
 import { contentText, getSystemMessageText, normalizeContext } from "@earendil-works/pi-ai";
-import type { Api, Message, Model, UserMessage } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, SystemMessage, UserMessage } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
@@ -87,6 +87,7 @@ function recentStart(entries: Array<ConversationEntry>, target: number) {
 
 interface Options {
   generate: Generate;
+  readInitial: () => Promise<SystemMessage>;
   model: Model<Api>;
 }
 
@@ -124,7 +125,7 @@ export async function compact(
   messages: Array<Message>,
   notice: string,
   force = false,
-): Promise<Compaction | undefined> {
+) {
   const { model } = options;
   const window = model.contextWindow;
   const available = room(model, messages, notice);
@@ -132,12 +133,12 @@ export async function compact(
   if (!force && available >= target) {
     return;
   }
-  const { entries, compaction, initial } = context;
+  const { entries, compaction } = context;
   // After a provider rejection retain only the latest complete exchange.
   const start = recentStart(entries, force ? 0 : Math.min(20_000, Math.floor(window / 4)));
   const first = entries[0];
   const last = entries[start - 1];
-  if (!first || !last || start === entries.length || !initial) {
+  if (!first || !last || start === entries.length) {
     // A soft target must not reject an otherwise usable first request.
     if (!force && room(model, messages, "") === 1 && model.maxTokens > 1) {
       throw new Error("No generation space left for the initial context and latest input");
@@ -153,11 +154,12 @@ export async function compact(
     throughSequence: last.sequence,
     summary,
   };
+  const initial = await options.readInitial();
   const replaced = [initial, summaryMessage(event), ...entries.slice(start).map((e) => e.message)];
   if (room(model, replaced, "") === 1 && model.maxTokens > 1) {
     throw new Error("Compacted conversation leaves no generation space");
   }
-  return event;
+  return { event, initial };
 }
 
 function summaryContext(content: string) {
