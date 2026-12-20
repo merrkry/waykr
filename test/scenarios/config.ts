@@ -38,6 +38,9 @@ assert.equal(configSchema().additionalProperties, false);
 
 for (const [input, field] of [
   ['{"version":1,"apiKey":"private-value"}', /apiKey/],
+  ['{"version":1,"auth":{"type":"chatgpt","token":"private-value"}}', /auth.*token/],
+  ['{"version":1,"auth":{"type":"chatgpt","account":0}}', /auth.*account/],
+  ['{"version":1,"auth":{"type":"api-key","account":1}}', /auth.*account/],
   ['{"version":2}', /version/],
   ['{"version":1,\n}', /line 2, column 1/],
   ['{"version":1,"discovery":{"skills":"private-value"}}', /discovery.*skills/],

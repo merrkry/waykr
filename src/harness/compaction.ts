@@ -2,7 +2,7 @@ import type { Generate } from "./provider.js";
 import { contentText, getSystemMessageText, normalizeContext } from "@earendil-works/pi-ai";
 import type { Api, Message, Model, SystemMessage, UserMessage } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
-import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { Array as Arr } from "effect";
 import type { Compaction, ConversationEntry, SessionContext } from "../session/messages.js";
@@ -270,6 +270,11 @@ async function requestSummary(
     throw new Error(
       `Compaction failed: ${reply.errorMessage ?? (reply.stopReason === "stop" ? "expected a text summary" : reply.stopReason)}`,
     );
+  }
+  // Some providers cannot enforce maxTokens on the wire. Reject an oversized
+  // replacement before it becomes the input to the next summarization pass.
+  if (estimateTextTokens(summary) > maxTokens) {
+    throw new Error("Compaction summary exceeded the local token budget");
   }
   return summary;
 }

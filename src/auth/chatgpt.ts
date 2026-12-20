@@ -3,6 +3,7 @@ import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import { authorize } from "./authorize.js";
 import type { LoginOptions } from "./authorize.js";
 import { AuthError } from "./error.js";
+import { connectChatGPTPlan } from "./plan.js";
 import { openCredentials } from "./store.js";
 import type { Identity, RegistrationAccess } from "./store.js";
 import { directScope, exchange, issuer, signOut } from "./tokens.js";
@@ -50,6 +51,10 @@ export function makeChatGPT(directory: string, http: Http) {
   }
   const dataDir = resolve(directory);
   return {
+    /** Return the selected account’s visible ChatGPT models in service order. */
+    async models(account?: number, signal?: AbortSignal) {
+      return (await connectChatGPTPlan(dataDir, account, http)).models(signal);
+    },
     async accounts() {
       using store = await openCredentials(dataDir);
       return store.accounts();
