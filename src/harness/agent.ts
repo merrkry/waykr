@@ -10,7 +10,7 @@ import type { Limits } from "../execution/supervisor.js";
 import { discoveryGuide } from "../quickjs/api.js";
 import { historyBindings } from "../quickjs/history.js";
 import type { Outcome } from "../session/runs.js";
-import type { SessionStore } from "../session/store.js";
+import type { Session, SessionStore } from "../session/store.js";
 import { makeRuntime } from "../runtime.js";
 import { makeCacheStats } from "./cache.js";
 import { compact, observationBudget, responseReserve, room, summaryMessage } from "./compaction.js";
@@ -27,7 +27,6 @@ import type { Run } from "./run.js";
 
 export interface AgentConfig extends Provider {
   systemPrompt?: string;
-  sessionId?: string;
   limits?: Limits;
   /** Trusted stdio or Streamable HTTP MCP servers keyed by exact, case-sensitive aliases. */
   mcpServers?: Readonly<Record<string, McpServer>>;
@@ -35,13 +34,13 @@ export interface AgentConfig extends Provider {
 
 export interface HarnessOptions extends AgentConfig {
   store: SessionStore;
+  session: Session;
   environment: Environment;
   loadSections?: Effect.Effect<Record<string, string>, Error>;
 }
 
 export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessOptions) {
-  const { store, environment, model } = options;
-  const session = yield* store.open(options.sessionId);
+  const { store, session, environment, model } = options;
   const bindings = historyBindings(store, session.id);
   const notices = makeNotices();
   let batch: Batch | undefined;

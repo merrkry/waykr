@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { Models, Context } from "@earendil-works/pi-ai";
 import { Effect } from "effect";
-import { openAgent } from "../../src/index.js";
+import { openLocalHost } from "../../src/host.js";
 import { platform } from "../../src/platform.js";
 import { openSessionStore } from "../../src/session/store.js";
 
@@ -75,7 +75,11 @@ const streamSimple: Models["streamSimple"] = (model, context, options) => {
   requests.push(context);
   return models.streamSimple(model, context, options);
 };
-const options = { cwd, database, model: faux.getModel(), models: { streamSimple } };
+await using host = await openLocalHost(
+  { dataDir: root },
+  { getModel: () => faux.getModel(), streamSimple },
+);
+const options = { cwd, model: faux.getModel(), discovery: { agentsMd: true, skills: true } };
 function prompt() {
   const { messages } = requests.at(-1)!;
   const first = messages[0];
@@ -83,7 +87,7 @@ function prompt() {
   return getSystemMessageText(first);
 }
 
-const agent = await openAgent({ ...options, systemPrompt: "Base" });
+const agent = await host.createSession({ ...options, systemPrompt: "Base" });
 const { sessionId } = agent;
 const input = "Use $test /skill:test";
 const code = `return file(${JSON.stringify(test)}).text()`;
@@ -150,7 +154,7 @@ const child = await Effect.runPromise(
 await write(join(cwd, "AGENTS.md"), "Reopened");
 faux.setResponses([reply("ok"), reply("ok"), reply("ok"), reply("ok")]);
 for (const id of [sessionId, child]) {
-  await using reopened = await openAgent({ ...options, sessionId: id });
+  await using reopened = await host.resumeSession(id, options);
   const result = await reopened.run("resume");
   assert.equal(result.reason, "completed");
   assert.equal(result.afterSequence, next.throughSequence + (id === child ? 2 : 1));
@@ -158,15 +162,24 @@ for (const id of [sessionId, child]) {
   assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages.slice(1)), /## Skills/);
 }
 
-await using disabled = await openAgent({ ...options, sessionId, context: false });
+await using disabled = await host.resumeSession(sessionId, { cwd, model: options.model });
 await disabled.run("no discovery");
 assert.equal(prompt(), "Base");
 
 const outside = join(root, "home-other/app");
 await write(join(root, "home-other/AGENTS.md"), "Outside parent");
 await write(join(outside, "AGENTS.md"), "Outside cwd");
-await using other = await openAgent({ ...options, cwd: outside });
+await using other = await host.createSession({ ...options, cwd: outside });
 await other.run("outside");
 assert.match(prompt(), /Global[\s\S]*Outside cwd[\s\S]*User skill/);
 assert.doesNotMatch(prompt(), /Outside parent|Above home|Organization/);
+faux.setResponses([reply("ok"), reply("ok")]);
+await using guidance = await host.createSession({ ...options, discovery: { agentsMd: true } });
+await using catalog = await host.createSession({ ...options, discovery: { skills: true } });
+await guidance.run("instructions");
+assert.match(prompt(), /Global[\s\S]*Reopened/);
+assert.doesNotMatch(prompt(), /## Skills/);
+await catalog.run("skills");
+assert.match(prompt(), /## Skills/);
+assert.doesNotMatch(prompt(), /Reopened|Organization/);
 console.log(process.versions.bun ? "bun" : "node");

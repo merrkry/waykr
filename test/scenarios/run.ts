@@ -10,18 +10,47 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { openAgent } from "../../src/index.js";
+import { openLocalHost } from "../../src/host.js";
+import { openHost } from "../../src/index.js";
 import type { RunEvent } from "../../src/index.js";
 
 const faux = fauxProvider();
 const models = createModels();
 models.setProvider(faux.provider);
-const options = { model: faux.getModel(), models, context: false };
+const options = { model: faux.getModel() };
 const edit = fauxToolCall("exec", { code: 'return bash("echo hello >> answer")' });
 
+async function independent() {
+  await using host = await openHost();
+  const settings = { model: { provider: "openai", id: "gpt-5.2" } };
+  await assert.rejects(host.resumeSession("unknown", settings), /Unknown session/);
+  const a = await host.createSession(settings);
+  const b = await host.createSession(settings);
+  assert.notEqual(a.sessionId, b.sessionId);
+  const entered = Promise.withResolvers<void>();
+  const first = a.run("waiting", {
+    onEvent() {
+      entered.resolve();
+      return new Promise<never>(() => {});
+    },
+  });
+  await entered.promise;
+  assert.equal((await b.run("skip", { timeoutMs: 0 })).reason, "timeout");
+  await b.close();
+  await assert.rejects(a.run("still busy"), /already active/);
+  await Promise.all([a.close(), a.close()]);
+  assert.equal((await first).reason, "aborted");
+  const opening = host.resumeSession(a.sessionId, settings);
+  await assert.rejects(host.resumeSession(a.sessionId, settings), /already active/);
+  const resumed = await opening;
+  await host.close();
+  await assert.rejects(resumed.run("closed"), /closed/i);
+  await assert.rejects(host.createSession(settings), /disposed/i);
+}
+
 async function scored(cwd: string) {
-  const database = join(cwd, "history.db");
-  const agent = await openAgent({ ...options, cwd, database });
+  const firstHost = await openLocalHost({ dataDir: cwd }, models);
+  const agent = await firstHost.createSession({ ...options, cwd });
   const events: Array<RunEvent> = [];
   faux.setResponses([
     reply(edit, { stopReason: "toolUse" }),
@@ -50,9 +79,10 @@ async function scored(cwd: string) {
   assert.ok(events.some((e) => e.type === "tool_end" && !e.isError && e.executionId));
   assert.equal(events.flatMap((e) => (e.type === "text_delta" ? [e.text] : [])).join(""), "done");
   assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
-  await agent.close();
+  await firstHost.close();
 
-  await using resumed = await openAgent({ ...options, cwd, database, sessionId: result.sessionId });
+  await using host = await openLocalHost({ dataDir: cwd }, models);
+  await using resumed = await host.resumeSession(result.sessionId, { ...options, cwd });
   const { text: _text, ...metadata } = result;
   assert.deepEqual(await resumed.getRun(result.runId), metadata);
   const first = await resumed.getRequests(result.runId, 0, 2);
@@ -79,7 +109,7 @@ async function scored(cwd: string) {
     result.usage.totalTokens,
   );
   assert.doesNotMatch(JSON.stringify(requests), /prompt is too long|Append hello|answer/);
-  await using stale = await openAgent({ ...options, cwd, database, sessionId: result.sessionId });
+  await assert.rejects(host.resumeSession(result.sessionId, options), /already active/);
   faux.setResponses([reply(edit, { stopReason: "length" })]);
   let delivered = 0;
   const incomplete = await resumed.run("try another edit", {
@@ -95,7 +125,8 @@ async function scored(cwd: string) {
   assert.equal(incomplete.throughSequence - incomplete.afterSequence, 2);
   assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
 
-  await using replay = await openAgent({ ...options, cwd, database, sessionId: result.sessionId });
+  await resumed.close();
+  await using replay = await host.resumeSession(result.sessionId, { ...options, cwd });
   let tail: Array<string> = [];
   faux.setResponses([
     ({ messages }) => {
@@ -105,11 +136,6 @@ async function scored(cwd: string) {
   ]);
   assert.equal((await replay.run("continue")).reason, "completed");
   assert.deepEqual(tail, ["try another edit", "continue"]);
-  const conflict = await stale.run("do not merge two continuations");
-  assert.equal(conflict.reason, "storage_error");
-  assert.equal(conflict.requests, 0);
-  assert.equal((await resumed.getRun(conflict.runId))?.reason, "storage_error");
-
   faux.setResponses([
     reply(fauxToolCall("exec", { code: 'return history.query("SELECT record FROM requests")' }), {
       stopReason: "toolUse",
@@ -136,9 +162,10 @@ async function interrupt() {
   let count = 0;
   const late = createAssistantMessageEventStream();
   const started = Promise.withResolvers<void>();
-  const agent = await openAgent({
-    ...options,
-    models: {
+  await using host = await openLocalHost(
+    {},
+    {
+      getModel: () => faux.getModel(),
       streamSimple: (model, context, request) => {
         count++;
         if (count <= 2) {
@@ -151,7 +178,8 @@ async function interrupt() {
         return models.streamSimple(model, context, request);
       },
     },
-  });
+  );
+  const agent = await host.createSession(options);
   const controller = new AbortController();
   const events: Array<RunEvent> = [];
   const first = agent.run("stop me", {
@@ -202,7 +230,8 @@ async function interrupt() {
 }
 
 async function progress() {
-  await using agent = await openAgent(options);
+  await using host = await openLocalHost({}, models);
+  await using agent = await host.createSession(options);
   const started = Promise.withResolvers<void>();
   const run = agent.run("stop waiting", {
     onEvent() {
@@ -245,10 +274,10 @@ async function shutdown(cwd: string) {
   const entered = Promise.withResolvers<void>();
   let request = 0;
   let providerSignal: AbortSignal | undefined;
-  const agent = await openAgent({
-    ...options,
-    cwd,
-    models: {
+  const host = await openLocalHost(
+    {},
+    {
+      getModel: () => faux.getModel(),
       streamSimple: (model, context, settings) => {
         if (++request === 1) {
           return models.streamSimple(model, context, settings);
@@ -258,7 +287,8 @@ async function shutdown(cwd: string) {
         return createAssistantMessageEventStream();
       },
     },
-  });
+  );
+  const agent = await host.createSession({ ...options, cwd });
   const code =
     'const p=await bash("echo $$ > pid; printf ready; read line", {stdin:{type:"interactive"}}); await p.content.reader().read(); return p.id';
   faux.setResponses([reply(fauxToolCall("exec", { code }), { stopReason: "toolUse" })]);
@@ -267,7 +297,7 @@ async function shutdown(cwd: string) {
   const pid = Number(await readFile(join(cwd, "pid"), "utf8"));
   assert.ok(pid > 1 && Number.isSafeInteger(pid));
   assert.ok(process.kill(pid, 0));
-  const closing = agent.close();
+  const closing = host.close();
   await agent[Symbol.asyncDispose]();
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   await closing;
@@ -277,7 +307,7 @@ async function shutdown(cwd: string) {
 
 const cwd = await mkdtemp(join(tmpdir(), "waykr-run-"));
 try {
-  await assert.rejects(openAgent({ ...options, sessionId: "unknown" }), /requires its store/);
+  await independent();
   await scored(cwd);
   await interrupt();
   await progress();

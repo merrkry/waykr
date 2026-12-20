@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import type { Layer, Scope } from "effect";
 import { platform } from "../../src/platform.js";
 import { makeLocalEnvironment } from "../../src/environment.js";
-import { makeHarness } from "../../src/harness/agent.js";
+import { makeLocalAgent } from "../../src/agent.js";
 import type { AgentConfig, HarnessOptions } from "../../src/harness/agent.js";
 import { makeRuntime } from "../../src/runtime.js";
 import type { RuntimeOptions } from "../../src/runtime.js";
@@ -15,12 +15,13 @@ export const testRuntime = Effect.fnUntraced(function* (
 });
 
 export const testHarness = Effect.fnUntraced(function* (
-  options: AgentConfig & Partial<HarnessOptions>,
+  options: AgentConfig & Partial<Omit<HarnessOptions, "session">> & { sessionId?: string },
 ) {
-  return yield* makeHarness({
+  const store = options.store ?? (yield* openSessionStore());
+  return yield* makeLocalAgent({
     ...options,
-    environment: options.environment ?? (yield* makeLocalEnvironment()),
-    store: options.store ?? (yield* openSessionStore()),
+    store,
+    session: yield* store.open(options.sessionId),
   });
 });
 

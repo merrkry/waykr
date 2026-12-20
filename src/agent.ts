@@ -1,43 +1,32 @@
 import { homedir } from "node:os";
 import { Effect } from "effect";
 import { loadContext } from "./context.js";
+import type { Discovery } from "./context.js";
 import { makeLocalEnvironment } from "./environment.js";
 import { makeHarness } from "./harness/agent.js";
-import type { AgentConfig } from "./harness/agent.js";
-import { openSessionStore } from "./session/store.js";
+import type { HarnessOptions } from "./harness/agent.js";
 
-export interface AgentOptions extends AgentConfig {
-  /** Omit for a temporary database deleted on close. */
-  database?: string;
-  /** Local working directory. The caller supplies any required process isolation. */
+type LocalOptions = Omit<HarnessOptions, "environment"> & {
   cwd?: string;
-  /**
-   * By default, inject ~/.agents/AGENTS.md and the ~/.agents/skills catalog,
-   * then load AGENTS.md and .agents/skills from home through cwd. Outside home
-   * only cwd contributes local context. Closer directories take precedence.
-   * Refresh on open and after compaction. Set false to skip both global and
-   * local discovery for untrusted workspaces.
-   */
-  context?: boolean;
-}
+  discovery?: Discovery;
+  environment?: HarnessOptions["environment"];
+};
 
 export const makeLocalAgent = Effect.fn("makeLocalAgent")(function* ({
-  database,
   cwd,
-  context = true,
+  discovery,
+  environment,
   ...options
-}: AgentOptions) {
-  if (options.sessionId !== undefined && database === undefined) {
-    return yield* Effect.fail(new Error("Reopening a session requires its store"));
+}: LocalOptions) {
+  const local = environment ?? (yield* makeLocalEnvironment(cwd));
+  if (!discovery?.agentsMd && !discovery?.skills) {
+    return yield* makeHarness({ ...options, environment: local });
   }
-  const environment = yield* makeLocalEnvironment(cwd);
-  const store = yield* openSessionStore(database);
-  const sections = loadContext(environment.resolve("."), homedir());
+  const sections = loadContext(local.resolve("."), homedir(), { ...discovery });
   const services = yield* Effect.context<Effect.Services<typeof sections>>();
   return yield* makeHarness({
     ...options,
-    environment,
-    store,
-    ...(context && { loadSections: Effect.provideContext(sections, services) }),
+    environment: local,
+    loadSections: Effect.provideContext(sections, services),
   });
 });
