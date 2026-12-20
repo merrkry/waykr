@@ -12,6 +12,7 @@ export type { HostOptions } from "./config.js";
 export type { SessionOptions } from "./host.js";
 export type { McpServer } from "./mcp/client.js";
 export type { RunOptions, RunEvent } from "./harness/run.js";
+export type { ListSessionsOptions, SessionInfo } from "./session/catalog.js";
 export type { RequestRecord, RunRecord, RunResult } from "./session/runs.js";
 
 /** Resolve the user's storage and optional configuration paths without opening a host. */

@@ -23,6 +23,7 @@ for (const scenario of [
   "compaction",
   "context",
   "config",
+  "catalog",
   "ownership",
   "loop",
   "run",
@@ -37,10 +38,9 @@ for (const scenario of [
       Effect.gen(function* () {
         const flags = runtime === "node" && scenario === "pool" ? ["--expose-gc"] : [];
         // Bun resolves the home directory at process startup.
-        const root =
-          scenario === "context" || scenario === "config" || scenario === "ownership"
-            ? yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-            : undefined;
+        const root = ["context", "config", "catalog", "ownership"].includes(scenario)
+          ? yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          : undefined;
         const host = yield* ChildProcess.make(
           runtime,
           [...flags, `dist/test/scenarios/${scenario}.js`, ...(root ? [root] : [])],
