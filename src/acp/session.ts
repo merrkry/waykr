@@ -71,8 +71,13 @@ function idle(reason: RunResult["reason"]): StateUpdate {
   }
 }
 
-export function session(agent: Agent, send: (update: SessionUpdate) => Promise<void>) {
+export type SessionAgent = Pick<Agent, "sessionId" | "cwd" | "transcript" | "submit" | "close"> & {
+  abort(): void | Promise<void>;
+};
+
+export function session(agent: SessionAgent, send: (update: SessionUpdate) => Promise<void>) {
   let running: string | undefined;
+  const submissions = new Set<Promise<void>>();
   let pending = Promise.resolve();
   // Serialize delivery, not requests. A replay occupies one slot so that
   // concurrent live updates follow the snapshot and cancellation stays responsive.
@@ -89,6 +94,25 @@ export function session(agent: Agent, send: (update: SessionUpdate) => Promise<v
     }
   }
 
+  // The host can commit a message before its live RPC event reaches us.
+  // Remember only the last replayed turn. Progress is ordered and each
+  // callback must finish before the host can advance to another prompt.
+  const replayed = new Set<string>();
+  let replayedRun: string | undefined;
+  async function display(event: TranscriptEvent, replay = false) {
+    const key = event.type + ":" + ("messageId" in event ? event.messageId : event.id);
+    if (!replay && replayed.delete(key)) {
+      return;
+    }
+    if (event.type === "user_message") {
+      replayed.clear();
+    }
+    if (replay) {
+      replayed.add(key);
+    }
+    await send(update(event));
+  }
+
   function progress(event: RunEvent) {
     switch (event.type) {
       case "run_start":
@@ -98,8 +122,10 @@ export function session(agent: Agent, send: (update: SessionUpdate) => Promise<v
       case "user_message":
         running = event.runId;
         return enqueue(async () => {
-          await send(update(event));
-          await send({ sessionUpdate: "state_update", state: "running" });
+          await display(event);
+          if (event.runId !== replayedRun) {
+            await send({ sessionUpdate: "state_update", state: "running" });
+          }
         });
       case "run_end":
         return finish(event.runId, event.reason);
@@ -112,7 +138,7 @@ export function session(agent: Agent, send: (update: SessionUpdate) => Promise<v
           }),
         );
       default:
-        return enqueue(() => send(update(event)));
+        return enqueue(() => display(event));
     }
   }
 
@@ -120,8 +146,10 @@ export function session(agent: Agent, send: (update: SessionUpdate) => Promise<v
     cwd: agent.cwd,
     cancel: () => agent.abort(),
     async close() {
-      agent.abort();
       await agent.close();
+      // The close response can overtake the last frame of a remote run.
+      // Let every accepted prompt publish its final state before replying.
+      await Promise.all(submissions);
       await pending;
     },
     async prompt({ prompt, idempotencyKey }: PromptRequest) {
@@ -129,7 +157,7 @@ export function session(agent: Agent, send: (update: SessionUpdate) => Promise<v
         throw RequestError.invalidParams();
       }
       const blocks = prompt.map(input);
-      const { messageId, runId, completion } = await agent
+      const inserted = agent
         .submit(blocks, {
           ...(typeof idempotencyKey === "string" && { idempotencyKey }),
           onEvent: progress,
@@ -145,26 +173,37 @@ export function session(agent: Agent, send: (update: SessionUpdate) => Promise<v
         });
       // Cancellation can detach an in-flight event callback. Completion remains
       // authoritative even if run_end never reaches it, or a storage write fails.
-      void completion?.then(
-        (result) => {
-          void finish(runId, result.reason);
+      const settled = inserted.then(
+        async ({ completion, runId }) => {
+          if (!completion) {
+            return;
+          }
+          running = runId;
+          const reason = await completion.then(
+            (result) => result.reason,
+            () => "storage_error" as const,
+          );
+          void finish(runId, reason);
         },
-        () => {
-          void finish(runId, "storage_error");
-        },
+        () => {},
       );
-      return { messageId };
+      submissions.add(settled);
+      void settled.then(() => submissions.delete(settled));
+      return { messageId: (await inserted).messageId };
     },
     resume(replay: boolean) {
       const snapshot = replay ? agent.transcript() : undefined;
-      const state: StateUpdate = running ? { state: "running" } : { state: "idle" };
+      const runId = running;
+      const state: StateUpdate = runId ? { state: "running" } : { state: "idle" };
       return enqueue(async () => {
         if (snapshot) {
+          replayed.clear();
           for await (const event of snapshot) {
-            await send(update(event));
+            await display(event, true);
           }
           await send({ sessionUpdate: "replay_complete" });
         }
+        replayedRun = runId;
         await send({ sessionUpdate: "state_update", ...state });
       });
     },

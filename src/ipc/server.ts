@@ -59,7 +59,13 @@ export const serve = Effect.fn("serve")(function* (
   const executions = makeExecutions(failure);
   const handlers = service.toLayer({
     hello: () =>
-      Effect.succeed({ ...application, protocol: protocolVersion, pid: process.pid, ...paths }),
+      Effect.succeed({
+        ...application,
+        protocol: protocolVersion,
+        pid: process.pid,
+        ...paths,
+        configuredDiscovery: host.configuredDiscovery,
+      }),
     listSessions: ({ protocol: _, ...options }) => request(() => host.listSessions(options)),
     createSession: ({ cwd, settings }, { client }) =>
       request(() => sessions.open(client.id, host.createSession({ ...settings, cwd }))),
