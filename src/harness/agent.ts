@@ -20,7 +20,7 @@ import { newBatch } from "./observe.js";
 import type { Batch } from "./observe.js";
 import { execDescription, systemPrompt } from "./prompt.js";
 import { makeGenerate } from "./provider.js";
-import type { Provider } from "./provider.js";
+import type { Provider } from "../providers.js";
 import { makeTools } from "./tools.js";
 import { makeRunControl, persist } from "./run.js";
 import type { Run } from "./run.js";
