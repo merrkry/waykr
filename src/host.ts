@@ -18,6 +18,7 @@ import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
 import { platform } from "./platform.js";
+import { defaultProcessEnv } from "./process/env.js";
 import { prepareProvider } from "./providers.js";
 import type { ListSessionsOptions } from "./session/catalog.js";
 import { SessionError } from "./session/error.js";
@@ -31,6 +32,9 @@ export interface SessionOptions extends Omit<AgentConfig, "models" | "model" | "
    * The caller supplies any sandbox. */
   cwd?: string;
   discovery?: Discovery;
+  /** Complete environment for shell commands, process tools and stdio MCP.
+   * Defaults to defaultProcessEnv(). Provider credentials are resolved separately. */
+  processEnv?: Readonly<Record<string, string>>;
 }
 
 const makeHost = Effect.fn("makeHost")(function* ({ dataDir, configPath }: HostOptions) {
@@ -72,6 +76,8 @@ export async function openLocalHost(
   const closeHost = () => (closing ??= runtime.dispose());
 
   function open(settings: SessionOptions, id?: string) {
+    const processEnv =
+      settings.processEnv === undefined ? defaultProcessEnv() : { ...settings.processEnv };
     return runtime.runPromise(
       Effect.gen(function* () {
         const selected = settings.model ?? config?.model;
@@ -93,6 +99,7 @@ export async function openLocalHost(
           const agent = yield* makeLocalAgent({
             ...settings,
             cwd,
+            processEnv,
             discovery: {
               ...options.discoveryDefaults,
               ...config?.discovery,

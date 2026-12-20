@@ -8,17 +8,19 @@ import type { HarnessOptions } from "./harness/agent.js";
 
 type LocalOptions = Omit<HarnessOptions, "environment"> & {
   cwd?: string;
+  processEnv?: Readonly<Record<string, string>>;
   discovery?: Discovery;
   environment?: HarnessOptions["environment"];
 };
 
 export const makeLocalAgent = Effect.fn("makeLocalAgent")(function* ({
   cwd,
+  processEnv,
   discovery,
   environment,
   ...options
 }: LocalOptions) {
-  const local = environment ?? (yield* makeLocalEnvironment(cwd));
+  const local = environment ?? (yield* makeLocalEnvironment(cwd, processEnv));
   if (!discovery?.agentsMd && !discovery?.skills) {
     return yield* makeHarness({ ...options, environment: local });
   }

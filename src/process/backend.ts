@@ -1,4 +1,4 @@
-import type { Cause } from "effect";
+import type { Cause, Redacted } from "effect";
 import { Effect, Queue, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { invalid } from "../input.js";
@@ -42,7 +42,9 @@ function writer(input: Queue.Queue<Uint8Array, Cause.Done>): ByteWriter {
   };
 }
 
-export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* () {
+export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* (
+  env: Readonly<Record<string, Redacted.Redacted<string>>>,
+) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   return Effect.fnUntraced(function* ({ executable, args = [], cwd, stdin }: Command) {
     let input: Queue.Queue<Uint8Array, Cause.Done> | undefined;
@@ -61,6 +63,7 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* () {
         const child = yield* spawner.spawn(
           ChildProcess.make(executable, args, {
             cwd,
+            env,
             stdin: feed,
             forceKillAfter: "1 second",
           }),
