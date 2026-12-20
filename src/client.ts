@@ -5,6 +5,7 @@ import { RpcClient } from "effect/rpc";
 import { application } from "./application.js";
 import { SignInRequiredError } from "./auth/error.js";
 import { defaultProcessEnv } from "./process/env.js";
+import { remoteRuns } from "./ipc/observe.js";
 import { fitsFrame, framing, protocolVersion, service, SessionSettings } from "./ipc/protocol.js";
 import { ConnectionError, socketPath } from "./ipc/socket.js";
 import { listQuery } from "./session/list.js";
@@ -12,6 +13,9 @@ import type { ListSessionsOptions } from "./session/list.js";
 import { SessionError, SessionErrorCode } from "./session/error.js";
 
 export { SignInRequiredError, SessionError, defaultProcessEnv };
+export type { RunOptions, RunEvent } from "./harness/run.js";
+export type { Submission, SubmitOptions } from "./harness/submission.js";
+export type { RunResult, RunRecord, RequestRecord } from "./session/records.js";
 export type { TranscriptEvent } from "./session/events.js";
 export { ConnectionError } from "./ipc/socket.js";
 export type { ListSessionsOptions, SessionInfo } from "./session/list.js";
@@ -36,6 +40,14 @@ const isSessionCode = Schema.is(SessionErrorCode);
 function failure(error: unknown) {
   if (isSessionCode(error)) {
     return new SessionError({ code: error });
+  }
+  if (error === "cancelled") {
+    return new DOMException("Prompt cancelled before insertion", "AbortError");
+  }
+  if (error === "invalidInput" || error === "tooLarge") {
+    return new RangeError(
+      error === "tooLarge" ? "Waykr frame limit exceeded" : "Invalid Waykr request",
+    );
   }
   return error === "signInRequired"
     ? new SignInRequiredError()
@@ -130,11 +142,10 @@ export async function connect(options: ConnectOptions) {
         ).pipe(Effect.mapError(failure)),
       );
       const ref = { protocol, handle: opened.handle } as const;
-      let disposed: Promise<void> | undefined;
       const release = () =>
-        (disposed ??=
-          closing ?? runtime.runPromise(client.closeSession(ref).pipe(Effect.mapError(failure))));
+        closing ?? runtime.runPromise(client.closeSession(ref).pipe(Effect.mapError(failure)));
       return {
+        ...remoteRuns(client, opened.handle, opened.sessionId, failure, release),
         sessionId: opened.sessionId,
         cwd: opened.cwd,
         /** Stream the history snapshot taken when iteration starts on the server. */
@@ -143,8 +154,6 @@ export async function connect(options: ConnectOptions) {
             client.transcript(ref, { streamBufferSize: 1 }).pipe(Stream.mapError(failure)),
           );
         },
-        close: release,
-        [Symbol.asyncDispose]: release,
       };
     }
 

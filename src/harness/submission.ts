@@ -1,5 +1,6 @@
 import type { UserMessage } from "@earendil-works/pi-ai";
-import type { RunResult } from "../session/runs.js";
+import { SessionError } from "../session/error.js";
+import type { RunResult } from "../session/records.js";
 import type { RunOptions } from "./run.js";
 
 /** Submissions wait in FIFO order. timeoutMs starts with the run.
@@ -121,7 +122,7 @@ export function makeSubmissions(
       if (receipt) {
         return receipt;
       }
-      throw new Error("Too many pending prompts");
+      throw new SessionError({ code: "queueFull" });
     }
     const result = Promise.withResolvers<Submission>();
     const job: Job = {

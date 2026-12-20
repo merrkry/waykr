@@ -10,7 +10,7 @@ import type { Run } from "./run.js";
 import type { makeCacheStats } from "./cache.js";
 import { requestOptions } from "../providers.js";
 import type { Provider } from "../providers.js";
-import type { RequestSpec, RequestStart } from "../session/runs.js";
+import type { RequestSpec, RequestStart } from "../session/records.js";
 
 export type Generate = (
   context: TranscriptContext,

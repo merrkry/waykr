@@ -1,9 +1,10 @@
 import { make as listen } from "@effect/platform-node-shared/NodeSocketServer";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Layer, Predicate, Stream } from "effect";
 import { RpcServer } from "effect/rpc";
-import { SocketServer } from "effect/socket";
+import { Socket, SocketServer } from "effect/socket";
 import { application } from "../application.js";
 import { SignInRequiredError } from "../auth/error.js";
+import { makeExecutions } from "./execute.js";
 import { openHost } from "../index.js";
 import { SessionError } from "../session/error.js";
 import { fitsFrame, framing, protocolVersion, service } from "./protocol.js";
@@ -15,11 +16,30 @@ function failure(error: unknown): Failure {
   if (error instanceof SessionError) {
     return error.code;
   }
+  if (error instanceof RangeError) {
+    return "invalidInput";
+  }
+  if (error instanceof Error && error.name === "AbortError") {
+    return "cancelled";
+  }
   return error instanceof SignInRequiredError ? "signInRequired" : "failed";
 }
 
 function request<A>(run: () => Promise<A>) {
   return Effect.tryPromise({ try: run, catch: failure });
+}
+
+// Killing a client with responses still in flight can yield ECONNRESET
+// instead of EOF. Both end the connection and run its disconnect hook.
+function onSocketDefect(error: unknown) {
+  if (
+    Socket.isSocketError(error) &&
+    Predicate.hasProperty(error.reason.cause, "code") &&
+    (error.reason.cause.code === "ECONNRESET" || error.reason.cause.code === "EPIPE")
+  ) {
+    return Effect.void;
+  }
+  return Effect.die(error);
 }
 
 export const serve = Effect.fn("serve")(function* (
@@ -36,6 +56,7 @@ export const serve = Effect.fn("serve")(function* (
     (host) => Effect.promise(() => host.close()),
   );
   const sessions = makeSessions();
+  const executions = makeExecutions(failure);
   const handlers = service.toLayer({
     hello: () =>
       Effect.succeed({ ...application, protocol: protocolVersion, pid: process.pid, ...paths }),
@@ -63,12 +84,49 @@ export const serve = Effect.fn("serve")(function* (
           );
         }),
       ),
+    execute: (input, { client }) =>
+      Stream.unwrap(
+        request(async () =>
+          executions.execute(client.id, await sessions.get(client.id, input.handle), input),
+        ),
+      ),
+    control: ({ handle, operation, action }, { client }) =>
+      Effect.sync(() => executions.control(client.id, handle, operation, action)),
+    abort: ({ handle, runId }, { client }) =>
+      request(async () => (await sessions.get(client.id, handle)).abort(runId)),
+    steer: ({ handle, content }, { client }) =>
+      request(async () => (await sessions.get(client.id, handle)).steer(content)),
+    cacheStats: ({ handle }, { client }) =>
+      request(async () => (await sessions.get(client.id, handle)).cacheStats()),
+    getRun: ({ handle, runId }, { client }) =>
+      request(async () => {
+        const agent = await sessions.get(client.id, handle);
+        const record = await agent.getRun(runId);
+        return record?.sessionId === agent.sessionId ? record : null;
+      }),
+    getRequests: ({ handle, runId, after, limit }, { client }) =>
+      request(async () => {
+        const agent = await sessions.get(client.id, handle);
+        if (limit < 1 || limit > 100 || after < 0) {
+          throw new RangeError();
+        }
+        if ((await agent.getRun(runId))?.sessionId !== agent.sessionId) {
+          return [];
+        }
+        return agent.getRequests(runId, after, limit);
+      }),
     closeSession: ({ handle }, { client }) => request(() => sessions.close(client.id, handle)),
     closeSessions: (_, { client }) => request(() => sessions.disconnect(client.id)),
   });
   const transport = RpcServer.layerProtocolSocketServer.pipe(
     Layer.provide(framing),
-    Layer.provide(Layer.succeed(SocketServer.SocketServer)(listener)),
+    Layer.provide(
+      Layer.succeed(SocketServer.SocketServer)({
+        address: listener.address,
+        run: (handler) =>
+          listener.run((socket) => handler(socket).pipe(Effect.catchDefect(onSocketDefect))),
+      }),
+    ),
   );
   yield* Effect.sync(() => process.stderr.write("Waykr server listening on " + path + "\n"));
   return yield* RpcServer.make(service, {

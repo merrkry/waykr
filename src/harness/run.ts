@@ -5,8 +5,9 @@ import { Data, Effect, Predicate } from "effect";
 import { makeSubmissions, snapshot } from "./submission.js";
 import type { Insertion, SubmitOptions } from "./submission.js";
 import type { Session, SessionStore } from "../session/store.js";
+import { SessionError } from "../session/error.js";
 import { agentMessageId, userMessage } from "../session/transcript.js";
-import type { TranscriptEvent } from "../session/events.js";
+import type { Progress } from "../session/events.js";
 import type {
   Outcome,
   RequestRecord,
@@ -14,8 +15,7 @@ import type {
   RequestSpec,
   RunResult,
   RunStart,
-  RunStats,
-} from "../session/runs.js";
+} from "../session/records.js";
 
 class StorageError extends Data.TaggedError("StorageError")<{ cause: unknown }> {
   override get message() {
@@ -34,14 +34,6 @@ export interface RunOptions {
    * Cancellation stops waiting for it. The run result is authoritative. */
   onEvent?: (event: RunEvent) => void | Promise<void>;
 }
-
-type Progress =
-  | { type: "run_start"; start: RunStart }
-  | TranscriptEvent
-  | { type: "text_delta"; messageId: string; text: string }
-  | { type: "request_start"; request: RequestStart }
-  | { type: "request_end"; request: RequestRecord }
-  | { type: "run_end"; reason: Outcome["reason"]; stats: RunStats };
 
 export type RunEvent = Progress & { runId: string; sessionId: string };
 
@@ -303,7 +295,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
       settings: RunOptions = {},
     ): Promise<RunResult> {
       if (closed || active || submissions.hasPending()) {
-        throw new Error(closed ? "Harness closed" : "Run already active");
+        throw closed ? new Error("Harness closed") : new SessionError({ code: "runActive" });
       }
       return start(snapshot(input), settings);
     },
@@ -315,7 +307,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
     abort,
     steer(this: void, content: string) {
       if (!active?.accepting || active.run.signal.aborted) {
-        throw new Error("No active run");
+        throw new SessionError({ code: "noActiveRun" });
       }
       active.run.steer(content);
       wake();
