@@ -3,7 +3,7 @@ import { Jsonc } from "effect/encoding";
 import { UserDirectories } from "effect/persistence";
 import { invalid } from "./input.js";
 
-export interface HostOptions {
+export interface PathOptions {
   /** Omit for a temporary store removed when the host closes. */
   dataDir?: string;
   /** Read session defaults from this JSONC file once, before opening storage. */
@@ -76,7 +76,7 @@ export const resolveDataDir = Effect.fn("resolveDataDir")(function* (override?: 
   return path.resolve(dataDir);
 });
 
-export const resolveUserPaths = Effect.fn("resolveUserPaths")(function* (options: HostOptions) {
+export const resolveUserPaths = Effect.fn("resolveUserPaths")(function* (options: PathOptions) {
   const path = yield* Path.Path;
   const dataDir = yield* resolveDataDir(options.dataDir);
   if (options.configPath === "") {

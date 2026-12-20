@@ -107,17 +107,13 @@ export const serve = Effect.fn("serve")(function* (
     getRun: ({ handle, runId }, { client }) =>
       request(async () => {
         const agent = await sessions.get(client.id, handle);
-        const record = await agent.getRun(runId);
-        return record?.sessionId === agent.sessionId ? record : null;
+        return (await agent.getRun(runId)) ?? null;
       }),
     getRequests: ({ handle, runId, after, limit }, { client }) =>
       request(async () => {
         const agent = await sessions.get(client.id, handle);
         if (limit < 1 || limit > 100 || after < 0) {
           throw new RangeError();
-        }
-        if ((await agent.getRun(runId))?.sessionId !== agent.sessionId) {
-          return [];
         }
         return agent.getRequests(runId, after, limit);
       }),

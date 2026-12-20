@@ -34,6 +34,7 @@ for (const scenario of [
   "catalog",
   "ownership",
   "submission",
+  "detach",
   "loop",
   "run",
   "exec",
@@ -63,6 +64,7 @@ for (const scenario of [
           "catalog",
           "ownership",
           "submission",
+          "detach",
           "providers",
           "chatgpt",
         ].includes(scenario)

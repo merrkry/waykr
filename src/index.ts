@@ -3,7 +3,8 @@ import { Config, resolveUserPaths } from "./config.js";
 import { builtInModels } from "./providers.js";
 import { platform } from "./platform.js";
 import { openLocalHost } from "./host.js";
-import type { HostOptions } from "./config.js";
+import type { PathOptions } from "./config.js";
+import type { HostOptions } from "./host.js";
 
 export { chatGPT } from "./auth/chatgpt.js";
 export { SignInRequiredError } from "./auth/error.js";
@@ -11,8 +12,8 @@ export type { LoginOptions as ChatGPTLoginOptions } from "./auth/authorize.js";
 export type { Account as ChatGPTAccount } from "./auth/store.js";
 export { defaultProcessEnv } from "./process/env.js";
 export type { Discovery } from "./context.js";
-export type { HostOptions } from "./config.js";
-export type { SessionOptions } from "./host.js";
+export type { PathOptions } from "./config.js";
+export type { HostOptions, SessionOptions } from "./host.js";
 export type { McpServer } from "./mcp/client.js";
 export type { Submission, SubmitOptions } from "./harness/submission.js";
 export type { RunOptions, RunEvent } from "./harness/run.js";
@@ -22,7 +23,7 @@ export type { RequestRecord, RunRecord, RunResult } from "./session/records.js";
 export type { TranscriptEvent } from "./session/events.js";
 
 /** Resolve the user's storage and optional configuration paths without opening a host. */
-export function userPaths(overrides: HostOptions = {}) {
+export function userPaths(overrides: PathOptions = {}) {
   // Effect's default provider caches the environment after its first lookup.
   return Effect.runPromise(
     resolveUserPaths(overrides).pipe(
@@ -44,4 +45,4 @@ export function openHost(options: HostOptions = {}) {
   return openLocalHost(options, builtInModels());
 }
 export type Host = Awaited<ReturnType<typeof openHost>>;
-export type Agent = Awaited<ReturnType<Host["createSession"]>>;
+export type { Agent, DetachedOptions } from "./session/handles.js";

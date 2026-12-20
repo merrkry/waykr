@@ -87,6 +87,8 @@ function trackRun(
   let compactions = 0;
 
   // Producers await delivery, so only concurrent calls in one tool batch can queue.
+  const observation = new AbortController();
+  const delivery = AbortSignal.any([signal, observation.signal]);
   let pending = Promise.resolve();
   function emit(progress: Progress) {
     if (!onEvent) {
@@ -101,7 +103,7 @@ function trackRun(
         if (Predicate.isPromise(result)) {
           await Effect.runPromise(
             Effect.tryPromise(() => result),
-            { signal },
+            { signal: delivery },
           );
         }
       } catch {
@@ -114,6 +116,10 @@ function trackRun(
     sessionId,
     runId,
     signal,
+    stopObserving() {
+      onEvent = undefined;
+      observation.abort();
+    },
     async insert(message: UserMessage, insertion?: Insertion) {
       const messageId = await persist(session.appendPrompt(message, runId, insertion?.key));
       insertion?.accept({ messageId, runId });
@@ -196,13 +202,24 @@ export const makeRunControl = Effect.fnUntraced(function* (
   wake: () => void,
 ) {
   let active:
-    | { run: Run; abort: () => void; done: Promise<RunResult>; accepting: boolean }
+    | {
+        run: Run;
+        abort: () => void;
+        done: Promise<RunResult>;
+        accepting: boolean;
+        detach: () => void;
+      }
     | undefined;
   let closed = false;
+  let onIdle: (() => void) | undefined;
   const submissions = makeSubmissions(
     (key) => persist(session.findPrompt(key)),
     () => closed || !!active,
     start,
+    () => {
+      onIdle?.();
+      onIdle = undefined;
+    },
   );
   function abort(runId?: string) {
     if (runId === undefined) {
@@ -237,9 +254,15 @@ export const makeRunControl = Effect.fnUntraced(function* (
       throw new RangeError("timeoutMs must fit a nonnegative timer interval");
     }
     const controller = new AbortController();
-    const signal = settings.signal
-      ? AbortSignal.any([controller.signal, settings.signal])
-      : controller.signal;
+    const { signal } = controller;
+    // The caller can give up control while the run and its deadline stay live.
+    const external = settings.signal;
+    const cancel = () => controller.abort(external?.reason);
+    if (external?.aborted) {
+      cancel();
+    } else {
+      external?.addEventListener("abort", cancel, { once: true });
+    }
     const timeout = new Error("Run timed out");
     const expire = () => controller.abort(timeout);
     if (timeoutMs === 0) {
@@ -247,6 +270,10 @@ export const makeRunControl = Effect.fnUntraced(function* (
     }
     const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
     const run = trackRun(session, model, store, signal, settings);
+    function detach() {
+      external?.removeEventListener("abort", cancel);
+      run.stopObserving();
+    }
     async function drive() {
       if (insertion) {
         signal.addEventListener("abort", insertion.cancel, { once: true });
@@ -282,13 +309,24 @@ export const makeRunControl = Effect.fnUntraced(function* (
     }
     const done = drive().finally(() => {
       clearTimeout(timer);
+      detach();
       active = undefined;
       submissions.pump();
     });
-    active = { run, abort: () => controller.abort(), done, accepting: true };
+    active = { run, abort: () => controller.abort(), done, accepting: true, detach };
     return done;
   }
   return {
+    currentRun: () => active && { runId: active.run.runId, done: active.done },
+    detach(this: void, idle: () => void) {
+      active?.detach();
+      submissions.detach();
+      onIdle = idle;
+      submissions.pump();
+    },
+    attach(this: void) {
+      onIdle = undefined;
+    },
     async run(
       this: void,
       input: UserMessage["content"],

@@ -13,7 +13,9 @@ import {
 import { makeLocalAgent } from "./agent.js";
 import type { Http } from "./auth/tokens.js";
 import { Auth, readConfig } from "./config.js";
-import type { HostOptions } from "./config.js";
+import type { PathOptions } from "./config.js";
+import { makeHandles } from "./session/handles.js";
+import type { DetachedOptions } from "./session/handles.js";
 import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
@@ -23,6 +25,10 @@ import { prepareProvider } from "./providers.js";
 import type { ListSessionsOptions } from "./session/list.js";
 import { SessionError } from "./session/error.js";
 import { openSessionStore } from "./session/store.js";
+
+export interface HostOptions extends PathOptions {
+  detached?: DetachedOptions;
+}
 
 export interface SessionOptions extends Omit<AgentConfig, "models" | "model" | "chatGPT"> {
   model?: { provider: string; id: string };
@@ -63,6 +69,7 @@ export async function openLocalHost(
   models: Pick<Models, "getModel" | "streamSimple">,
   http: Http = fetch,
 ) {
+  const handles = makeHandles(options.detached);
   const runtime = ManagedRuntime.make(
     Layer.effect(HostService, makeHost(options)).pipe(Layer.provideMerge(platform)),
   );
@@ -73,7 +80,10 @@ export async function openLocalHost(
       throw error;
     });
   let closing: Promise<void> | undefined;
-  const closeHost = () => (closing ??= runtime.dispose());
+  function closeHost() {
+    handles.shutdown();
+    return (closing ??= runtime.dispose());
+  }
 
   function open(settings: SessionOptions, id?: string) {
     const processEnv =
@@ -113,30 +123,25 @@ export async function openLocalHost(
           yield* store.catalog.register(session.id, cwd);
           return { ...agent, cwd, transcript: session.transcript };
         });
-        const { sessionId, cwd, run, submit, steer, abort, cacheStats, transcript } =
-          yield* build.pipe(
-            Scope.provide(child),
-            Effect.onError((cause) => Scope.close(child, Exit.failCause(cause))),
-          );
-        let disposed: Promise<void> | undefined;
-        const close = () =>
-          (disposed ??= closing ?? runtime.runPromise(Scope.close(child, Exit.void)));
-        return {
-          sessionId,
-          cwd,
-          run,
-          submit,
-          steer,
-          abort,
-          cacheStats,
-          /** Snapshot of retained conversation history at the time of this call. */
-          transcript,
-          getRun: (runId: string) => runtime.runPromise(store.runs.get(runId)),
-          getRequests: (runId: string, after?: number, limit?: number) =>
-            runtime.runPromise(store.runs.requests(runId, after, limit)),
-          close,
-          [Symbol.asyncDispose]: close,
-        };
+        const live = yield* build.pipe(
+          Scope.provide(child),
+          Effect.onError((cause) => Scope.close(child, Exit.failCause(cause))),
+        );
+        async function getRun(runId: string) {
+          const record = await runtime.runPromise(store.runs.get(runId));
+          return record?.sessionId === live.sessionId ? record : undefined;
+        }
+        return handles.acquire({
+          ...live,
+          getRun,
+          async getRequests(runId, after, limit) {
+            if (!(await getRun(runId))) {
+              return [];
+            }
+            return runtime.runPromise(store.runs.requests(runId, after, limit));
+          },
+          close: () => closing ?? runtime.runPromise(Scope.close(child, Exit.void)),
+        });
       }),
     );
   }
@@ -147,6 +152,7 @@ export async function openLocalHost(
       runtime.runPromise(store.catalog.list(options)),
     createSession: (settings: SessionOptions = {}) => open(settings),
     resumeSession: (sessionId: string, settings: SessionOptions = {}) => open(settings, sessionId),
+    attachSession: handles.attachSession,
     close: closeHost,
     [Symbol.asyncDispose]: closeHost,
   };
