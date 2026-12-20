@@ -1,6 +1,6 @@
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import type { Message, UserMessage } from "@earendil-works/pi-ai";
+import type { Message } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Predicate } from "effect";
 import { summary as mcpSummary } from "../mcp/discovery.js";
 import { makeRegistry } from "../mcp/registry.js";
@@ -112,18 +112,44 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     });
   }
 
-  async function loop(input: UserMessage["content"], run: Run): Promise<Outcome> {
+  function messages() {
+    const { compaction, entries } = session.context;
+    return convertToLlm([
+      initial,
+      ...(compaction ? [summaryMessage(compaction)] : []),
+      ...entries.map((e) => e.message),
+    ]);
+  }
+
+  async function updateServers() {
+    const entry = session.context.entries.findLast(
+      ({ message }) => message.role === "system" && message.sections?.mcp !== undefined,
+    );
+    const previous = entry?.message.role === "system" ? entry.message.sections?.mcp : undefined;
+    if (!mcp && !previous) {
+      return;
+    }
+    const text = mcp ? mcpSummary(mcp) : "No MCP servers are configured.";
+    if (
+      previous === text ||
+      room(model, messages(), text) < Math.min(responseReserve, model.maxTokens)
+    ) {
+      return;
+    }
+    await persist(
+      session.append({
+        role: "system",
+        content: "",
+        sections: { mcp: text },
+        timestamp: Date.now(),
+      }),
+    );
+  }
+
+  async function loop(run: Run): Promise<Outcome> {
     const { signal } = run;
     let phase: "compaction_error" | "provider_error" = "provider_error";
     const generate = makeGenerate(options, cache, run);
-    function messages() {
-      const { compaction, entries } = session.context;
-      return convertToLlm([
-        initial,
-        ...(compaction ? [summaryMessage(compaction)] : []),
-        ...entries.map((e) => e.message),
-      ]);
-    }
     async function replace(retryNotice?: string) {
       phase = "compaction_error";
       const replacement = await compact(
@@ -143,30 +169,6 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       }
       phase = "provider_error";
       return !!replacement;
-    }
-    async function updateServers() {
-      const entry = session.context.entries.findLast(
-        ({ message }) => message.role === "system" && message.sections?.mcp !== undefined,
-      );
-      const previous = entry?.message.role === "system" ? entry.message.sections?.mcp : undefined;
-      if (!mcp && !previous) {
-        return;
-      }
-      const text = mcp ? mcpSummary(mcp) : "No MCP servers are configured.";
-      if (
-        previous === text ||
-        room(model, messages(), text) < Math.min(responseReserve, model.maxTokens)
-      ) {
-        return;
-      }
-      await persist(
-        session.append({
-          role: "system",
-          content: "",
-          sections: { mcp: text },
-          timestamp: Date.now(),
-        }),
-      );
     }
     async function infer() {
       await replace();
@@ -194,20 +196,12 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       }
       return reply;
     }
-    signal.throwIfAborted();
-    await persist(
-      session.append({
-        role: "user",
-        timestamp: Date.now(),
-        content: input,
-      }),
-    );
     for (;;) {
       if (signal.aborted) {
         return { reason: "aborted" };
       }
       for (const message of run.takeSteering()) {
-        await persist(session.append(message));
+        await run.insert(message);
       }
       let reply;
       try {

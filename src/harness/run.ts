@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { Api, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
 import { Data, Effect, Predicate } from "effect";
+import { makeSubmissions, snapshot } from "./submission.js";
+import type { Insertion, SubmitOptions } from "./submission.js";
 import type { Session, SessionStore } from "../session/store.js";
 import type {
   Outcome,
@@ -33,6 +35,7 @@ export interface RunOptions {
 
 type Progress =
   | { type: "run_start"; start: RunStart }
+  | { type: "user_message"; messageId: string; content: UserMessage["content"] }
   | { type: "text_delta"; text: string }
   | { type: "tool_start"; id: string }
   | { type: "tool_end"; id: string; isError: boolean; executionId?: number }
@@ -117,7 +120,13 @@ function trackRun(
   }
   return {
     sessionId,
+    runId,
     signal,
+    async insert(message: UserMessage, insertion?: Insertion) {
+      const messageId = await persist(session.appendPrompt(message, runId, insertion?.key));
+      insertion?.accept({ messageId, runId });
+      await emit({ type: "user_message", messageId, content: message.content });
+    },
     steer(content: string) {
       const cost = 1 + estimateTextTokens(content);
       if (steeringTokens + cost > model.contextWindow) {
@@ -185,17 +194,30 @@ export const makeRunControl = Effect.fnUntraced(function* (
   session: Session,
   model: Model<Api>,
   store: SessionStore,
-  loop: (input: UserMessage["content"], run: Run) => Promise<Outcome>,
+  loop: (run: Run) => Promise<Outcome>,
   wake: () => void,
 ) {
   let active:
     | { run: Run; abort: () => void; done: Promise<RunResult>; accepting: boolean }
     | undefined;
   let closed = false;
+  const submissions = makeSubmissions(
+    (key) => persist(session.findPrompt(key)),
+    () => closed || !!active,
+    start,
+  );
+  function abort(runId?: string) {
+    if (runId === undefined) {
+      submissions.cancel();
+    }
+    if (runId === undefined || active?.run.runId === runId) {
+      active?.abort();
+    }
+  }
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       closed = true;
-      active?.abort();
+      abort();
       try {
         await active?.done;
       } finally {
@@ -204,66 +226,87 @@ export const makeRunControl = Effect.fnUntraced(function* (
       }
     }),
   );
-  return {
-    run(this: void, input: UserMessage["content"], settings: RunOptions = {}): Promise<RunResult> {
-      if (closed || active) {
-        return Promise.reject<RunResult>(
-          new Error(closed ? "Harness closed" : "Run already active"),
-        );
+  async function start(
+    content: UserMessage["content"],
+    settings: RunOptions,
+    insertion?: Insertion,
+  ): Promise<RunResult> {
+    const { timeoutMs } = settings;
+    if (
+      timeoutMs !== undefined &&
+      (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647)
+    ) {
+      throw new RangeError("timeoutMs must fit a nonnegative timer interval");
+    }
+    const controller = new AbortController();
+    const signal = settings.signal
+      ? AbortSignal.any([controller.signal, settings.signal])
+      : controller.signal;
+    const timeout = new Error("Run timed out");
+    const expire = () => controller.abort(timeout);
+    if (timeoutMs === 0) {
+      expire();
+    }
+    const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
+    const run = trackRun(session, model, store, signal, settings);
+    async function drive() {
+      if (insertion) {
+        signal.addEventListener("abort", insertion.cancel, { once: true });
       }
-      const { timeoutMs } = settings;
-      if (
-        timeoutMs !== undefined &&
-        (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647)
-      ) {
-        return Promise.reject(new RangeError("timeoutMs must fit a nonnegative timer interval"));
-      }
-      // Take ownership before the first asynchronous write. Only a plain text
-      // block has the same meaning as a string.
-      const content =
-        typeof input === "string"
-          ? input
-          : input.length === 1 && input[0]?.type === "text" && input[0].textSignature === undefined
-            ? input[0].text
-            : structuredClone(input);
-      const controller = new AbortController();
-      const signal = settings.signal
-        ? AbortSignal.any([controller.signal, settings.signal])
-        : controller.signal;
-      const timeout = new Error("Run timed out");
-      const expire = () => controller.abort(timeout);
-      if (timeoutMs === 0) {
-        expire();
-      }
-      const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
-      const run = trackRun(session, model, store, signal, settings);
-      async function drive() {
+      try {
         await run.begin();
-        let outcome: Outcome;
-        try {
-          outcome = signal.aborted ? { reason: "aborted" } : await loop(content, run);
-          if (signal.reason === timeout) {
-            outcome = { reason: "timeout" };
-          }
-        } catch (error) {
-          if (!Predicate.isTagged(error, "StorageError")) {
-            throw error;
-          }
-          outcome = { reason: "storage_error", error: String(error) };
+      } finally {
+        // Once the write starts, its commit determines whether the prompt
+        // was accepted even if cancellation arrives before the write returns.
+        if (insertion) {
+          signal.removeEventListener("abort", insertion.cancel);
         }
-        if (active) {
-          active.accepting = false;
-        }
-        return run.finish(outcome);
       }
-      const done = drive().finally(() => {
-        clearTimeout(timer);
-        active = undefined;
-      });
-      active = { run, abort: () => controller.abort(), done, accepting: true };
-      return done;
+      let outcome: Outcome;
+      try {
+        if (!signal.aborted) {
+          await run.insert({ role: "user", timestamp: Date.now(), content }, insertion);
+        }
+        outcome = signal.aborted ? { reason: "aborted" } : await loop(run);
+        if (signal.reason === timeout) {
+          outcome = { reason: "timeout" };
+        }
+      } catch (error) {
+        if (!Predicate.isTagged(error, "StorageError")) {
+          throw error;
+        }
+        outcome = { reason: "storage_error", error: String(error) };
+      }
+      if (active) {
+        active.accepting = false;
+      }
+      return run.finish(outcome);
+    }
+    const done = drive().finally(() => {
+      clearTimeout(timer);
+      active = undefined;
+      submissions.pump();
+    });
+    active = { run, abort: () => controller.abort(), done, accepting: true };
+    return done;
+  }
+  return {
+    async run(
+      this: void,
+      input: UserMessage["content"],
+      settings: RunOptions = {},
+    ): Promise<RunResult> {
+      if (closed || active || submissions.hasPending()) {
+        throw new Error(closed ? "Harness closed" : "Run already active");
+      }
+      return start(snapshot(input), settings);
     },
-    abort: () => active?.abort(),
+    submit(this: void, input: UserMessage["content"], settings?: SubmitOptions) {
+      return closed
+        ? Promise.reject(new Error("Harness closed"))
+        : submissions.submit(input, settings);
+    },
+    abort,
     steer(this: void, content: string) {
       if (!active?.accepting || active.run.signal.aborted) {
         throw new Error("No active run");

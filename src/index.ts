@@ -11,6 +11,7 @@ export type { Discovery } from "./context.js";
 export type { HostOptions } from "./config.js";
 export type { SessionOptions } from "./host.js";
 export type { McpServer } from "./mcp/client.js";
+export type { Submission, SubmitOptions } from "./harness/submission.js";
 export type { RunOptions, RunEvent } from "./harness/run.js";
 export type { ListSessionsOptions, SessionInfo } from "./session/catalog.js";
 export type { RequestRecord, RunRecord, RunResult } from "./session/runs.js";

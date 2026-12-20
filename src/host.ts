@@ -81,7 +81,7 @@ export async function openLocalHost(
           yield* store.catalog.register(session.id, cwd);
           return { ...agent, cwd };
         });
-        const { sessionId, cwd, run, steer, abort, cacheStats } = yield* build.pipe(
+        const { sessionId, cwd, run, submit, steer, abort, cacheStats } = yield* build.pipe(
           Scope.provide(child),
           Effect.onError((cause) => Scope.close(child, Exit.failCause(cause))),
         );
@@ -92,6 +92,7 @@ export async function openLocalHost(
           sessionId,
           cwd,
           run,
+          submit,
           steer,
           abort,
           cacheStats,

@@ -1,3 +1,4 @@
+import type { UserMessage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { SqliteClient } from "@effect/sql-sqlite-node";
@@ -72,6 +73,14 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
   // One disjoint range of execution IDs for each supervisor attached to this store.
   yield* sql`CREATE TABLE IF NOT EXISTS allocator (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL) STRICT`;
   yield* sql`INSERT OR IGNORE INTO allocator VALUES (1,0)`;
+  const runs = yield* makeRunStore(sql);
+  // Message IDs are decimal event sequences within the session. Keys belong
+  // to the submitting session and are never copied to a fork or sent to a model.
+  yield* sql`CREATE TABLE IF NOT EXISTS prompt_keys (
+    session_id TEXT NOT NULL, key TEXT NOT NULL, sequence INTEGER NOT NULL,
+    run_id TEXT NOT NULL REFERENCES runs(id), PRIMARY KEY(session_id,key),
+    FOREIGN KEY(session_id,sequence) REFERENCES events(session_id,sequence)
+  ) STRICT`;
   const catalog = yield* makeCatalog(sql);
   const query = yield* makeReader(path);
   const latest = Effect.fnUntraced(function* (id: string) {
@@ -178,10 +187,38 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
             project(context, ++sequence, following);
           }
         });
+        const appendPrompt = Effect.fnUntraced(function* (
+          message: UserMessage,
+          runId: string,
+          key?: string,
+        ) {
+          if (key === undefined) {
+            yield* append(message);
+          } else {
+            const next = sequence + 1;
+            yield* sql.withTransaction(
+              Effect.andThen(
+                insert(id, next, message),
+                sql`INSERT INTO prompt_keys VALUES (${id},${JSON.stringify(key)},${next},${runId})`,
+              ),
+            );
+            project(context, ++sequence, message);
+          }
+          return String(sequence);
+        });
+        const findPrompt = Effect.fnUntraced(function* (key: string) {
+          const [row] = yield* sql<{ messageId: string; runId: string }>`
+            SELECT CAST(sequence AS TEXT) AS messageId, run_id AS runId
+            FROM prompt_keys WHERE session_id = ${id} AND key = ${JSON.stringify(key)}
+          `;
+          return row && { messageId: row.messageId, runId: row.runId };
+        });
         return {
           id,
           context,
           append,
+          appendPrompt,
+          findPrompt,
           get sequence() {
             return sequence;
           },
@@ -189,7 +226,6 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
         };
       }),
     );
-  const runs = yield* makeRunStore(sql);
   const owners = paths.join(paths.dirname(yield* fs.realPath(path)), "owners");
   const claim = Effect.fnUntraced(function* (id: string) {
     yield* fs.makeDirectory(owners, { recursive: true, mode: 0o700 });

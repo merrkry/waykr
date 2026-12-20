@@ -79,6 +79,7 @@ const scenario = Effect.gen(function* () {
     "select * from sqlite_master",
     "select * from allocator",
     "select * from session_catalog",
+    "select * from prompt_keys",
     "select 1;delete from sessions",
   ]) {
     assert.match(
