@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import { authorize } from "./authorize.js";
 import type { LoginOptions } from "./authorize.js";
+import { AuthError } from "./error.js";
 import { openCredentials } from "./store.js";
 import type { Identity, RegistrationAccess } from "./store.js";
 import { directScope, exchange, issuer, signOut } from "./tokens.js";
@@ -39,13 +40,13 @@ async function verifyIdentity(
     };
   } catch {
     // jose errors can include the token payload.
-    throw new Error("Could not verify ChatGPT identity");
+    throw new AuthError("Could not verify ChatGPT identity");
   }
 }
 
 export function makeChatGPT(directory: string, http: Http) {
   if (!directory) {
-    throw new Error("A data directory is required to store credentials");
+    throw new AuthError("A data directory is required to store credentials");
   }
   const dataDir = resolve(directory);
   return {
@@ -64,7 +65,7 @@ export function makeChatGPT(directory: string, http: Http) {
         const identity = await verifyIdentity(http, response, tokens.idToken);
         cancel.throwIfAborted();
         if (!tokens.scopes.includes(directScope)) {
-          throw new Error("ChatGPT plan usage was not granted");
+          throw new AuthError("ChatGPT plan usage was not granted");
         }
         registration.signIn(identity, tokens);
         return registration.record.id;

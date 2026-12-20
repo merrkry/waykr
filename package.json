@@ -2,6 +2,9 @@
   "name": "waykr",
   "version": "0.0.0",
   "private": true,
+  "bin": {
+    "waykr": "./dist/src/cli.js"
+  },
   "type": "module",
   "exports": "./dist/src/index.js",
   "dependencies": {

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
 import { Predicate, Schema } from "effect";
+import { AuthError } from "./error.js";
 import { tryLock } from "../lock.js";
 
 const Tokens = Schema.Struct({
@@ -47,7 +48,7 @@ async function checkPrivate(path: string, directory: boolean) {
   const stat = await lstat(path);
   const expected = directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1;
   if (!expected || (process.getuid && (stat.uid !== process.getuid() || stat.mode & 0o077))) {
-    throw new Error("ChatGPT credential storage must be private and owned by the current user");
+    throw new AuthError("ChatGPT credential storage must be private and owned by the current user");
   }
 }
 
@@ -68,7 +69,7 @@ async function lock(path: string, signal?: AbortSignal) {
 // One record per issued client ID, including pending and signed-out accounts.
 export async function openCredentials(dataDir: string) {
   if (!dataDir) {
-    throw new Error("A data directory is required to store credentials");
+    throw new AuthError("A data directory is required to store credentials");
   }
   const dir = resolve(dataDir, "credentials");
   const file = join(dir, "chatgpt.db");
@@ -102,7 +103,7 @@ export async function openCredentials(dataDir: string) {
     );
     const hostId = db.prepare("SELECT host_id FROM installation").get()?.host_id;
     if (typeof hostId !== "string") {
-      throw new Error("Missing ChatGPT host identity");
+      throw new AuthError("Missing ChatGPT host identity");
     }
     return {
       hostId,
@@ -123,13 +124,13 @@ export async function openCredentials(dataDir: string) {
       },
       register(clientId: string) {
         if (!clientId || /[\s\p{Cc}]/u.test(clientId) || clientId === "dynamic_agent_client") {
-          throw new Error("Missing issued ChatGPT client ID");
+          throw new AuthError("Missing issued ChatGPT client ID");
         }
         const inserted = db
           .prepare("INSERT OR IGNORE INTO accounts(client_id) VALUES (?)")
           .run(clientId);
         if (!inserted.changes) {
-          throw new Error("ChatGPT client already registered");
+          throw new AuthError("ChatGPT client already registered");
         }
         return Number(inserted.lastInsertRowid);
       },
@@ -139,7 +140,7 @@ export async function openCredentials(dataDir: string) {
         signal?: AbortSignal,
       ) {
         if (!Number.isSafeInteger(id) || !db.prepare("SELECT 1 FROM accounts WHERE id=?").get(id)) {
-          throw new Error("Unknown ChatGPT account");
+          throw new AuthError("Unknown ChatGPT account");
         }
         // Serialize rotating refresh tokens across processes. Hold no database
         // transaction during network I/O, so other accounts remain available.
@@ -154,7 +155,7 @@ export async function openCredentials(dataDir: string) {
               .get(id),
           );
         } catch {
-          throw new Error("Invalid ChatGPT credential record");
+          throw new AuthError("Invalid ChatGPT credential record");
         }
         return await operation({
           get record() {
@@ -165,7 +166,7 @@ export async function openCredentials(dataDir: string) {
               !identity.subject ||
               (record.subject !== null && identity.subject !== record.subject)
             ) {
-              throw new Error("ChatGPT sign-in returned a different account");
+              throw new AuthError("ChatGPT sign-in returned a different account");
             }
             db.exec("BEGIN IMMEDIATE");
             try {

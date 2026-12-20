@@ -1,13 +1,16 @@
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { Predicate } from "effect";
+import { AuthError } from "./error.js";
 import { directScope, issuer, resource } from "./tokens.js";
 
 export interface LoginOptions {
   /** Choose a saved registration, or explicitly register another account. */
   account: number | "new";
-  /** Open the system browser. The URL can contain an ID token hint. Never log it. */
-  openBrowser: (url: string) => void | Promise<void>;
+  /** Override the system browser launcher. The URL can contain an ID token hint. Never log it. */
+  openBrowser?: (url: string) => void | Promise<void>;
   signal?: AbortSignal;
 }
 
@@ -16,6 +19,18 @@ const dynamic = "dynamic_agent_client";
 
 function randomValue() {
   return randomBytes(32).toString("base64url");
+}
+
+async function launchBrowser(address: string) {
+  const windows = process.platform === "win32";
+  const command = windows ? "rundll32.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+  const args = windows ? ["url.dll,FileProtocolHandler", address] : [address];
+  const child = spawn(command, args, { stdio: "ignore" });
+  child.unref();
+  await once(child, "exit");
+  if (child.exitCode !== 0) {
+    throw new Error();
+  }
 }
 
 export async function authorize(
@@ -35,10 +50,14 @@ export async function authorize(
     await once(server, "listening");
     const address = server.address();
     if (!address || typeof address === "string") {
-      throw new Error("Cannot start ChatGPT callback listener");
+      throw new AuthError("Cannot start ChatGPT callback listener");
     }
     const host = "127.0.0.1:" + address.port;
     const redirectUri = "http://" + host + callbackPath;
+    // Keep authorization parameters out of process arguments. Another local
+    // user could observe the launch path, so never serve an ID token on it.
+    const start = "/auth/start/" + randomValue();
+    let launched = false;
     let consumed = false;
     server.on("request", (req, res) => {
       res.setHeader("Connection", "close");
@@ -49,12 +68,17 @@ export async function authorize(
         res.statusCode = 400;
         res.end("Invalid sign-in callback.");
       };
-      if (
-        consumed ||
-        req.method !== "GET" ||
-        req.headers.host !== host ||
-        !req.url?.startsWith(callbackPath + "?")
-      ) {
+      if (consumed || req.method !== "GET" || req.headers.host !== host) {
+        reject();
+        return;
+      }
+      if (!openBrowser && !launched && req.url === start) {
+        launched = true;
+        res.writeHead(302, { Location: url.href });
+        res.end();
+        return;
+      }
+      if (!req.url?.startsWith(callbackPath + "?")) {
         reject();
         return;
       }
@@ -66,7 +90,7 @@ export async function authorize(
       consumed = true;
       if (params.has("error")) {
         reject();
-        callback.reject(new Error("ChatGPT authorization was declined or failed"));
+        callback.reject(new AuthError("ChatGPT authorization was declined or failed"));
         return;
       }
       const code = params.get("code");
@@ -80,7 +104,7 @@ export async function authorize(
         ["code", "client_id", "iss"].some((key) => params.getAll(key).length > 1)
       ) {
         reject();
-        callback.reject(new Error("Invalid ChatGPT authorization response"));
+        callback.reject(new AuthError("Invalid ChatGPT authorization response"));
         return;
       }
       res.end("Return to Waykr to finish signing in.");
@@ -90,7 +114,7 @@ export async function authorize(
     url.search = new URLSearchParams({
       client_id: saved?.clientId ?? dynamic,
       ...(!saved && { agent_name_hint: "Waykr" }),
-      ...(saved?.idToken && { id_token_hint: saved.idToken }),
+      ...(openBrowser && saved?.idToken && { id_token_hint: saved.idToken }),
       ext_agent_host_id: hostId,
       response_type: "code",
       redirect_uri: redirectUri,
@@ -102,15 +126,19 @@ export async function authorize(
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     }).toString();
     const cancel = () =>
-      callback.reject(new DOMException("ChatGPT sign-in cancelled", "AbortError"));
+      callback.reject(
+        Predicate.hasProperty(signal.reason, "name") && signal.reason.name === "TimeoutError"
+          ? new AuthError("ChatGPT sign-in timed out. Start sign-in again")
+          : new DOMException("ChatGPT sign-in cancelled", "AbortError"),
+      );
     signal.throwIfAborted();
     signal.addEventListener("abort", cancel, { once: true });
-    server.on("error", () => callback.reject(new Error("ChatGPT callback listener failed")));
+    server.on("error", () => callback.reject(new AuthError("ChatGPT callback listener failed")));
     try {
       void Promise.resolve()
-        .then(() => openBrowser(url.href))
+        .then(() => (openBrowser ? openBrowser(url.href) : launchBrowser("http://" + host + start)))
         .catch(() => {
-          callback.reject(new Error("Could not open the browser for ChatGPT sign-in"));
+          callback.reject(new AuthError("Could not open the browser for ChatGPT sign-in"));
         });
       return { ...(await callback.promise), verifier, redirectUri, nonce };
     } finally {
