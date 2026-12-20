@@ -1,8 +1,7 @@
 import type { SqliteClient } from "@effect/sql-sqlite-node";
+import { SessionError, listQuery } from "@waykr/client/contract";
+import type { ListSessionsOptions, SessionInfo } from "@waykr/client/contract";
 import { Effect, Schema } from "effect";
-import { SessionError } from "./error.js";
-import { listQuery } from "./list.js";
-import type { ListSessionsOptions, SessionInfo } from "./list.js";
 
 const decodeCursor = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Tuple([Schema.Int, Schema.String.check(Schema.isUUID(4))])),

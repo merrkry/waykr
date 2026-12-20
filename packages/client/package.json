@@ -1,0 +1,19 @@
+{
+  "name": "@waykr/client",
+  "version": "0.0.0",
+  "private": true,
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./contract": "./dist/contract.js",
+    "./protocol": "./dist/ipc/protocol.js",
+    "./socket": "./dist/ipc/socket.js"
+  },
+  "dependencies": {
+    "@effect/platform-node-shared": "^4.2.1",
+    "effect": "^4.2.1"
+  }
+}

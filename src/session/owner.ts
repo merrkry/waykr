@@ -1,5 +1,5 @@
+import { SessionError } from "@waykr/client/contract";
 import { Effect } from "effect";
-import { SessionError } from "./error.js";
 import { asInputError } from "../input.js";
 import { tryLock } from "../lock.js";
 

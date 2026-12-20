@@ -1,4 +1,6 @@
 import type { Models } from "@earendil-works/pi-ai";
+import { Auth, SessionError, defaultProcessEnv } from "@waykr/client/contract";
+import type { ListSessionsOptions } from "@waykr/client/contract";
 import {
   Context,
   Effect,
@@ -12,7 +14,7 @@ import {
 } from "effect";
 import { makeLocalAgent } from "./agent.js";
 import type { Http } from "./auth/tokens.js";
-import { Auth, readConfig } from "./config.js";
+import { readConfig } from "./config.js";
 import type { PathOptions } from "./config.js";
 import { makeHandles } from "./session/handles.js";
 import type { AttachmentOptions, DetachedOptions } from "./session/handles.js";
@@ -20,10 +22,7 @@ import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
 import { platform } from "./platform.js";
-import { defaultProcessEnv } from "./process/env.js";
 import { prepareProvider } from "./providers.js";
-import type { ListSessionsOptions } from "./session/list.js";
-import { SessionError } from "./session/error.js";
 import { openSessionStore } from "./session/store.js";
 
 export interface HostOptions extends PathOptions {

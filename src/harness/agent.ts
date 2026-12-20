@@ -1,6 +1,7 @@
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { Message } from "@earendil-works/pi-ai";
+import type { Outcome } from "@waykr/client/contract";
 import { Deferred, Effect, Predicate } from "effect";
 import { summary as mcpSummary } from "../mcp/discovery.js";
 import { makeRegistry } from "../mcp/registry.js";
@@ -9,7 +10,6 @@ import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import { discoveryGuide } from "../quickjs/api.js";
 import { historyBindings } from "../quickjs/history.js";
-import type { Outcome } from "../session/records.js";
 import type { Session, SessionStore } from "../session/store.js";
 import { agentMessageId, toolId } from "../session/transcript.js";
 import { makeRuntime } from "../runtime.js";

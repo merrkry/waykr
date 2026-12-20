@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { AuthError } from "@waykr/client/contract";
 import { Predicate } from "effect";
-import { AuthError } from "./error.js";
 import { directScope, issuer, resource } from "./tokens.js";
 
 export interface LoginOptions {

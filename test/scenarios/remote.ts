@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { connect, SessionError } from "../../src/client.js";
-import type { RunEvent } from "../../src/client.js";
+import { connect, SessionError } from "@waykr/client";
+import type { RunEvent } from "@waykr/client";
 
 const cwd = process.argv[2]!;
 const cli = fileURLToPath(new URL("../../src/cli.js", import.meta.url));

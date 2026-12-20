@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
+import { AuthError } from "@waykr/client/contract";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import { authorize } from "./authorize.js";
 import type { LoginOptions } from "./authorize.js";
-import { AuthError } from "./error.js";
 import { connectChatGPTPlan } from "./plan.js";
 import { openCredentials } from "./store.js";
 import type { Identity, RegistrationAccess } from "./store.js";

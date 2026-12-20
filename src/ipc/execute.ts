@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { fitsFrame } from "@waykr/client/protocol";
+import type { Execution, Failure, Frame, OnDisconnect } from "@waykr/client/protocol";
 import { Effect, Queue, Stream } from "effect";
 import type { Agent, RunEvent, RunResult } from "../index.js";
-import { fitsFrame } from "./protocol.js";
-import type { Execution, Failure, Frame, OnDisconnect } from "./protocol.js";
 
 interface Operation {
   clientId: number;

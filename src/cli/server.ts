@@ -1,7 +1,7 @@
+import { ConnectionError, defaultSocket } from "@waykr/client/socket";
 import { Console, Effect, Option } from "effect";
 import { CliError, Command, Flag } from "effect/cli";
 import { resolveUserPaths } from "../config.js";
-import { ConnectionError, defaultSocket } from "../ipc/socket.js";
 
 const flags = {
   socket: Flag.String("socket").pipe(

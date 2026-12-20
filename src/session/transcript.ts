@@ -1,9 +1,9 @@
 import { contentText } from "@earendil-works/pi-ai";
 import type { UserMessage } from "@earendil-works/pi-ai";
 import type { SqliteClient } from "@effect/sql-sqlite-node";
+import type { TranscriptEvent } from "@waykr/client/contract";
 import { Effect, Option, Stream } from "effect";
 import { decodeMessage } from "./messages.js";
-import type { TranscriptEvent } from "./events.js";
 
 export function userMessage(messageId: string, input: UserMessage["content"]): TranscriptEvent {
   const content =

@@ -1,21 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { Api, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
-import { Data, Effect, Predicate } from "effect";
-import { makeSubmissions, snapshot } from "./submission.js";
-import type { Insertion, SubmitOptions } from "./submission.js";
-import type { Session, SessionStore } from "../session/store.js";
-import { SessionError } from "../session/error.js";
-import { agentMessageId, userMessage } from "../session/transcript.js";
-import type { Progress } from "../session/events.js";
+import { SessionError } from "@waykr/client/contract";
 import type {
   Outcome,
+  Progress,
   RequestRecord,
-  RequestStart,
   RequestSpec,
+  RequestStart,
+  RunOptions,
   RunResult,
   RunStart,
-} from "../session/records.js";
+  SubmitOptions,
+} from "@waykr/client/contract";
+import { Data, Effect, Predicate } from "effect";
+import { makeSubmissions, snapshot } from "./submission.js";
+import type { Insertion } from "./submission.js";
+import type { Session, SessionStore } from "../session/store.js";
+import { agentMessageId, userMessage } from "../session/transcript.js";
 
 class StorageError extends Data.TaggedError("StorageError")<{ cause: unknown }> {
   override get message() {
@@ -26,16 +28,6 @@ class StorageError extends Data.TaggedError("StorageError")<{ cause: unknown }> 
 export function persist<A, E>(write: Effect.Effect<A, E>) {
   return Effect.runPromise(Effect.mapError(write, (cause) => new StorageError({ cause })));
 }
-
-export interface RunOptions {
-  signal?: AbortSignal;
-  timeoutMs?: number;
-  /** Events are delivered in order. A failure detaches this callback.
-   * Cancellation stops waiting for it. The run result is authoritative. */
-  onEvent?: (event: RunEvent) => void | Promise<void>;
-}
-
-export type RunEvent = Progress & { runId: string; sessionId: string };
 
 function addUsage(total: Usage, usage: Usage) {
   for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {

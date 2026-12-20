@@ -1,6 +1,6 @@
 import { setTimeout } from "node:timers/promises";
+import { AuthError, SignInRequiredError } from "@waykr/client/contract";
 import { Predicate, Schema } from "effect";
-import { AuthError, SignInRequiredError } from "./error.js";
 import type { RegistrationAccess, Tokens } from "./store.js";
 
 export const issuer = "https://auth.openai.com";

@@ -1,24 +1,12 @@
 import type { UserMessage } from "@earendil-works/pi-ai";
-import { SessionError } from "../session/error.js";
-import type { RunResult } from "../session/records.js";
-import type { RunOptions } from "./run.js";
-
-/** Submissions wait in FIFO order. timeoutMs starts with the run.
- * Use signal to cancel an individual submission while it is queued. */
-export interface SubmitOptions extends RunOptions {
-  /** A case-sensitive key scoped to this session. Retries reuse the original input. */
-  idempotencyKey?: string;
-}
-
-interface Receipt {
-  messageId: string;
-  runId: string;
-}
-
-export interface Submission extends Receipt {
-  /** Present for a new run. For a stored receipt, query getRun(runId). */
-  completion?: Promise<RunResult>;
-}
+import { SessionError } from "@waykr/client/contract";
+import type {
+  Receipt,
+  RunOptions,
+  RunResult,
+  Submission,
+  SubmitOptions,
+} from "@waykr/client/contract";
 
 type Content = UserMessage["content"];
 

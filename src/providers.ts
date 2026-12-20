@@ -2,16 +2,15 @@ import { createModels, getOpenCodeSessionHeaders } from "@earendil-works/pi-ai";
 import type { Api, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
+import { SignInRequiredError, authMessage } from "@waykr/client/contract";
+import type { Auth, RequestStart } from "@waykr/client/contract";
 import { Effect, Predicate, Struct } from "effect";
 import { application } from "./application.js";
-import { SignInRequiredError, authMessage } from "./auth/error.js";
 import { connectChatGPTPlan } from "./auth/plan.js";
 import type { ChatGPTPlan } from "./auth/plan.js";
 import { resource } from "./auth/tokens.js";
 import type { Http } from "./auth/tokens.js";
-import type { Auth } from "./config.js";
 import { invalid } from "./input.js";
-import type { RequestStart } from "./session/records.js";
 
 const inferenceKeys = ["apiKey", "fetch", "reasoning", "temperature", "cacheRetention"] as const;
 

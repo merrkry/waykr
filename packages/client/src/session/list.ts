@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
-import { Effect, Schema } from "effect";
-import { invalid } from "../input.js";
+import { Effect, PlatformError, Schema } from "effect";
 
 export const SessionInfo = Schema.Struct({
   sessionId: Schema.String,
@@ -26,10 +25,18 @@ export const listQuery = Effect.fnUntraced(function* ({
   limit = 50,
 }: ListSessionsOptions) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-    return yield* invalid("Expected a session page size from 1 through 100");
+    return yield* PlatformError.badArgument({
+      module: "Waykr",
+      method: "listSessions",
+      description: "Expected a session page size from 1 through 100",
+    });
   }
   if (cwd === "") {
-    return yield* invalid("Expected a working directory");
+    return yield* PlatformError.badArgument({
+      module: "Waykr",
+      method: "listSessions",
+      description: "Expected a working directory",
+    });
   }
   return {
     ...(cwd !== undefined && { cwd: resolve(cwd) }),

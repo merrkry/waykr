@@ -1,7 +1,8 @@
+import { defaultProcessEnv } from "@waykr/client/contract";
 import { Effect, FileSystem, Path } from "effect";
 import { makeProcessBackend } from "./process/backend.js";
 import type { Command } from "./process/backend.js";
-import { childEnv, defaultProcessEnv } from "./process/env.js";
+import { childEnv } from "./process/env.js";
 import { makePatch } from "./patch.js";
 
 // A local working directory resolves relative paths. It is not a sandbox.
