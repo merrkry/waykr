@@ -3,6 +3,7 @@ import { Data, Record, Schema } from "effect";
 const messages = {
   notFound: "Unknown session",
   busy: "Session already active",
+  detachLimit: "Too many detached sessions",
   runActive: "Run already active",
   noActiveRun: "No active run",
   queueFull: "Too many pending prompts",

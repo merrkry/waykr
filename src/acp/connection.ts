@@ -45,6 +45,7 @@ function failure(error: unknown, sessionId?: string): never {
       case "runActive":
       case "noActiveRun":
       case "queueFull":
+      case "detachLimit":
       case "busy":
       case "unknownModel":
       case "missingModel":

@@ -53,6 +53,7 @@ export function makeSubmissions(
   find: (key: string) => Promise<Receipt | undefined>,
   busy: () => boolean,
   start: (content: Content, options: RunOptions, insertion: Insertion) => Promise<RunResult>,
+  idle: () => void,
 ) {
   const waiting = new Set<Job>();
   const pending = new Map<string, Promise<Submission>>();
@@ -70,8 +71,15 @@ export function makeSubmissions(
   }
 
   function pump() {
+    if (busy()) {
+      return;
+    }
     const job = waiting.values().next().value;
-    if (!job?.ready || busy()) {
+    if (!job) {
+      idle();
+      return;
+    }
+    if (!job.ready) {
       return;
     }
     remove(job);
@@ -169,6 +177,13 @@ export function makeSubmissions(
     submit,
     pump,
     hasPending: () => waiting.size > 0,
+    detach() {
+      for (const job of waiting) {
+        job.options.signal?.removeEventListener("abort", job.cancel);
+        delete job.options.signal;
+        delete job.options.onEvent;
+      }
+    },
     cancel() {
       const queued = [...waiting];
       waiting.clear();
