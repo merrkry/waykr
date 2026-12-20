@@ -7,11 +7,13 @@ import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
 import { platform } from "./platform.js";
+import type { ListSessionsOptions } from "./session/catalog.js";
 import { openSessionStore } from "./session/store.js";
 
 export interface SessionOptions extends Omit<AgentConfig, "models" | "model"> {
   model?: { provider: string; id: string };
-  /** Base for local file and process operations. The caller supplies any sandbox. */
+  /** Base for local files and processes. Resume defaults to the last working directory.
+   * The caller supplies any sandbox. */
   cwd?: string;
   discovery?: Discovery;
 }
@@ -65,9 +67,10 @@ export async function openLocalHost(
         }
         const child = yield* Scope.fork(scope);
         const build = Effect.gen(function* () {
-          const session = yield* store.acquire(id);
-          return yield* makeLocalAgent({
+          const { session, cwd } = yield* store.acquire(id, settings.cwd);
+          const agent = yield* makeLocalAgent({
             ...settings,
+            cwd,
             discovery: { ...config?.discovery, ...settings.discovery },
             limits: { ...config?.limits, ...settings.limits },
             model,
@@ -75,8 +78,10 @@ export async function openLocalHost(
             store,
             session,
           });
+          yield* store.catalog.register(session.id, cwd);
+          return { ...agent, cwd };
         });
-        const { sessionId, run, steer, abort, cacheStats } = yield* build.pipe(
+        const { sessionId, cwd, run, steer, abort, cacheStats } = yield* build.pipe(
           Scope.provide(child),
           Effect.onError((cause) => Scope.close(child, Exit.failCause(cause))),
         );
@@ -85,6 +90,7 @@ export async function openLocalHost(
           (disposed ??= closing ?? runtime.runPromise(Scope.close(child, Exit.void)));
         return {
           sessionId,
+          cwd,
           run,
           steer,
           abort,
@@ -99,6 +105,8 @@ export async function openLocalHost(
     );
   }
   return {
+    listSessions: (options: ListSessionsOptions = {}) =>
+      runtime.runPromise(store.catalog.list(options)),
     createSession: (settings: SessionOptions = {}) => open(settings),
     resumeSession: (sessionId: string, settings: SessionOptions = {}) => open(settings, sessionId),
     close: closeHost,

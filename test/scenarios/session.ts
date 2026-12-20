@@ -78,6 +78,7 @@ const scenario = Effect.gen(function* () {
     "attach ':memory:' as other",
     "select * from sqlite_master",
     "select * from allocator",
+    "select * from session_catalog",
     "select 1;delete from sessions",
   ]) {
     assert.match(

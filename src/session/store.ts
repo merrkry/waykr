@@ -5,6 +5,7 @@ import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../input.js";
+import { makeCatalog } from "./catalog.js";
 import { rowsOrError, tables } from "./history.js";
 import type { parameters } from "./history.js";
 import { claimSession } from "./owner.js";
@@ -71,6 +72,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
   // One disjoint range of execution IDs for each supervisor attached to this store.
   yield* sql`CREATE TABLE IF NOT EXISTS allocator (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL) STRICT`;
   yield* sql`INSERT OR IGNORE INTO allocator VALUES (1,0)`;
+  const catalog = yield* makeCatalog(sql);
   const query = yield* makeReader(path);
   const latest = Effect.fnUntraced(function* (id: string) {
     const [row] = yield* sql<{ sequence: number }>`
@@ -111,6 +113,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           INSERT INTO turn_ends SELECT ${id}, sequence FROM turn_ends
           WHERE session_id = ${source} AND sequence <= ${sequence}
         `;
+        yield* catalog.fork(source, id, now);
         yield* insert(id, sequence + 1, forkNotice(source, sequence, now));
         return id;
       }),
@@ -188,7 +191,11 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     );
   const runs = yield* makeRunStore(sql);
   const owners = paths.join(paths.dirname(yield* fs.realPath(path)), "owners");
-  const acquire = Effect.fn("acquireSession")(function* (existing?: string) {
+  const claim = Effect.fnUntraced(function* (id: string) {
+    yield* fs.makeDirectory(owners, { recursive: true, mode: 0o700 });
+    yield* claimSession(paths.join(owners, id));
+  });
+  const acquire = Effect.fn("acquireSession")(function* (existing?: string, directory?: string) {
     const id = existing ?? randomUUID();
     if (existing !== undefined) {
       if (!isSessionId(id)) {
@@ -196,16 +203,27 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
       }
       // Never create a lock file for an unknown session.
       yield* latest(id);
+      // A concurrent resume can change the stored directory.
+      yield* claim(id);
     }
-    yield* fs.makeDirectory(owners, { recursive: true, mode: 0o700 });
-    yield* claimSession(paths.join(owners, id));
-    if (existing !== undefined) {
+    const requested =
+      directory ?? (existing === undefined ? undefined : yield* catalog.directory(id));
+    if (requested === "") {
+      return yield* invalid("Expected a working directory");
+    }
+    const cwd = paths.resolve(requested ?? ".");
+    if ((yield* fs.stat(cwd)).type !== "Directory") {
+      return yield* invalid("Expected a working directory: " + cwd);
+    }
+    if (existing === undefined) {
+      yield* claim(id);
+    } else {
       yield* runs.interruptAbandoned(id);
     }
-    return yield* load(id, existing === undefined);
+    return { session: yield* load(id, existing === undefined), cwd };
   });
   const open = (existing?: string) => load(existing ?? randomUUID(), existing === undefined);
-  return { query, open, acquire, fork, runs };
+  return { query, open, acquire, fork, runs, catalog };
 });
 export type SessionStore = Effect.Success<ReturnType<typeof openSessionStore>>;
 export type Session = Effect.Success<ReturnType<SessionStore["open"]>>;

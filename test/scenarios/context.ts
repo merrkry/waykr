@@ -153,8 +153,13 @@ const child = await Effect.runPromise(
 );
 await write(join(cwd, "AGENTS.md"), "Reopened");
 faux.setResponses([reply("ok"), reply("ok"), reply("ok"), reply("ok")]);
+assert.equal((await host.listSessions({ cwd })).sessions.length, 3);
 for (const id of [sessionId, child]) {
-  await using reopened = await host.resumeSession(id, options);
+  await using reopened = await host.resumeSession(id, {
+    model: options.model,
+    discovery: options.discovery,
+  });
+  assert.equal(reopened.cwd, cwd);
   const result = await reopened.run("resume");
   assert.equal(result.reason, "completed");
   assert.equal(result.afterSequence, next.throughSequence + (id === child ? 2 : 1));
