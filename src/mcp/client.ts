@@ -3,6 +3,7 @@ import { http, make, stdio, Transport } from "effect/ai/McpClient";
 import { v2025_06_18, v2025_11_25, v2026_07_28 } from "effect/ai/McpProtocol";
 import { FetchHttpClient } from "effect/http";
 import { ChildProcess } from "effect/process";
+import { application } from "../application.js";
 
 const protocols = {
   "2026-07-28": v2026_07_28,
@@ -103,8 +104,7 @@ export const connect = Effect.fnUntraced(function* (server: McpServer) {
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         );
   return yield* make({
-    name: "waykr",
-    version: "0",
+    ...application,
     timeout: server.timeoutMs ?? 10_000,
     discoveryLimits: { maxPages: 32, maxItems: 4096 },
   }).pipe(Effect.provideService(Transport, transport));

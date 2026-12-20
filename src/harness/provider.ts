@@ -1,9 +1,6 @@
 import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import type {
-  Api,
   AssistantMessage,
-  Models,
-  Model,
   SimpleStreamOptions,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
@@ -11,16 +8,9 @@ import { Effect } from "effect";
 import { identity } from "effect/Function";
 import type { Run } from "./run.js";
 import type { makeCacheStats } from "./cache.js";
-import type { RequestSpec } from "../session/runs.js";
-
-export interface Provider {
-  model: Model<Api>;
-  models: Pick<Models, "streamSimple">;
-  inference?: Pick<
-    SimpleStreamOptions,
-    "apiKey" | "fetch" | "reasoning" | "temperature" | "cacheRetention"
-  >;
-}
+import { requestOptions } from "../providers.js";
+import type { Provider } from "../providers.js";
+import type { RequestSpec, RequestStart } from "../session/runs.js";
 
 export type Generate = (
   context: TranscriptContext,
@@ -49,7 +39,7 @@ export function makeGenerate(
       // releases the run when the provider ignores cancellation.
       const response = await Effect.runPromise(
         Effect.tryPromise({
-          try: (requestSignal) => send(context, requestSignal, spec, onResponse),
+          try: (requestSignal) => send(context, requestSignal, start, onResponse),
           catch: identity,
         }),
         { signal },
@@ -71,17 +61,14 @@ export function makeGenerate(
   async function send(
     context: TranscriptContext,
     requestSignal: AbortSignal,
-    spec: RequestSpec,
+    spec: RequestStart,
     onResponse: NonNullable<SimpleStreamOptions["onResponse"]>,
   ) {
     signal.throwIfAborted();
     const options = {
-      ...provider.inference,
-      // Pi uses this to set the required x-opencode-session routing header.
-      ...(model.provider === "opencode-go" && { sessionId: run.sessionId }),
+      ...requestOptions(provider, run.sessionId, spec),
       signal: requestSignal,
       onResponse,
-      ...(spec.purpose === "summary" && { maxTokens: spec.maxTokens }),
     };
     const ttlMs = getPromptCacheTtlMs(model, options);
     const startedAt = Date.now();

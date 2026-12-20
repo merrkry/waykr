@@ -1,8 +1,6 @@
-import { createModels } from "@earendil-works/pi-ai";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { ConfigProvider, Effect, Schema } from "effect";
 import { Config, resolveUserPaths } from "./config.js";
+import { builtInModels } from "./providers.js";
 import { platform } from "./platform.js";
 import { openLocalHost } from "./host.js";
 import type { HostOptions } from "./config.js";
@@ -36,10 +34,7 @@ export function configSchema() {
 
 /** Open an embedded host. Closing it stops all sessions before releasing storage. */
 export function openHost(options: HostOptions = {}) {
-  const models = createModels();
-  models.setProvider(openaiProvider());
-  models.setProvider(opencodeGoProvider());
-  return openLocalHost(options, models);
+  return openLocalHost(options, builtInModels());
 }
 export type Host = Awaited<ReturnType<typeof openHost>>;
 export type Agent = Awaited<ReturnType<Host["createSession"]>>;
