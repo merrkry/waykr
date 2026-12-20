@@ -67,18 +67,41 @@ export const serve = Effect.fn("serve")(function* (
         configuredDiscovery: host.configuredDiscovery,
       }),
     listSessions: ({ protocol: _, ...options }) => request(() => host.listSessions(options)),
-    createSession: ({ cwd, settings }, { client }) =>
-      request(() => sessions.open(client.id, host.createSession({ ...settings, cwd }))),
-    resumeSession: ({ sessionId, cwd, settings }, { client }) =>
+    createSession: ({ cwd, settings, onDisconnect }, { client }) =>
       request(() =>
         sessions.open(
           client.id,
-          host.resumeSession(sessionId, {
-            ...settings,
-            ...(cwd !== undefined && { cwd }),
-          }),
+          (policy) => host.createSession({ ...settings, cwd, ...policy }),
+          onDisconnect,
         ),
       ),
+    resumeSession: ({ sessionId, cwd, settings, onDisconnect }, { client }) =>
+      request(() =>
+        sessions.open(
+          client.id,
+          (policy) =>
+            host.resumeSession(sessionId, {
+              ...settings,
+              ...(cwd !== undefined && { cwd }),
+              ...policy,
+            }),
+          onDisconnect,
+        ),
+      ),
+    attachSession: ({ sessionId, onDisconnect }, { client }) =>
+      request(() =>
+        sessions.open(client.id, (policy) => host.attachSession(sessionId, policy), onDisconnect),
+      ),
+    detachSession: ({ handle }, { client }) => request(() => sessions.detach(client.id, handle)),
+    currentRunId: ({ handle }, { client }) =>
+      request(async () => (await (await sessions.get(client.id, handle)).currentRunId()) ?? null),
+    waitForRun: ({ handle, runId }, { client }) =>
+      Effect.gen(function* () {
+        const { agent, detached } = yield* request(() => sessions.observe(client.id, handle));
+        return yield* request(async () => (await agent.waitForRun(runId)) ?? null).pipe(
+          Effect.raceFirst(detached),
+        );
+      }),
     transcript: ({ handle }, { client }) =>
       Stream.unwrap(
         request(async () => {
@@ -92,9 +115,12 @@ export const serve = Effect.fn("serve")(function* (
       ),
     execute: (input, { client }) =>
       Stream.unwrap(
-        request(async () =>
-          executions.execute(client.id, await sessions.get(client.id, input.handle), input),
-        ),
+        request(async () => {
+          const { agent, detached, onDisconnect } = await sessions.observe(client.id, input.handle);
+          return executions
+            .execute(client.id, agent, input, onDisconnect)
+            .pipe(Stream.interruptWhen(detached));
+        }),
       ),
     control: ({ handle, operation, action }, { client }) =>
       Effect.sync(() => executions.control(client.id, handle, operation, action)),
@@ -118,7 +144,7 @@ export const serve = Effect.fn("serve")(function* (
         return agent.getRequests(runId, after, limit);
       }),
     closeSession: ({ handle }, { client }) => request(() => sessions.close(client.id, handle)),
-    closeSessions: (_, { client }) => request(() => sessions.disconnect(client.id)),
+    disconnect: (_, { client }) => request(() => sessions.disconnect(client.id)),
   });
   const transport = RpcServer.layerProtocolSocketServer.pipe(
     Layer.provide(framing),

@@ -15,7 +15,7 @@ import type { Http } from "./auth/tokens.js";
 import { Auth, readConfig } from "./config.js";
 import type { PathOptions } from "./config.js";
 import { makeHandles } from "./session/handles.js";
-import type { DetachedOptions } from "./session/handles.js";
+import type { AttachmentOptions, DetachedOptions } from "./session/handles.js";
 import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
@@ -30,7 +30,8 @@ export interface HostOptions extends PathOptions {
   detached?: DetachedOptions;
 }
 
-export interface SessionOptions extends Omit<AgentConfig, "models" | "model" | "chatGPT"> {
+export interface SessionOptions
+  extends AttachmentOptions, Omit<AgentConfig, "models" | "model" | "chatGPT"> {
   model?: { provider: string; id: string };
   /** ChatGPT uses the selected account at session open unless an account number is supplied. */
   auth?: typeof Auth.Type;
@@ -85,7 +86,7 @@ export async function openLocalHost(
     return (closing ??= runtime.dispose());
   }
 
-  function open(settings: SessionOptions, id?: string) {
+  function build(settings: SessionOptions, id?: string) {
     const processEnv =
       settings.processEnv === undefined ? defaultProcessEnv() : { ...settings.processEnv };
     return runtime.runPromise(
@@ -131,19 +132,22 @@ export async function openLocalHost(
           const record = await runtime.runPromise(store.runs.get(runId));
           return record?.sessionId === live.sessionId ? record : undefined;
         }
-        return handles.acquire({
+        return {
           ...live,
           getRun,
-          async getRequests(runId, after, limit) {
+          async getRequests(runId: string, after?: number, limit?: number) {
             if (!(await getRun(runId))) {
               return [];
             }
             return runtime.runPromise(store.runs.requests(runId, after, limit));
           },
           close: () => closing ?? runtime.runPromise(Scope.close(child, Exit.void)),
-        });
+        };
       }),
     );
+  }
+  function open({ reserveDetach = false, ...settings }: SessionOptions, id?: string) {
+    return handles.open({ reserveDetach }, () => build(settings, id));
   }
   return {
     /** Explicit configuration values, before applying entry point defaults. */

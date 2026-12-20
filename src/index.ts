@@ -45,4 +45,4 @@ export function openHost(options: HostOptions = {}) {
   return openLocalHost(options, builtInModels());
 }
 export type Host = Awaited<ReturnType<typeof openHost>>;
-export type { Agent, DetachedOptions } from "./session/handles.js";
+export type { Agent, AttachmentOptions, DetachedOptions } from "./session/handles.js";

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Effect, Queue, Stream } from "effect";
 import type { Agent, RunEvent, RunResult } from "../index.js";
 import { fitsFrame } from "./protocol.js";
-import type { Execution, Failure, Frame } from "./protocol.js";
+import type { Execution, Failure, Frame, OnDisconnect } from "./protocol.js";
 
 interface Operation {
   clientId: number;
@@ -19,7 +19,12 @@ function safeResult(result: RunResult): RunResult {
 export function makeExecutions(failure: (error: unknown) => Failure) {
   const active = new Map<string, Operation>();
 
-  function execute(clientId: number, agent: Agent, input: Execution) {
+  function execute(
+    clientId: number,
+    agent: Agent,
+    input: Execution,
+    onDisconnect: typeof OnDisconnect.Type,
+  ) {
     return Stream.callback<Frame, Failure>(
       (queue) =>
         Effect.gen(function* () {
@@ -32,6 +37,9 @@ export function makeExecutions(failure: (error: unknown) => Failure) {
           }
           let oversized = false;
           function send(frame: Frame) {
+            if (!active.has(operation)) {
+              return;
+            }
             if (oversized || !fitsFrame(frame)) {
               oversized = true;
               controller.abort();
@@ -42,15 +50,22 @@ export function makeExecutions(failure: (error: unknown) => Failure) {
           // Transport acks only confirm buffering. Wait for the caller's callback
           // before advancing the harness, without blocking cancellation or receipts.
           function onEvent({ runId, sessionId: _, ...progress }: RunEvent) {
+            if (!active.has(operation)) {
+              return;
+            }
             const delivered = Promise.withResolvers<void>();
             entry.delivered = delivered.resolve;
             send({ _tag: "Event", runId, progress });
             return delivered.promise;
           }
+          // The RPC runtime interrupts streams before running the disconnect hook.
+          // Preserve opted-in work until the host can detach its handle.
           async function drive(interrupted: AbortSignal) {
-            const signal = AbortSignal.any([controller.signal, interrupted]);
             const options = {
-              signal,
+              signal:
+                onDisconnect === "detach"
+                  ? controller.signal
+                  : AbortSignal.any([controller.signal, interrupted]),
               ...(input.events && { onEvent }),
               ...(input.timeoutMs !== undefined && { timeoutMs: input.timeoutMs }),
             };

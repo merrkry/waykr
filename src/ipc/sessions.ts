@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { Agent } from "../index.js";
+import { Deferred, Effect } from "effect";
+import type { Agent, AttachmentOptions } from "../index.js";
 import { SessionError } from "../session/error.js";
+import type { OnDisconnect } from "./protocol.js";
 
 interface Entry {
   clientId: number;
   opening: Promise<Agent>;
+  onDisconnect: typeof OnDisconnect.Type;
+  detached: Deferred.Deferred<never, "detached">;
   closing?: Promise<void>;
 }
 
@@ -20,6 +24,14 @@ export function makeSessions() {
     return entry;
   }
 
+  function attached(clientId: number, handle: string) {
+    const entry = owned(clientId, handle);
+    if (entry.closing) {
+      throw new SessionError({ code: "notFound" });
+    }
+    return entry;
+  }
+
   function close(handle: string, entry: Entry) {
     return (entry.closing ??= entry.opening
       .then(
@@ -29,10 +41,46 @@ export function makeSessions() {
       .finally(() => handles.delete(handle)));
   }
 
+  function detach(handle: string, entry: Entry) {
+    return (entry.closing ??= entry.opening.then(async (agent) => {
+      try {
+        await agent.detach();
+      } catch (error) {
+        // An explicit detach without a reservation can fail at capacity.
+        delete entry.closing;
+        throw error;
+      }
+      handles.delete(handle);
+      Deferred.doneUnsafe(entry.detached, Effect.fail("detached" as const));
+    }));
+  }
+
+  async function disconnect(handle: string, entry: Entry) {
+    try {
+      if (entry.onDisconnect === "detach") {
+        await detach(handle, entry);
+      } else {
+        await close(handle, entry);
+      }
+    } catch (error) {
+      // The socket may disappear during an unsuccessful explicit detach.
+      if (!entry.closing) {
+        await close(handle, entry);
+      } else if (handles.has(handle)) {
+        throw error;
+      }
+    }
+  }
+
   return {
-    async open(clientId: number, opening: Promise<Agent>) {
+    async open(
+      clientId: number,
+      build: (options: AttachmentOptions) => Promise<Agent>,
+      onDisconnect: typeof OnDisconnect.Type = "close",
+    ) {
       const handle = randomUUID();
-      const entry: Entry = { clientId, opening };
+      const opening = build({ reserveDetach: onDisconnect === "detach" });
+      const entry: Entry = { clientId, opening, onDisconnect, detached: Deferred.makeUnsafe() };
       // Register before awaiting. The RPC fiber may be interrupted while
       // the embedded host is still acquiring the session's writer lock.
       handles.set(handle, entry);
@@ -45,20 +93,27 @@ export function makeSessions() {
       }
     },
     async get(clientId: number, handle: string) {
-      const entry = owned(clientId, handle);
-      if (entry.closing) {
-        throw new SessionError({ code: "notFound" });
-      }
-      return entry.opening;
+      return attached(clientId, handle).opening;
+    },
+    async observe(clientId: number, handle: string) {
+      const entry = attached(clientId, handle);
+      return {
+        agent: await entry.opening,
+        detached: Deferred.await(entry.detached),
+        onDisconnect: entry.onDisconnect,
+      };
     },
     async close(clientId: number, handle: string) {
       await close(handle, owned(clientId, handle));
+    },
+    async detach(clientId: number, handle: string) {
+      await detach(handle, attached(clientId, handle));
     },
     async disconnect(clientId: number) {
       const pending = [];
       for (const [handle, entry] of handles) {
         if (entry.clientId === clientId) {
-          pending.push(close(handle, entry));
+          pending.push(disconnect(handle, entry));
         }
       }
       await Promise.all(pending);
