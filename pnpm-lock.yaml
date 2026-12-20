@@ -200,6 +200,9 @@ importers:
       effect:
         specifier: ^4.2.1
         version: 4.2.1
+      jose:
+        specifier: 6.3.1
+        version: 6.3.1
       quickjs-wasi:
         specifier: 3.7.1
         version: 3.7.1
@@ -1041,6 +1044,9 @@ packages:
   https-proxy-agent@9.1.0:
     resolution: {integrity: sha512-ag87y7cJJ9/3+GxFr8Oy4O5faDsGRGnBGsJj/YjOSsSx/5eadKLYTMPlzuR6obgoCDDm0abAAZitXXQkMOPSpA==}
     engines: {node: '>= 20'}
+
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
   json-bigint@1.0.0:
     resolution: {integrity: sha512-SiPv/8VpZuWbvLSMtTDU8hEfrZWg/mH/nV/b4o0CYbSxu1UIQPLdwKOCIyLQX+VIPO5vrLX3i8qtqFyhdPSUSQ==}
@@ -2090,6 +2096,8 @@ snapshots:
     transitivePeerDependencies:
       - kerberos
       - supports-color
+
+  jose@6.3.1: {}
 
   json-bigint@1.0.0:
     dependencies:
