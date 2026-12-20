@@ -15,15 +15,17 @@ async function hold() {
   await using host = await openHost({ dataDir });
   await using session = await host.createSession(settings);
   const completed = await session.run("no model", { timeoutMs: 0 });
-  await session.run("wait for crash", {
+  const submission = await session.submit("wait for crash", {
+    idempotencyKey: "before-crash",
     onEvent(event) {
-      if (event.type === "run_start") {
-        console.log([session.sessionId, completed.runId, event.runId].join(" "));
+      if (event.type === "user_message") {
+        console.log([session.sessionId, completed.runId, event.runId, event.messageId].join(" "));
         return new Promise<never>(() => {});
       }
     },
     timeoutMs: 15_000,
   });
+  await submission.completion;
 }
 
 async function compete(root: string) {
@@ -36,8 +38,8 @@ async function compete(root: string) {
   try {
     const { value } = await lines[Symbol.asyncIterator]().next();
     assert.ok(typeof value === "string");
-    const [sessionId, completed, running] = value.split(" ");
-    assert.ok(sessionId && completed && running);
+    const [sessionId, completed, running, messageId] = value.split(" ");
+    assert.ok(sessionId && completed && running && messageId);
     const alias = join(root, "alias");
     await symlink(dataDir, alias, "dir");
     await using host = await openHost({ dataDir: alias });
@@ -49,6 +51,13 @@ async function compete(root: string) {
     await using recovered = await host.resumeSession(sessionId, settings);
     assert.equal((await recovered.getRun(completed))?.reason, "timeout");
     assert.equal((await recovered.getRun(running))?.reason, "interrupted");
+    assert.deepEqual(
+      await recovered.submit("retry", { idempotencyKey: "before-crash", timeoutMs: 0 }),
+      {
+        messageId,
+        runId: running,
+      },
+    );
     assert.deepEqual(await recovered.getRequests(running), []);
     await using second = await openHost({ dataDir });
     await assert.rejects(second.resumeSession(sessionId, settings), /Session already active/);
