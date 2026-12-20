@@ -63,9 +63,16 @@ export async function connect(options: ConnectOptions) {
     throw new ConnectionError("Expected non-empty paths");
   }
   const socket = await socketPath(options.socket, "connect");
+  const disconnected = new AbortController();
   const transport = RpcClient.layerProtocolSocket({ retryPolicy: Schedule.recurs(0) }).pipe(
     Layer.provide(layerNet({ path: socket, openTimeout: "3 seconds" })),
     Layer.provide(framing),
+    Layer.provide(
+      Layer.succeed(RpcClient.ConnectionHooks)({
+        onConnect: Effect.void,
+        onDisconnect: Effect.sync(() => disconnected.abort()),
+      }),
+    ),
   );
   const runtime = ManagedRuntime.make(
     Layer.effect(Client, makeClient).pipe(Layer.provide(transport)),
@@ -159,6 +166,9 @@ export async function connect(options: ConnectOptions) {
 
     return {
       status: { ...status, socket },
+      configuredDiscovery: Object.freeze({ ...status.configuredDiscovery }),
+      /** Fired when the socket closes, including on explicit disposal. */
+      disconnected: disconnected.signal,
       createSession: (options: RemoteSessionOptions = {}) => open(options),
       resumeSession: (sessionId: string, options: RemoteSessionOptions = {}) =>
         open(options, sessionId),

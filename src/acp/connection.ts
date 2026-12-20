@@ -8,8 +8,10 @@ import type {
 import { Predicate } from "effect";
 import { application } from "../application.js";
 import { SignInRequiredError } from "../auth/error.js";
-import type { Agent, Host } from "../index.js";
+import type { connect } from "../client.js";
+import type { Host } from "../index.js";
 import { SessionError } from "../session/error.js";
+import type { SessionAgent } from "./session.js";
 import { session } from "./session.js";
 
 function workspace(params: NewSessionRequest) {
@@ -55,7 +57,10 @@ function failure(error: unknown, sessionId?: string): never {
   );
 }
 
-export async function serve(host: Host, stream: Stream, signal: AbortSignal) {
+type AcpHost = Host | Awaited<ReturnType<typeof connect>>;
+
+export async function serve(host: AcpHost, stream: Stream, signal: AbortSignal) {
+  const discovery = { agentsMd: true, skills: true, ...host.configuredDiscovery };
   const sessions = new Map<string, ReturnType<typeof session>>();
   function active(id: string) {
     const current = sessions.get(id);
@@ -64,7 +69,7 @@ export async function serve(host: Host, stream: Stream, signal: AbortSignal) {
     }
     return current;
   }
-  function attach(local: Agent, client: AgentContext) {
+  function attach(local: SessionAgent, client: AgentContext) {
     const { sessionId } = local;
     const current = session(local, (update) =>
       client.notify("session/update", { sessionId, update }),
@@ -80,7 +85,9 @@ export async function serve(host: Host, stream: Stream, signal: AbortSignal) {
     }))
     .onRequest("session/new", async ({ params, client }) => {
       const cwd = workspace(params);
-      const local = await host.createSession({ cwd }).catch((error: unknown) => failure(error));
+      const local = await host
+        .createSession({ cwd, discovery })
+        .catch((error: unknown) => failure(error));
       attach(local, client);
       return { sessionId: local.sessionId };
     })
@@ -111,7 +118,7 @@ export async function serve(host: Host, stream: Stream, signal: AbortSignal) {
       let current = sessions.get(sessionId);
       if (!current) {
         const local = await host
-          .resumeSession(sessionId, { cwd })
+          .resumeSession(sessionId, { cwd, discovery })
           .catch((error: unknown) => failure(error, sessionId));
         current = attach(local, client);
       } else if (current.cwd !== cwd) {

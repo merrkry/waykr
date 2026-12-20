@@ -59,7 +59,7 @@ const makeHost = Effect.fn("makeHost")(function* ({ dataDir, configPath }: HostO
 const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>("waykr/Host");
 
 export async function openLocalHost(
-  options: HostOptions & { discoveryDefaults?: Discovery },
+  options: HostOptions,
   models: Pick<Models, "getModel" | "streamSimple">,
   http: Http = fetch,
 ) {
@@ -101,7 +101,6 @@ export async function openLocalHost(
             cwd,
             processEnv,
             discovery: {
-              ...options.discoveryDefaults,
               ...config?.discovery,
               ...settings.discovery,
             },
@@ -142,6 +141,8 @@ export async function openLocalHost(
     );
   }
   return {
+    /** Explicit configuration values, before applying entry point defaults. */
+    configuredDiscovery: Object.freeze({ ...config?.discovery }),
     listSessions: (options: ListSessionsOptions = {}) =>
       runtime.runPromise(store.catalog.list(options)),
     createSession: (settings: SessionOptions = {}) => open(settings),
