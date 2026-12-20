@@ -10,9 +10,8 @@ import { Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
 import { makeLocalEnvironment } from "../../src/environment.js";
 import { json } from "../../src/execution/result.js";
-import { makeHarness } from "../../src/harness/agent.js";
 import type { McpServer } from "../../src/index.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testHarness } from "./setup.js";
 
 const faux = fauxProvider({ models: [{ id: "mcp" }] });
 const models = createModels();
@@ -33,7 +32,7 @@ const scenario = Effect.gen(function* () {
   const log = (name: string) => fs.readFileString(dir + "/servers/" + name + ".log");
   yield* Effect.scoped(
     Effect.gen(function* () {
-      const h = yield* makeHarness({
+      const h = yield* testHarness({
         ...options,
         environment,
         mcpServers: {
@@ -192,7 +191,7 @@ const scenario = Effect.gen(function* () {
         ).length,
         1,
       );
-      const other = yield* makeHarness({ ...options, store: h.store, sessionId: h.sessionId });
+      const other = yield* testHarness({ ...options, store: h.store, sessionId: h.sessionId });
       faux.setResponses([
         (context) => {
           prompt = JSON.stringify(context.messages);
@@ -213,7 +212,7 @@ const scenario = Effect.gen(function* () {
         value: json(["undefined", "undefined", false]),
       });
       const aliases = Array.from({ length: 32 }, (_, i) => "service_" + String(i).padStart(2, "0"));
-      const many = yield* makeHarness({
+      const many = yield* testHarness({
         ...options,
         environment,
         mcpServers: Object.fromEntries(
@@ -247,5 +246,4 @@ const scenario = Effect.gen(function* () {
     assert.match(calls, /closed\n$/);
   }
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

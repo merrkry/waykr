@@ -1,7 +1,7 @@
 import type { StopReason, Usage } from "@earendil-works/pi-ai";
 import type { SqliteClient } from "@effect/sql-sqlite-node";
 import { Effect } from "effect";
-import { invalid } from "../execution/history.js";
+import { invalid } from "../input.js";
 
 export type Outcome =
   | { reason: "completed" | "length"; text: string }

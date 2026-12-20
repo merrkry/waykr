@@ -9,9 +9,8 @@ import {
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { Effect, FileSystem, Schema, Stream } from "effect";
 import { AttachmentSource } from "../../src/execution/source.js";
-import { makeHarness } from "../../src/harness/agent.js";
 import { makeObserver, newBatch } from "../../src/harness/observe.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testHarness } from "./setup.js";
 
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -31,7 +30,7 @@ const scenario = Effect.gen(function* () {
     env: { WAYKR_SERVER: "media" },
     maxMessageBytes: 2 * 1024 * 1024,
   };
-  const h = yield* makeHarness({
+  const h = yield* testHarness({
     model: faux.getModel(),
     models,
     limits: { historyBytes: 4 * 1024 * 1024 },
@@ -235,5 +234,4 @@ const scenario = Effect.gen(function* () {
   );
   assert.equal(yield* calls, 8);
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

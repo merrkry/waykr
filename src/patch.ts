@@ -1,7 +1,7 @@
 import { applyHunks, parsePatch } from "@deepseek-ai/dsh-fs-patch";
 import type { PatchOperation } from "@deepseek-ai/dsh-fs-patch";
 import { Effect, FileSystem, Path, Semaphore } from "effect";
-import { asInputError, invalid } from "./execution/history.js";
+import { asInputError, invalid } from "./input.js";
 import { collectBytes } from "./execution/io.js";
 
 // The patch engine materializes both versions and their lines in host memory.

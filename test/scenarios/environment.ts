@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { Effect, FileSystem } from "effect";
 import { makeLocalEnvironment } from "../../src/environment.js";
 import { json } from "../../src/execution/result.js";
-import { platform } from "../../src/platform.js";
 import { makeRuntime } from "../../src/runtime.js";
+import { runScenario } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -30,5 +30,4 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* a.observe(running)).status, "running");
   yield* a.cancel(running);
 });
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

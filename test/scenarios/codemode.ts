@@ -7,11 +7,10 @@ import {
 } from "../../src/execution/supervisor.js";
 import { json } from "../../src/execution/result.js";
 import { renderImage } from "../../src/image.js";
-import { makeRuntime } from "../../src/runtime.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
-  const runtime = yield* makeRuntime();
+  const runtime = yield* testRuntime();
   const run = Effect.fnUntraced(function* (code: string) {
     const outcome = yield* runtime.result(yield* runtime.evaluate({ code }));
     assert.equal(outcome.status, "succeeded", JSON.stringify(outcome));
@@ -212,7 +211,7 @@ const scenario = Effect.gen(function* () {
   assert.ok(ref);
   assert.deepEqual((yield* renderImage(runtime, ref)).data, new Uint8Array(png));
 
-  const tiny = yield* makeRuntime({ limits: { resultBytes: png.length } });
+  const tiny = yield* testRuntime({ limits: { resultBytes: png.length } });
   const producer = yield* tiny.evaluate({ input: [...png], code: "return new Uint8Array(input)" });
   yield* tiny.result(producer);
   const preview = yield* tiny.evaluate({
@@ -245,6 +244,5 @@ const scenario = Effect.gen(function* () {
   return childPid;
 });
 
-const pid = await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
+const pid = await runScenario(scenario);
 assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-console.log(process.versions.bun ? "bun" : "node");

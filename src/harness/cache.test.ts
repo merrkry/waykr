@@ -12,8 +12,7 @@ function reply(input: number, cacheRead = 0, cacheWrite = 0) {
 it("keeps the run totals after recent samples expire and isolates snapshots", () => {
   const cache = makeCacheStats();
   for (let i = 0; i < 100; i++) {
-    cache.start(undefined);
-    cache.finish(i === 0 ? reply(1000, 0, 1000) : reply(100, 900));
+    cache.record(i === 0 ? reply(1000, 0, 1000) : reply(100, 900), Date.now());
   }
   const stats = cache.snapshot();
   expect(stats.recent.length).toBeLessThan(100);
@@ -34,34 +33,28 @@ it("counts down from the start of inference and separates hit intervals from TTL
     vi.useRealTimers();
   });
   const cache = makeCacheStats();
-  cache.start(300_000);
+  const startedAt = Date.now();
   vi.advanceTimersByTime(60_000);
-  cache.finish(reply(0, 0, 1000));
+  cache.record(reply(0, 0, 1000), startedAt, 300_000);
   expect(cache.snapshot().estimatedRemainingMs).toBe(240_000);
   vi.advanceTimersByTime(250_000);
   expect(cache.snapshot().estimatedRemainingMs).toBe(0);
-  cache.start(undefined);
-  cache.finish(reply(1000, 500));
+  cache.record(reply(1000, 500), Date.now());
   expect(cache.snapshot().longestHitGapMs).toBe(310_000);
   expect(cache.snapshot().estimatedRemainingMs).toBeUndefined();
   vi.advanceTimersByTime(500_000);
-  cache.start(undefined);
-  cache.finish({ ...reply(100, 500), responseModel: "another" });
+  cache.record({ ...reply(100, 500), responseModel: "another" }, Date.now());
   expect(cache.snapshot().longestHitGapMs).toBe(310_000);
 });
 
 it("distinguishes missing counters, zero hits, and failed requests", () => {
   const cache = makeCacheStats();
-  cache.start(undefined);
-  cache.finish(reply(500));
+  cache.record(reply(500), Date.now());
   expect(cache.snapshot().hitRate).toBeUndefined();
-  cache.start(300_000);
-  cache.finish(reply(500, 250));
-  cache.start(300_000);
-  cache.finish(reply(500));
+  cache.record(reply(500, 250), Date.now(), 300_000);
+  cache.record(reply(500), Date.now(), 300_000);
   expect(cache.snapshot().recent.at(-1)?.hitRate).toBe(0);
-  cache.start(300_000);
-  cache.finish({ ...reply(0), stopReason: "error" });
+  cache.record({ ...reply(0), stopReason: "error" }, Date.now(), 300_000);
   const stats = cache.snapshot();
   expect(stats.recent.at(-1)?.hitRate).toBeUndefined();
   expect(stats.estimatedRemainingMs).toBeUndefined();

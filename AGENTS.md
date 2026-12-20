@@ -6,6 +6,10 @@ This repository contains the TypeScript prototype for Waykr’s [Recursive Codem
 
 Waykr is in the design stage. Favor the current design over compatibility with earlier drafts. When an interface changes, migrate its callers, update affected tests and any existing usage documentation, and remove obsolete paths.
 
+## Dependencies
+
+Prefer Effect and its ecosystem when choosing dependencies. Check for an existing Effect API before building shared infrastructure.
+
 ## Documentation
 
 Keep the [README](README.md) focused on what Waykr does and the question it explores.

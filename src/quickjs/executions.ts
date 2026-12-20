@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { collectBytes } from "../execution/io.js";
 import { ByteSource } from "../execution/source.js";
-import { invalid } from "../execution/history.js";
+import { invalid } from "../input.js";
 import type { Host } from "../runtime.js";
 import { WithBytes, binding, inlineBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";

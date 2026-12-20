@@ -9,8 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { Effect } from "effect";
-import { makeHarness } from "../../src/harness/agent.js";
-import { platform } from "../../src/platform.js";
+import { runScenario, testHarness } from "./setup.js";
 
 const faux = fauxProvider({ models: [{ id: "small", contextWindow: 16_384 }] });
 const models = createModels();
@@ -19,7 +18,7 @@ const model = faux.getModel();
 const options = { model, models };
 
 const longRun = Effect.gen(function* () {
-  const h = yield* makeHarness(options);
+  const h = yield* testHarness(options);
   let tools = 0;
   let summaries = 0;
   let largest = 0;
@@ -54,7 +53,7 @@ const longRun = Effect.gen(function* () {
 });
 
 const combined = Effect.gen(function* () {
-  const h = yield* makeHarness(options);
+  const h = yield* testHarness(options);
   let notices = "";
   let chunk = "";
   let room = Infinity;
@@ -101,7 +100,7 @@ const stalled = Effect.gen(function* () {
   const started = Promise.withResolvers<void>();
   const { h, run } = yield* Effect.scoped(
     Effect.gen(function* () {
-      const h = yield* makeHarness({
+      const h = yield* testHarness({
         model,
         models: {
           streamSimple: () => {
@@ -124,13 +123,10 @@ const stalled = Effect.gen(function* () {
   yield* Effect.promise(() => assert.rejects(h.run("again"), /closed/i));
 });
 
-await Effect.runPromise(
-  Effect.scoped(
-    Effect.gen(function* () {
-      yield* stalled;
-      yield* combined;
-      yield* longRun;
-    }).pipe(Effect.provide(platform)),
-  ),
+await runScenario(
+  Effect.gen(function* () {
+    yield* stalled;
+    yield* combined;
+    yield* longRun;
+  }),
 );
-console.log(process.versions.bun ? "bun" : "node");

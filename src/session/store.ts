@@ -1,41 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
+import { Effect, FileSystem, Path, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
-import { asInputError, invalid } from "../execution/history.js";
+import { asInputError, invalid } from "../input.js";
+import { rowsOrError, tables } from "./history.js";
+import type { parameters } from "./history.js";
 import { makeRunStore } from "./runs.js";
 import { decodeMessage, encodeMessage, forkNotice, project } from "./messages.js";
 import type { SessionContext, SessionEvent } from "./messages.js";
 
-const tables = [
-  `CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY, created_at INTEGER NOT NULL,
-    forked_from TEXT REFERENCES sessions(id), fork_sequence INTEGER
-  ) STRICT`,
-  `CREATE TABLE IF NOT EXISTS events (
-    session_id TEXT NOT NULL REFERENCES sessions(id), sequence INTEGER NOT NULL,
-    timestamp INTEGER NOT NULL, role TEXT NOT NULL,
-    message TEXT NOT NULL CHECK(json_valid(message)), PRIMARY KEY(session_id,sequence)
-  ) STRICT`,
-];
-export const historySchema = tables.join(";\n");
-
-const value = Schema.Union([Schema.Null, Schema.String, Schema.Finite]);
-const rowsOrError = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Union([Schema.String, Schema.Array(Schema.Record(Schema.String, value))]),
-  ),
-);
 const makeReader = Effect.fnUntraced(function* (path: string) {
   const spawn = yield* ChildProcessSpawner.ChildProcessSpawner;
   const pool = yield* Semaphore.make(2);
   const script = fileURLToPath(new URL("./query.js", import.meta.url));
-  const read = Effect.fnUntraced(function* (
-    sql: string,
-    params: ReadonlyArray<string | number | null>,
-  ) {
+  const read = Effect.fnUntraced(function* (sql: string, params: typeof parameters.Type) {
     const input = JSON.stringify({ path, sql, params });
     const child = yield* spawn.spawn(
       ChildProcess.make(process.execPath, [script], {
@@ -54,13 +34,17 @@ const makeReader = Effect.fnUntraced(function* (path: string) {
     }
     return rows;
   });
-  return (sql: string, params: ReadonlyArray<string | number | null> = []) =>
+  return (sql: string, params: typeof parameters.Type = []) =>
     Effect.scoped(read(sql, params)).pipe(Effect.timeout("3 seconds"), pool.withPermits(1));
 });
 
-export const openSessionStore = Effect.fn("openSessionStore")(function* (filename: string) {
+export const openSessionStore = Effect.fn("openSessionStore")(function* (filename?: string) {
   const fs = yield* FileSystem.FileSystem;
-  const path = (yield* Path.Path).resolve(filename);
+  const paths = yield* Path.Path;
+  const path =
+    filename === undefined
+      ? paths.join(yield* fs.makeTempDirectoryScoped(), "history.db")
+      : paths.resolve(filename);
   yield* Effect.scoped(fs.open(path, { flag: "a", mode: 0o600 }));
   const sql = yield* SqliteClient.make({ filename: path, busyTimeout: "100 millis" }).pipe(
     Effect.provide(Reactivity.layer),
@@ -196,3 +180,4 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
   return { query, open, fork, runs: yield* makeRunStore(sql) };
 });
 export type SessionStore = Effect.Success<ReturnType<typeof openSessionStore>>;
+export type Session = Effect.Success<ReturnType<SessionStore["open"]>>;

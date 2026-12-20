@@ -1,7 +1,8 @@
 import { Data } from "effect";
 import type { Schema } from "effect";
 import type { Output } from "./consumer.js";
-import { fixedOutput, invalid } from "./history.js";
+import { invalid } from "../input.js";
+import { fixedOutput } from "./history.js";
 import type { makeHistory } from "./history.js";
 import type { RetainedSource } from "./source.js";
 

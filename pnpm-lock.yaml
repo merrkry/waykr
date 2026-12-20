@@ -194,9 +194,6 @@ importers:
       '@earendil-works/pi-codemode':
         specifier: 1.10.0
         version: 1.10.0
-      '@earendil-works/pi-schema':
-        specifier: 1.10.0
-        version: 1.10.0
       '@effect/platform-node-shared':
         specifier: ^4.2.1
         version: 4.2.1(effect@4.2.1)

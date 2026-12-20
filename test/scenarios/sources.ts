@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
-import { platform } from "../../src/platform.js";
-import { makeRuntime } from "../../src/runtime.js";
+import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
-  const runtime = yield* makeRuntime();
+  const runtime = yield* testRuntime();
   const run = Effect.fnUntraced(function* (code: string, input: Schema.Json = null) {
     const result = yield* runtime.result(yield* runtime.evaluate({ code, input }));
     assert.equal(result.status, "succeeded", JSON.stringify(result));
@@ -85,5 +84,4 @@ const scenario = Effect.gen(function* () {
   );
 });
 
-await Effect.runPromise(Effect.scoped(scenario.pipe(Effect.provide(platform))));
-console.log(process.versions.bun ? "bun" : "node");
+await runScenario(scenario);

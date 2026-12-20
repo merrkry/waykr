@@ -1,7 +1,7 @@
 import type { Cause } from "effect";
 import { Effect, Queue, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { invalid } from "../execution/history.js";
+import { invalid } from "../input.js";
 import type { ByteReader, ByteStream, ByteWriter } from "../execution/io.js";
 import { json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
