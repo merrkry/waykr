@@ -11,9 +11,9 @@ import {
 } from "@earendil-works/pi-ai";
 import type { Models, Context } from "@earendil-works/pi-ai";
 import { Effect } from "effect";
-import { openLocalHost } from "../../src/host.js";
-import { platform } from "../../src/platform.js";
-import { openSessionStore } from "../../src/session/store.js";
+import { openLocalHost } from "#agent/host.js";
+import { platform } from "@waykr/agent/platform";
+import { openSessionStore } from "#agent/session/store.js";
 
 const root = process.argv[2];
 assert.ok(root);

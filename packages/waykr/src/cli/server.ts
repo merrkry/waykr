@@ -1,7 +1,7 @@
+import { resolveUserPaths } from "@waykr/agent/platform";
 import { ConnectionError, defaultSocket } from "@waykr/client/socket";
 import { Console, Effect, Option } from "effect";
 import { CliError, Command, Flag } from "effect/cli";
-import { resolveUserPaths } from "../config.js";
 
 const flags = {
   socket: Flag.String("socket").pipe(

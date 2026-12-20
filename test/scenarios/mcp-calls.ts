@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { Effect, FileSystem, Schedule } from "effect";
 import type { Schema } from "effect";
-import { json } from "../../src/execution/result.js";
+import { json } from "#agent/execution/result.js";
 import { runScenario, testHarness } from "./setup.js";
 
 const faux = fauxProvider({ models: [{ id: "mcp" }] });

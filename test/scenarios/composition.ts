@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect, Fiber } from "effect";
-import { bytes, json } from "../../src/execution/result.js";
-import { CapacityExceeded } from "../../src/execution/supervisor.js";
+import { bytes, json } from "#agent/execution/result.js";
+import { CapacityExceeded } from "#agent/execution/supervisor.js";
 import { runScenario, testRuntime } from "./setup.js";
 
 const joinCode = `

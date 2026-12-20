@@ -9,12 +9,16 @@ rumdl = "0.4.2"
 description = "Format project files"
 run = "oxfmt --write ."
 
-[tasks."build:client"]
-description = "Compile the standalone socket client and shared session contract"
-run = "pnpm exec tsc -p packages/client"
+[tasks."build:packages"]
+description = "Compile workspace packages in dependency order"
+run = [
+  "pnpm exec tsc -p packages/client",
+  "pnpm exec tsc -p packages/agent",
+  "pnpm exec tsc -p packages/waykr",
+]
 
 [tasks.check]
-depends = ["build:client"]
+depends = ["build:packages"]
 description = "Check formatting, Markdown, lint and types"
 run = [
   "oxfmt --check .",
@@ -24,8 +28,8 @@ run = [
 ]
 
 [tasks.build]
-depends = ["build:client"]
-description = "Compile ESM and type declarations"
+depends = ["build:packages"]
+description = "Compile workspace packages and integration scenarios"
 run = "pnpm exec tsc -p tsconfig.build.json"
 
 [tasks.test]
@@ -34,6 +38,6 @@ depends = ["build"]
 run = "pnpm exec vitest run"
 
 [tasks."test:unit"]
-depends = ["build:client"]
+depends = ["build:packages"]
 description = "Run deterministic tests without building runtime scenarios"
-run = "pnpm exec vitest run --dir src"
+run = "pnpm exec vitest run --dir packages"

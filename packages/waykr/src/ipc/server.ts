@@ -1,4 +1,5 @@
 import { make as listen } from "@effect/platform-node-shared/NodeSocketServer";
+import { application } from "@waykr/agent/platform";
 import { SessionError, SignInRequiredError } from "@waykr/client/contract";
 import { fitsFrame, framing, protocolVersion, service } from "@waykr/client/protocol";
 import type { Failure } from "@waykr/client/protocol";
@@ -6,7 +7,6 @@ import { socketPath } from "@waykr/client/socket";
 import { Effect, Layer, Predicate, Stream } from "effect";
 import { RpcServer } from "effect/rpc";
 import { Socket, SocketServer } from "effect/socket";
-import { application } from "../application.js";
 import { makeExecutions } from "./execute.js";
 import { openHost } from "../index.js";
 import { makeSessions } from "./sessions.js";

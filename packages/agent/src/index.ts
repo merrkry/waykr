@@ -19,9 +19,7 @@ export type {
   SubmitOptions,
   TranscriptEvent,
 } from "@waykr/client/contract";
-export { chatGPT } from "./auth/chatgpt.js";
-export type { LoginOptions as ChatGPTLoginOptions } from "./auth/authorize.js";
-export type { Account as ChatGPTAccount } from "./auth/store.js";
+export * from "./auth.js";
 export type { Discovery } from "./context.js";
 export type { PathOptions } from "./config.js";
 export type { HostOptions, SessionOptions } from "./host.js";

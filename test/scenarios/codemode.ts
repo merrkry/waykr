@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import { Effect, FileSystem } from "effect";
-import {
-  ExecutionExpired,
-  ExecutionRunning,
-  ResultExpired,
-} from "../../src/execution/supervisor.js";
-import { json } from "../../src/execution/result.js";
-import { renderImage } from "../../src/image.js";
+import { ExecutionExpired, ExecutionRunning, ResultExpired } from "#agent/execution/supervisor.js";
+import { json } from "#agent/execution/result.js";
+import { renderImage } from "#agent/image.js";
 import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {

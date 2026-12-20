@@ -1,8 +1,8 @@
+import type { ChatGPTAccount as Account } from "@waykr/agent/auth";
+import { resolveDataDir } from "@waykr/agent/platform";
 import { AuthError, authMessage } from "@waykr/client/contract";
 import { Console, Effect, Option } from "effect";
 import { CliError, Command, Flag } from "effect/cli";
-import type { Account } from "../auth/store.js";
-import { resolveDataDir } from "../config.js";
 
 const dataDir = Flag.String("data-dir").pipe(
   Flag.withDescription("Use this data directory instead of the user default"),
@@ -62,7 +62,7 @@ const run = Effect.fn("auth")(function* (directory: Option.Option<string>, actio
   );
   const message = yield* Effect.tryPromise({
     try: async (signal) => {
-      const { chatGPT } = await import("../auth/chatgpt.js");
+      const { chatGPT } = await import("@waykr/agent/auth");
       const client = chatGPT({ dataDir: path });
       if (action.kind === "login" && action.create && Option.isSome(action.account)) {
         throw new AuthError("Choose either --account or --new");

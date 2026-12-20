@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmod, lstat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { connect as native } from "../../src/client.js";
+import { connect as native } from "waykr/client";
 import {
   cli,
   config,

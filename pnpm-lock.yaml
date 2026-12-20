@@ -184,10 +184,52 @@ settings:
 importers:
 
   .:
-    dependencies:
+    devDependencies:
       '@agentclientprotocol/sdk':
         specifier: 2.15.0
         version: 2.15.0(zod@4.6.7)
+      '@cloudflare/oxlint-config':
+        specifier: ^0.3.0
+        version: 0.3.0(oxlint@1.97.0)(tsrs@7.1.0-rc.3)
+      '@earendil-works/pi-ai':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(ws@8.23.1)(zod@4.6.7)
+      '@effect/vitest':
+        specifier: ^4.2.1
+        version: 4.2.1(effect@4.2.1)(vitest@5.1.2(@types/node@24.19.4)(vite@8.4.2(@types/node@24.19.4)))
+      '@types/node':
+        specifier: ^24.19.4
+        version: 24.19.4
+      '@waykr/agent':
+        specifier: workspace:*
+        version: link:packages/agent
+      '@waykr/client':
+        specifier: workspace:*
+        version: link:packages/client
+      effect:
+        specifier: ^4.2.1
+        version: 4.2.1
+      jose:
+        specifier: 6.3.1
+        version: 6.3.1
+      oxlint:
+        specifier: ^1.97.0
+        version: 1.97.0
+      tsrs:
+        specifier: 7.1.0-rc.3
+        version: 7.1.0-rc.3
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@24.19.4)(vite@8.4.2(@types/node@24.19.4))
+      waykr:
+        specifier: workspace:*
+        version: link:packages/waykr
+
+  packages/agent:
+    dependencies:
       '@deepseek-ai/dsh-fs-patch':
         specifier: 0.2.2-alpha.3
         version: 0.2.2-alpha.3(@deepseek-ai/cordis@4.0.6-alpha.2)
@@ -202,7 +244,7 @@ importers:
         version: 4.2.1(effect@4.2.1)
       '@waykr/client':
         specifier: workspace:*
-        version: link:packages/client
+        version: link:../client
       effect:
         specifier: ^4.2.1
         version: 4.2.1
@@ -212,34 +254,30 @@ importers:
       quickjs-wasi:
         specifier: 3.7.1
         version: 3.7.1
-    devDependencies:
-      '@cloudflare/oxlint-config':
-        specifier: ^0.3.0
-        version: 0.3.0(oxlint@1.97.0)(tsrs@7.1.0-rc.3)
-      '@effect/vitest':
-        specifier: ^4.2.1
-        version: 4.2.1(effect@4.2.1)(vitest@5.1.2(@types/node@24.19.4)(vite@8.4.2(@types/node@24.19.4)))
-      '@types/node':
-        specifier: ^24.19.4
-        version: 24.19.4
-      oxlint:
-        specifier: ^1.97.0
-        version: 1.97.0
-      tsrs:
-        specifier: 7.1.0-rc.3
-        version: 7.1.0-rc.3
-      typescript:
-        specifier: ^7.0.2
-        version: 7.0.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@types/node@24.19.4)(vite@8.4.2(@types/node@24.19.4))
 
   packages/client:
     dependencies:
       '@effect/platform-node-shared':
         specifier: ^4.2.1
         version: 4.2.1(effect@4.2.1)
+      effect:
+        specifier: ^4.2.1
+        version: 4.2.1
+
+  packages/waykr:
+    dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: 2.15.0
+        version: 2.15.0(zod@4.6.7)
+      '@effect/platform-node-shared':
+        specifier: ^4.2.1
+        version: 4.2.1(effect@4.2.1)
+      '@waykr/agent':
+        specifier: workspace:*
+        version: link:../agent
+      '@waykr/client':
+        specifier: workspace:*
+        version: link:../client
       effect:
         specifier: ^4.2.1
         version: 4.2.1

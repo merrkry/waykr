@@ -11,9 +11,9 @@ import {
   fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
-import { openLocalHost } from "../../src/host.js";
-import { openHost, SessionError } from "../../src/index.js";
-import type { RunEvent, TranscriptEvent } from "../../src/index.js";
+import { openLocalHost } from "#agent/host.js";
+import { openHost, SessionError } from "waykr";
+import type { RunEvent, TranscriptEvent } from "waykr";
 
 const faux = fauxProvider();
 const models = createModels();

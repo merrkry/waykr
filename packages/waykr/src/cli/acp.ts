@@ -1,8 +1,8 @@
+import { resolveUserPaths } from "@waykr/agent/platform";
+import type { PathOptions } from "@waykr/agent/platform";
 import { ConnectionError } from "@waykr/client/socket";
 import { Effect, Option } from "effect";
 import { CliError, Command, Flag } from "effect/cli";
-import { resolveUserPaths } from "../config.js";
-import type { PathOptions } from "../config.js";
 
 async function start(paths: PathOptions, socket: string | undefined, signal: AbortSignal) {
   const { serve } = await import("../acp/connection.js");

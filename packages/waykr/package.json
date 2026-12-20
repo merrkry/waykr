@@ -1,0 +1,23 @@
+{
+  "name": "waykr",
+  "version": "0.0.0",
+  "private": true,
+  "bin": {
+    "waykr": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./client": "./dist/client.js"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@effect/platform-node-shared": "^4.2.1",
+    "@waykr/agent": "workspace:*",
+    "@waykr/client": "workspace:*",
+    "effect": "^4.2.1"
+  }
+}

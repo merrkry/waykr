@@ -9,10 +9,10 @@ import {
 } from "@earendil-works/pi-ai";
 import type { TranscriptContext, Message } from "@earendil-works/pi-ai";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
-import { json } from "../../src/execution/result.js";
-import type { RunEvent } from "../../src/index.js";
-import { openSessionStore } from "../../src/session/store.js";
-import { makeLocalEnvironment } from "../../src/environment.js";
+import { json } from "#agent/execution/result.js";
+import type { RunEvent } from "waykr";
+import { openSessionStore } from "#agent/session/store.js";
+import { makeLocalEnvironment } from "#agent/environment.js";
 import { runScenario, testHarness } from "./setup.js";
 
 function provider() {

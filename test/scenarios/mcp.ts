@@ -8,9 +8,9 @@ import {
 } from "@earendil-works/pi-ai";
 import { Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
-import { makeLocalEnvironment } from "../../src/environment.js";
-import { json } from "../../src/execution/result.js";
-import type { McpServer } from "../../src/index.js";
+import { makeLocalEnvironment } from "#agent/environment.js";
+import { json } from "#agent/execution/result.js";
+import type { McpServer } from "waykr";
 import { runScenario, testHarness } from "./setup.js";
 
 const faux = fauxProvider({ models: [{ id: "mcp" }] });

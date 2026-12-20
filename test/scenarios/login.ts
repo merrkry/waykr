@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { makeChatGPT } from "../../src/auth/chatgpt.js";
-import { directScope, issuer, resource } from "../../src/auth/tokens.js";
-import { chatGPT } from "../../src/index.js";
+import { makeChatGPT } from "#agent/auth/chatgpt.js";
+import { directScope, issuer, resource } from "#agent/auth/tokens.js";
+import { chatGPT } from "waykr";
 
 const dataDir = process.argv[2];
 assert.ok(dataDir);

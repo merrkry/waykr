@@ -4,8 +4,8 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
 import { Effect, Schema } from "effect";
-import { json } from "../../src/execution/result.js";
-import { configure } from "../../src/mcp/client.js";
+import { json } from "#agent/execution/result.js";
+import { configure } from "#agent/mcp/client.js";
 import { runScenario, testHarness } from "./setup.js";
 
 const decode = Schema.decodeUnknownSync(

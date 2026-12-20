@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { openHost } from "../../src/index.js";
+import { openHost } from "waykr";
 
 const root = process.argv[2];
 assert.ok(root);

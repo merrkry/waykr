@@ -6,7 +6,7 @@ import {
   getSystemMessageText,
 } from "@earendil-works/pi-ai";
 import { Effect, FileSystem } from "effect";
-import { openSessionStore } from "../../src/session/store.js";
+import { openSessionStore } from "#agent/session/store.js";
 import { runScenario, testHarness } from "./setup.js";
 
 const scenario = Effect.gen(function* () {

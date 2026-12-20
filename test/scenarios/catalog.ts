@@ -8,8 +8,8 @@ import {
   fauxProvider,
   getSystemMessageText,
 } from "@earendil-works/pi-ai";
-import { openLocalHost } from "../../src/host.js";
-import { openHost } from "../../src/index.js";
+import { openLocalHost } from "#agent/host.js";
+import { openHost } from "waykr";
 
 const root = process.argv[2];
 assert.ok(root);

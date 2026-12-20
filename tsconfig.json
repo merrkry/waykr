@@ -2,7 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "rootDir": ".",
-    "outDir": "dist"
+    "noEmit": true
   },
-  "include": ["src", "test", "oxlint.config.ts"]
+  "include": ["test", "packages/*/src/**/*.test.ts", "oxlint.config.ts"]
 }

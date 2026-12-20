@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect, Fiber, Schema, Stream } from "effect";
-import { makeLocalEnvironment } from "../../src/environment.js";
-import { readContent } from "../../src/execution/consumer.js";
-import { makeObserver, newBatch } from "../../src/harness/observe.js";
-import { makeRuntime } from "../../src/runtime.js";
+import { makeLocalEnvironment } from "#agent/environment.js";
+import { readContent } from "#agent/execution/consumer.js";
+import { makeObserver, newBatch } from "#agent/harness/observe.js";
+import { makeRuntime } from "#agent/runtime.js";
 import { runScenario } from "./setup.js";
 
 const batch = () => newBatch(128_000, 20_000);
