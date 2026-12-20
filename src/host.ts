@@ -100,12 +100,13 @@ export async function openLocalHost(
             session,
           });
           yield* store.catalog.register(session.id, cwd);
-          return { ...agent, cwd };
+          return { ...agent, cwd, transcript: session.transcript };
         });
-        const { sessionId, cwd, run, submit, steer, abort, cacheStats } = yield* build.pipe(
-          Scope.provide(child),
-          Effect.onError((cause) => Scope.close(child, Exit.failCause(cause))),
-        );
+        const { sessionId, cwd, run, submit, steer, abort, cacheStats, transcript } =
+          yield* build.pipe(
+            Scope.provide(child),
+            Effect.onError((cause) => Scope.close(child, Exit.failCause(cause))),
+          );
         let disposed: Promise<void> | undefined;
         const close = () =>
           (disposed ??= closing ?? runtime.runPromise(Scope.close(child, Exit.void)));
@@ -117,6 +118,8 @@ export async function openLocalHost(
           steer,
           abort,
           cacheStats,
+          /** Snapshot of retained conversation history at the time of this call. */
+          transcript,
           getRun: (runId: string) => runtime.runPromise(store.runs.get(runId)),
           getRequests: (runId: string, after?: number, limit?: number) =>
             runtime.runPromise(store.runs.requests(runId, after, limit)),

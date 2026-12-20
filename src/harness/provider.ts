@@ -87,7 +87,7 @@ export function makeGenerate(
       ) {
         streamed = true;
         if (event.type === "text_delta") {
-          await run.emit({ type: "text_delta", text: event.delta });
+          await run.textDelta(event.delta);
           signal.throwIfAborted();
         }
       }

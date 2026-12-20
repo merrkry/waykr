@@ -11,6 +11,7 @@ import { discoveryGuide } from "../quickjs/api.js";
 import { historyBindings } from "../quickjs/history.js";
 import type { Outcome } from "../session/runs.js";
 import type { Session, SessionStore } from "../session/store.js";
+import { agentMessageId, toolId } from "../session/transcript.js";
 import { makeRuntime } from "../runtime.js";
 import { makeCacheStats } from "./cache.js";
 import { compact, observationBudget, responseReserve, room, summaryMessage } from "./compaction.js";
@@ -163,9 +164,11 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       if (replacement) {
         const changed =
           JSON.stringify(initial.sections) !== JSON.stringify(replacement.initial.sections);
-        await persist(session.append(replacement.event, changed ? replacement.initial : undefined));
+        const sequence = await persist(
+          session.append(replacement.event, changed ? replacement.initial : undefined),
+        );
         initial = replacement.initial;
-        run.compacted();
+        await run.compacted(sequence);
       }
       phase = "provider_error";
       return !!replacement;
@@ -229,9 +232,13 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
           error: reply.errorMessage ?? "Unexpected provider response: " + reply.stopReason,
         };
       }
-      await persist(session.append(reply));
+      const sequence = await persist(session.append(reply));
+      const text = contentText(reply.content);
+      if (text) {
+        await run.emit({ type: "agent_message", messageId: agentMessageId(sequence), text });
+      }
       if (reply.stopReason === "length") {
-        return { reason: "length", text: contentText(reply.content) };
+        return { reason: "length", text };
       }
       if (calls.length) {
         const current = newBatch(
@@ -243,11 +250,11 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         if (run.hasSteering() || notices.pending()) {
           wake();
         }
-        const results = await Promise.all(calls.map((call) => execute(call, current, run))).finally(
-          () => {
-            batch = undefined;
-          },
-        );
+        const results = await Promise.all(
+          calls.map((call, index) => execute(call, current, run, toolId(sequence, index))),
+        ).finally(() => {
+          batch = undefined;
+        });
         for (const result of results) {
           await persist(session.append(result));
         }
@@ -256,7 +263,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         return { reason: "aborted" };
       }
       if (!calls.length && !run.hasSteering()) {
-        return { reason: "completed", text: contentText(reply.content) };
+        return { reason: "completed", text };
       }
     }
   }

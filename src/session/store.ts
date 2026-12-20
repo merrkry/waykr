@@ -13,6 +13,7 @@ import { claimSession } from "./owner.js";
 import { makeRunStore } from "./runs.js";
 import { decodeMessage, encodeMessage, forkNotice, project } from "./messages.js";
 import type { SessionContext, SessionEvent } from "./messages.js";
+import { transcript } from "./transcript.js";
 
 const isSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 
@@ -74,7 +75,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
   yield* sql`CREATE TABLE IF NOT EXISTS allocator (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL) STRICT`;
   yield* sql`INSERT OR IGNORE INTO allocator VALUES (1,0)`;
   const runs = yield* makeRunStore(sql);
-  // Message IDs are decimal event sequences within the session. Keys belong
+  // User message IDs are decimal event sequences within the session. Keys belong
   // to the submitting session and are never copied to a fork or sent to a model.
   yield* sql`CREATE TABLE IF NOT EXISTS prompt_keys (
     session_id TEXT NOT NULL, key TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -186,6 +187,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           if (following) {
             project(context, ++sequence, following);
           }
+          return next;
         });
         const appendPrompt = Effect.fnUntraced(function* (
           message: UserMessage,
@@ -219,6 +221,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           append,
           appendPrompt,
           findPrompt,
+          transcript: () => Stream.toAsyncIterable(transcript(sql, id, sequence)),
           get sequence() {
             return sequence;
           },

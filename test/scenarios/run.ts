@@ -8,17 +8,26 @@ import {
   createModels,
   fauxAssistantMessage as reply,
   fauxProvider,
+  fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import { openLocalHost } from "../../src/host.js";
 import { openHost } from "../../src/index.js";
-import type { RunEvent } from "../../src/index.js";
+import type { RunEvent, TranscriptEvent } from "../../src/index.js";
 
 const faux = fauxProvider();
 const models = createModels();
 models.setProvider(faux.provider);
 const options = { model: faux.getModel() };
 const edit = fauxToolCall("exec", { code: 'return bash("echo hello >> answer")' });
+
+async function collect(history: AsyncIterable<TranscriptEvent>) {
+  const events: Array<TranscriptEvent> = [];
+  for await (const event of history) {
+    events.push(event);
+  }
+  return events;
+}
 
 async function independent() {
   await using host = await openHost();
@@ -46,6 +55,52 @@ async function independent() {
   await host.close();
   await assert.rejects(resumed.run("closed"), /closed/i);
   await assert.rejects(host.createSession(settings), /disposed/i);
+}
+
+async function pagedTranscript() {
+  await using host = await openLocalHost({}, models);
+  await using agent = await host.createSession({ ...options, systemPrompt: "private instruction" });
+  const prompt = [{ type: "text" as const, text: "hello", textSignature: "private signature" }];
+  const call = fauxToolCall("exec", { code: 'return "private tool output"' }, { id: "reused" });
+  const bad = fauxToolCall("exec", { code: 123 });
+  // The sixteenth visible row starts a batch whose observations land on the next page.
+  faux.setResponses([
+    ...Array.from({ length: 7 }, () => reply("ok")),
+    reply([fauxThinking("private thinking"), call, bad], { stopReason: "toolUse" }),
+    reply("batch done"),
+    reply(call, { stopReason: "toolUse" }),
+    reply("next"),
+  ]);
+  for (let i = 0; i < 7; i++) {
+    assert.equal((await agent.run(prompt)).reason, "completed");
+  }
+  const ids: Array<string> = [];
+  function onEvent(event: RunEvent) {
+    if (event.type === "tool_start") {
+      ids.push(event.id);
+    }
+  }
+  assert.equal((await agent.run("batch", { onEvent })).reason, "completed");
+  const snapshot = agent.transcript();
+  assert.equal((await agent.run("again", { onEvent })).reason, "completed");
+  assert.equal(new Set(ids).size, 3);
+  const before = await collect(snapshot);
+  const after = await collect(agent.transcript());
+  assert.deepEqual(before, after.slice(0, before.length));
+  assert.deepEqual(before.at(-1), {
+    type: "agent_message",
+    messageId: "agent:20",
+    text: "batch done",
+  });
+  assert.doesNotMatch(JSON.stringify(after), /private|reused/);
+  assert.deepEqual(
+    after.filter((e) => e.type === "tool_end"),
+    [
+      { type: "tool_end", id: ids[0], isError: false },
+      { type: "tool_end", id: ids[1], isError: true },
+      { type: "tool_end", id: ids[2], isError: false },
+    ],
+  );
 }
 
 async function scored(cwd: string) {
@@ -78,11 +133,39 @@ async function scored(cwd: string) {
   assert.ok(events.every((e) => e.runId === result.runId && e.sessionId === agent.sessionId));
   assert.ok(events.some((e) => e.type === "tool_end" && !e.isError && e.executionId));
   assert.equal(events.flatMap((e) => (e.type === "text_delta" ? [e.text] : [])).join(""), "done");
+  assert.ok(events.some((e) => e.type === "text_delta" && e.messageId === "agent:6"));
+  const history = [
+    { type: "user_message", messageId: "2", content: "Append hello once." },
+    { type: "tool_start", id: "3:0", name: "exec" },
+    { type: "tool_end", id: "3:0", isError: false },
+    { type: "compaction", id: "5" },
+    { type: "agent_message", messageId: "agent:6", text: "done" },
+  ];
+  assert.deepEqual(await collect(agent.transcript()), history);
+  assert.deepEqual(
+    events.flatMap<TranscriptEvent>(({ sessionId: _session, runId: _run, ...event }) => {
+      switch (event.type) {
+        case "agent_message":
+        case "user_message":
+        case "tool_start":
+        case "compaction":
+          return [event];
+        case "tool_end": {
+          const { executionId: _execution, ...status } = event;
+          return [status];
+        }
+        default:
+          return [];
+      }
+    }),
+    history,
+  );
   assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
   await firstHost.close();
 
   await using host = await openLocalHost({ dataDir: cwd }, models);
   await using resumed = await host.resumeSession(result.sessionId, { ...options, cwd });
+  const snapshot = resumed.transcript();
   const { text: _text, ...metadata } = result;
   assert.deepEqual(await resumed.getRun(result.runId), metadata);
   const first = await resumed.getRequests(result.runId, 0, 2);
@@ -123,6 +206,11 @@ async function scored(cwd: string) {
   assert.equal(incomplete.toolCalls, 0);
   // Only the input and the truncated reply occurred. There is no tool observation.
   assert.equal(incomplete.throughSequence - incomplete.afterSequence, 2);
+  assert.deepEqual(await collect(snapshot), history);
+  assert.deepEqual(await collect(resumed.transcript()), [
+    ...history,
+    { type: "user_message", messageId: "7", content: "try another edit" },
+  ]);
   assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
 
   await resumed.close();
@@ -162,6 +250,7 @@ async function interrupt() {
   let count = 0;
   const late = createAssistantMessageEventStream();
   const started = Promise.withResolvers<void>();
+  const partial = Promise.withResolvers<string>();
   await using host = await openLocalHost(
     {},
     {
@@ -186,9 +275,14 @@ async function interrupt() {
     signal: controller.signal,
     onEvent(event) {
       events.push(event);
+      if (event.type === "text_delta") {
+        partial.resolve(event.messageId);
+      }
     },
   });
   await started.promise;
+  late.push({ type: "text_delta", contentIndex: 0, delta: "partial", partial: reply("partial") });
+  const abandoned = await partial.promise;
   await assert.rejects(agent.run("other"), /already active/);
   agent.steer("discard this steering message");
   controller.abort();
@@ -216,10 +310,16 @@ async function interrupt() {
     },
   ]);
   assert.equal((await agent.run("next")).reason, "completed");
+  const history = await collect(agent.transcript());
+  assert.ok(history.some((event) => event.type === "user_message" && event.content === "too slow"));
+  assert.ok(!history.some((event) => "messageId" in event && event.messageId === abandoned));
   const message = reply("too late");
   late.push({ type: "text_delta", contentIndex: 0, delta: "too late", partial: message });
   await setImmediate();
-  assert.ok(!events.some((event) => event.type === "text_delta"));
+  assert.deepEqual(
+    events.flatMap((e) => (e.type === "text_delta" ? [e.text] : [])),
+    ["partial"],
+  );
   late.push({ type: "done", message, reason: "stop" });
   await setImmediate();
   assert.equal(agent.cacheStats().requests, 1);
@@ -308,6 +408,7 @@ async function shutdown(cwd: string) {
 const cwd = await mkdtemp(join(tmpdir(), "waykr-run-"));
 try {
   await independent();
+  await pagedTranscript();
   await scored(cwd);
   await interrupt();
   await progress();

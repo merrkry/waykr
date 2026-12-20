@@ -16,6 +16,7 @@ export type { Submission, SubmitOptions } from "./harness/submission.js";
 export type { RunOptions, RunEvent } from "./harness/run.js";
 export type { ListSessionsOptions, SessionInfo } from "./session/catalog.js";
 export type { RequestRecord, RunRecord, RunResult } from "./session/runs.js";
+export type { TranscriptEvent } from "./session/transcript.js";
 
 /** Resolve the user's storage and optional configuration paths without opening a host. */
 export function userPaths(overrides: HostOptions = {}) {
