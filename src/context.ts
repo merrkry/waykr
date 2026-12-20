@@ -124,7 +124,20 @@ const skills = Effect.fnUntraced(function* (roots: Array<string>) {
   return lines.sort();
 });
 
-export const loadContext = Effect.fn("loadContext")(function* (cwd: string, homeDir: string) {
+/** Automatic discovery only. Each source defaults to off for embedded sessions.
+ * Enabled sources refresh on open and after compaction. */
+export interface Discovery {
+  /** Global ~/.agents/AGENTS.md and AGENTS.md from home through cwd. */
+  agentsMd?: boolean;
+  /** Global and local .agents/skills catalogs. */
+  skills?: boolean;
+}
+
+export const loadContext = Effect.fn("loadContext")(function* (
+  cwd: string,
+  homeDir: string,
+  discovery: Discovery,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = path.resolve(homeDir);
@@ -132,7 +145,7 @@ export const loadContext = Effect.fn("loadContext")(function* (cwd: string, home
   const global = path.join(home, ".agents");
   const instructions: Array<string> = [];
   const seen = new Set<string>();
-  for (const dir of [...dirs, global]) {
+  for (const dir of discovery.agentsMd ? [...dirs, global] : []) {
     const file = path.join(dir, "AGENTS.md");
     if ((yield* info(file))?.type !== "File") {
       continue;
@@ -153,7 +166,7 @@ export const loadContext = Effect.fn("loadContext")(function* (cwd: string, home
   if (!dirs.includes(home)) {
     roots.push(path.join(global, "skills"));
   }
-  const catalog = yield* skills(roots);
+  const catalog = discovery.skills ? yield* skills(roots) : [];
   return {
     ...(instructions.length && { project_context: instructions.join("\n\n") }),
     ...(catalog.length && { skills: ["## Skills", "", ...catalog].join("\n") }),

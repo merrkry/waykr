@@ -31,6 +31,10 @@ const scenario = Effect.gen(function* () {
       const child = yield* store.fork(h.sessionId, first.throughSequence);
       const session = yield* store.open(h.sessionId);
       yield* session.append({ role: "user", timestamp: 7, content: "after fork" });
+      const conflict = yield* Effect.promise(() => h.run("do not merge two continuations"));
+      assert.equal(conflict.reason, "storage_error");
+      assert.equal(conflict.requests, 0);
+      assert.equal((yield* store.runs.get(conflict.runId))?.reason, "storage_error");
       assert.match(String(yield* Effect.flip(store.fork(session.id, 99))), /sequence/i);
       assert.match(String(yield* Effect.flip(store.open("missing"))), /unknown session/i);
       return { parent: session.id, child };
