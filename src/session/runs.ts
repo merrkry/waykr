@@ -1,55 +1,8 @@
-import type { StopReason, Usage } from "@earendil-works/pi-ai";
 import type { SqliteClient } from "@effect/sql-sqlite-node";
 import { Effect } from "effect";
 import { invalid } from "../input.js";
 
-export type Outcome =
-  | { reason: "completed" | "length"; text: string }
-  | { reason: "provider_error" | "compaction_error" | "storage_error"; error: string }
-  | { reason: "aborted" | "timeout" };
-
-export interface RunStart {
-  runId: string;
-  sessionId: string;
-  provider: string;
-  model: string;
-  startedAt: number;
-  afterSequence: number;
-  timeoutMs?: number;
-}
-
-export interface RunStats {
-  endedAt: number;
-  throughSequence: number;
-  requests: number;
-  retries: number;
-  toolCalls: number;
-  compactions: number;
-  usage: Usage;
-}
-
-export type RunResult = RunStart & RunStats & Outcome;
-export type RunRecord = RunStart &
-  ({ reason: "running" | "interrupted" } | (RunStats & { reason: Outcome["reason"] }));
-
-export type RequestSpec =
-  | { purpose: "conversation"; attempt: number; maxTokens?: never }
-  | { purpose: "summary"; attempt: number; maxTokens: number };
-
-export type RequestStart = RequestSpec & {
-  runId: string;
-  index: number;
-  startedAt: number;
-};
-
-export type RequestRecord = RequestStart & {
-  endedAt: number;
-  stopReason: StopReason;
-  usage?: Usage;
-  responseModel?: string;
-  httpResponses: number;
-  lastHttpStatus?: number;
-};
+import type { RequestRecord, RunRecord, RunStart } from "./records.js";
 
 // The SQL reader exposed to executions only permits sessions and events.
 // Diagnostics carry no response text, provider error bodies or credentials.

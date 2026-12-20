@@ -1,11 +1,16 @@
 import { Schema } from "effect";
+import { RunStart, RunStats, Stop, RequestStart, RequestRecord } from "./records.js";
 
 export const MessageContent = Schema.Union([
   Schema.String,
   Schema.mutable(
     Schema.Array(
       Schema.Union([
-        Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+        Schema.Struct({
+          type: Schema.Literal("text"),
+          text: Schema.String,
+          textSignature: Schema.optionalKey(Schema.String),
+        }),
         Schema.Struct({
           type: Schema.Literal("image"),
           data: Schema.String,
@@ -39,3 +44,17 @@ export const TranscriptEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("compaction"), id: Schema.String }),
 ]);
 export type TranscriptEvent = typeof TranscriptEvent.Type;
+
+export const Progress = Schema.Union([
+  TranscriptEvent,
+  Schema.Struct({ type: Schema.Literal("run_start"), start: RunStart }),
+  Schema.Struct({
+    type: Schema.Literal("text_delta"),
+    messageId: Schema.String,
+    text: Schema.String,
+  }),
+  Schema.Struct({ type: Schema.Literal("request_start"), request: RequestStart }),
+  Schema.Struct({ type: Schema.Literal("request_end"), request: RequestRecord }),
+  Schema.Struct({ type: Schema.Literal("run_end"), reason: Stop, stats: RunStats }),
+]);
+export type Progress = typeof Progress.Type;

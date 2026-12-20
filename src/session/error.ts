@@ -3,6 +3,9 @@ import { Data, Record, Schema } from "effect";
 const messages = {
   notFound: "Unknown session",
   busy: "Session already active",
+  runActive: "Run already active",
+  noActiveRun: "No active run",
+  queueFull: "Too many pending prompts",
   invalidCursor: "Invalid session cursor",
   missingModel: "Select a model in the session options or configuration file",
   unknownModel: "Unknown model",

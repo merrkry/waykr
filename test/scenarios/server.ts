@@ -275,7 +275,7 @@ const other = createServer((socket) => {
 other.listen(wrong);
 await once(other, "listening");
 try {
-  await assert.rejects(connect({ socket: wrong }), /protocol 2.*protocol 99/);
+  await assert.rejects(connect({ socket: wrong }), /protocol 3.*protocol 99/);
 } finally {
   other.close();
 }

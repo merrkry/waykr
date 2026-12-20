@@ -9,7 +9,7 @@ import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import { discoveryGuide } from "../quickjs/api.js";
 import { historyBindings } from "../quickjs/history.js";
-import type { Outcome } from "../session/runs.js";
+import type { Outcome } from "../session/records.js";
 import type { Session, SessionStore } from "../session/store.js";
 import { agentMessageId, toolId } from "../session/transcript.js";
 import { makeRuntime } from "../runtime.js";

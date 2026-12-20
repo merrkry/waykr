@@ -11,7 +11,7 @@ import { resource } from "./auth/tokens.js";
 import type { Http } from "./auth/tokens.js";
 import type { Auth } from "./config.js";
 import { invalid } from "./input.js";
-import type { RequestStart } from "./session/runs.js";
+import type { RequestStart } from "./session/records.js";
 
 const inferenceKeys = ["apiKey", "fetch", "reasoning", "temperature", "cacheRetention"] as const;
 

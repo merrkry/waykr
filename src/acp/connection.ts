@@ -40,6 +40,9 @@ function failure(error: unknown, sessionId?: string): never {
         break;
       case "invalidCursor":
         throw RequestError.invalidParams();
+      case "runActive":
+      case "noActiveRun":
+      case "queueFull":
       case "busy":
       case "unknownModel":
       case "missingModel":
