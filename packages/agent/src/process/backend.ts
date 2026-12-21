@@ -23,6 +23,7 @@ const historyBytesPerStream = 1024 * 1024;
 
 export interface ProcessExecution {
   readonly kind: "process";
+  readonly exit?: { exitCode: number } | { signal: string } | undefined;
   readonly stdin?: ByteWriter;
   readonly output: ByteReader & { readonly stderr?: ByteReader };
 }
@@ -67,6 +68,7 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* (
       feed = stdin ?? "ignore";
     }
     const prepare: Prepare<ProcessExecution> = (open) => {
+      let outcome: ProcessExecution["exit"];
       const stdout = open(historyBytesPerStream);
       const stderr = merged ? undefined : open(historyBytesPerStream);
       const run = Effect.gen(function* () {
@@ -92,11 +94,15 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* (
         const [exit] = yield* Effect.all([child.exitStatus, ...drains] as const, {
           concurrency: "unbounded",
         });
-        return json(exit._tag === "Exited" ? { exitCode: exit.code } : { signal: exit.signal });
+        outcome = exit._tag === "Exited" ? { exitCode: exit.code } : { signal: exit.signal };
+        return json(outcome);
       });
       return {
         execution: {
           kind: "process",
+          get exit() {
+            return outcome;
+          },
           output: stderr ? { ...stdout, stderr } : stdout,
           ...(input && { stdin: writer(input) }),
         },

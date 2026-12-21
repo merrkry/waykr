@@ -4,6 +4,7 @@ import type {
   SessionUpdate,
   StateUpdate,
 } from "@agentclientprotocol/sdk/experimental/v2";
+import { trackExecutions } from "./executions.js";
 import type { Agent, RunEvent, RunResult, TranscriptEvent } from "../index.js";
 
 function input(block: ContentBlock) {
@@ -78,7 +79,10 @@ function idle(reason: RunResult["reason"]): StateUpdate {
   }
 }
 
-export type SessionAgent = Pick<Agent, "sessionId" | "cwd" | "transcript" | "submit" | "close"> & {
+export type SessionAgent = Pick<
+  Agent,
+  "sessionId" | "cwd" | "transcript" | "submit" | "close" | "executions" | "cancelExecution"
+> & {
   abort(): void | Promise<void>;
 };
 
@@ -94,10 +98,11 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
     return next;
   }
 
+  const work = trackExecutions(agent, send, enqueue);
   function finish(runId: string, reason: RunResult["reason"]) {
     if (running === runId) {
       running = undefined;
-      return enqueue(() => send({ sessionUpdate: "state_update", ...idle(reason) }));
+      return enqueue(() => work.refresh(idle(reason)));
     }
   }
 
@@ -108,7 +113,12 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
   let announcedRun: string | undefined;
   async function display(event: TranscriptEvent, replay = false) {
     const key = event.type + ":" + ("messageId" in event ? event.messageId : event.id);
-    if (!replay && replayed.delete(key)) {
+    // A replay can win the display race, but only live events drive observation.
+    if (event.type === "tool_start" && !replay) {
+      work.start(event.id);
+    }
+    const bound = event.type === "tool_end" && !replay && (await work.end(event.id));
+    if (!replay && (replayed.delete(key) || bound)) {
       return;
     }
     if (event.type === "user_message") {
@@ -116,6 +126,14 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
     }
     if (replay) {
       replayed.add(key);
+    }
+    if (
+      replay &&
+      "id" in event &&
+      event.type !== "compaction" &&
+      (await work.replay(event.id, event.type === "tool_start"))
+    ) {
+      return;
     }
     await send(update(event));
   }
@@ -132,7 +150,7 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
           await display(event);
           if (event.runId !== announcedRun) {
             announcedRun = event.runId;
-            await send({ sessionUpdate: "state_update", state: "running" });
+            await work.refresh({ state: "running" });
           }
         });
       case "run_end":
@@ -153,12 +171,17 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
   return {
     cwd: agent.cwd,
     cancel: () => agent.abort(),
-    async close() {
+    cancelExecution: work.cancel,
+    async close(disconnected = false) {
+      work.stop();
       await agent.close();
       // The close response can overtake the last frame of a remote run.
       // Let every accepted prompt publish its final state before replying.
       await Promise.all(submissions);
       await pending;
+      if (!disconnected) {
+        await work.refresh();
+      }
     },
     async prompt({ prompt, idempotencyKey }: PromptRequest) {
       if (!prompt.length) {
@@ -213,7 +236,7 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
           await send({ sessionUpdate: "replay_complete" });
         }
         announcedRun = runId;
-        await send({ sessionUpdate: "state_update", ...state });
+        await work.refresh(state, true);
       });
     },
   };

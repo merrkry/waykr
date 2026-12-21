@@ -179,6 +179,16 @@ export function remoteRuns(
         ),
       );
     },
+    async executions(watch: ReadonlyArray<number> = []) {
+      return Effect.runPromise(
+        client.executions(checked({ ...ref, watch })).pipe(Effect.mapError(failure)),
+      );
+    },
+    async cancelExecution(id: number) {
+      return Effect.runPromise(
+        client.cancelExecution(checked({ ...ref, id })).pipe(Effect.mapError(failure)),
+      );
+    },
     async cacheStats() {
       return Effect.runPromise(client.cacheStats(ref).pipe(Effect.mapError(failure)));
     },

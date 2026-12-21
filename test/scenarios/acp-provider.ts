@@ -8,12 +8,7 @@ globalThis.fetch = async (_, init) => {
   if (request.includes("// reattach-test")) {
     return scriptedExec(request);
   }
-  if (request.includes("block-here") && !request.includes("continue-here")) {
-    return new Promise<Response>((_, reject) => {
-      init?.signal?.throwIfAborted();
-      init?.signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
-    });
-  }
+  const blocked = request.includes("block-here") && !request.includes("continue-here");
   if (request.includes("fail-here")) {
     return Response.json({ error: { message: "private diagnostic" } }, { status: 400 });
   }
@@ -30,10 +25,13 @@ globalThis.fetch = async (_, init) => {
         `const p = await bash("echo started >> launches; until test -f release; do sleep 0.02; done; printf 37"); return Number(await p.output.text())`,
     );
   }
+  if (prompt === "observe process") {
+    return response(long + 'return bash("printf ready; read line",{stdin:{type:"interactive"}})');
+  }
   if (prompt === "parallel") {
     return response([
       long +
-        'return (await bash("touch waiting; read line", {stdin:{type:"interactive"}})).result()',
+        'text("watching");return (await bash("touch waiting; read line", {stdin:{type:"interactive"}})).result()',
       long +
         'await (await bash("until test -f waiting; do sleep 0.02; done")).result(); notify("peer ready"); return 1',
     ]);
@@ -55,7 +53,7 @@ globalThis.fetch = async (_, init) => {
     role: "assistant",
     content: [{ type: "output_text", text }],
   };
-  const events = [
+  const events: Array<object> = [
     { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
     {
       type: "response.content_part.added",
@@ -64,10 +62,27 @@ globalThis.fetch = async (_, init) => {
       part: { type: "output_text", text: "" },
     },
     { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text },
-    { type: "response.output_item.done", output_index: 0, item },
-    { type: "response.completed", response: { status: "completed" } },
   ];
-  return new Response(events.map((e) => "data: " + JSON.stringify(e) + "\n\n").join(""), {
-    headers: { "content-type": "text/event-stream" },
+  if (!blocked) {
+    events.push(
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: { status: "completed" } },
+    );
+  }
+  const body = events.map((e) => "data: " + JSON.stringify(e) + "\n\n").join("");
+  const headers = { "content-type": "text/event-stream" };
+  if (!blocked) {
+    return new Response(body, { headers });
+  }
+  // Deliver one delta so the client can observe generation before cancelling it.
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      init?.signal?.throwIfAborted();
+      controller.enqueue(new TextEncoder().encode(body));
+      init?.signal?.addEventListener("abort", () => controller.error(new Error("cancelled")), {
+        once: true,
+      });
+    },
   });
+  return new Response(stream, { headers });
 };

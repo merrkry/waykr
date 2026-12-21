@@ -13,13 +13,16 @@ export function makeTools(runtime: Runtime, bindings: Bindings, raw: boolean, im
     call: ToolCall,
     batch: Batch,
     signal: AbortSignal,
+    toolCallId: string,
   ): Promise<{ message: ToolResultMessage; executionId?: number }> {
     const base = { role: "toolResult" as const, toolName: call.name, toolCallId: call.id };
     try {
       signal.throwIfAborted();
       const { code, management, waitMs = 1000 } = parseExec(call, raw);
       const deadline = performance.now() + waitMs;
-      const start = management ? runtime.manage(code) : runtime.evaluate({ code }, bindings);
+      const start = management
+        ? runtime.manage(code, toolCallId)
+        : runtime.evaluate({ code }, bindings, toolCallId);
       const { content, executionId } = await Effect.runPromise(
         start.pipe(Effect.flatMap((id) => observe(id, deadline, batch))),
         { signal },
@@ -56,7 +59,7 @@ export function makeTools(runtime: Runtime, bindings: Bindings, raw: boolean, im
 
   return async (call: ToolCall, batch: Batch, run: Run, id: string) => {
     await run.toolStarted(id, call.name);
-    const { message, executionId } = await execute(call, batch, run.signal);
+    const { message, executionId } = await execute(call, batch, run.signal, id);
     await run.emit({
       type: "tool_end",
       id,

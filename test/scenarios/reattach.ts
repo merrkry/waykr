@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RunResult } from "waykr";
+import type { Agent, RunResult } from "waykr";
 
 // The offline Responses provider turns a scripted prompt into one exec call,
 // then echoes the observation so both host and socket tests can inspect it.
@@ -42,7 +42,7 @@ export function scriptedExec(request: string) {
   });
 }
 
-interface Session extends AsyncDisposable {
+interface Session extends AsyncDisposable, Pick<Agent, "executions" | "cancelExecution"> {
   cwd: string;
   sessionId: string;
   run(input: string): Promise<RunResult>;
@@ -82,9 +82,15 @@ export async function reattach(
   const [id, cursor, chunk, original] = values;
   assert.ok(typeof id === "number" && typeof cursor === "string");
   assert.deepEqual([chunk, original], ["ready", "old"]);
+  const running = await owner.executions();
+  assert.equal(running.length, 1);
+  assert.equal(running[0]?.id, id);
+  assert.equal(running[0]?.foreground, false);
+  assert.equal(new TextDecoder().decode(running[0]?.output), "ready");
   await detach();
   await writeFile(marker, "new");
   await using next = await attach(owner.sessionId);
+  assert.deepEqual(await next.executions(), running);
   const after = await exec(
     next,
     `
@@ -98,8 +104,23 @@ export async function reattach(
   `,
   );
   assert.deepEqual(after.result.value, ["running", "ResultExpired", "new", ["finished"]]);
+  const [finished] = await next.executions([id]);
+  assert.equal(finished?.exitCode, 0);
+  assert.equal(new TextDecoder().decode(finished?.output), "readyfinished");
+  assert.equal(await next.cancelExecution(id), false);
+  const child = await exec(
+    next,
+    'return (await bash("read line",{stdin:{type:"interactive"}})).id',
+  );
+  const pending = child.result.value;
+  assert.ok(typeof pending === "number");
+  assert.equal(await next.cancelExecution(pending), true);
+  const outcome = await exec(next, `return execution(${pending}).result().catch(e=>e.name)`);
+  assert.equal(outcome.result.value, "ExecutionCancelled");
   await next.close();
   await using reopened = await resume(owner.sessionId);
+  assert.deepEqual(await reopened.executions([id, pending]), []);
+  assert.equal(await reopened.cancelExecution(pending), false);
   const fresh = await exec(
     reopened,
     `return Promise.all([${id},${old.id}].map(id=>execution(id).result().catch(e=>e.name)))`,

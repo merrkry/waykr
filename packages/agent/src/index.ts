@@ -8,6 +8,7 @@ import type { HostOptions } from "./host.js";
 
 export { SessionError, SignInRequiredError, defaultProcessEnv } from "@waykr/client/contract";
 export type {
+  ExecutionInfo,
   ListSessionsOptions,
   RequestRecord,
   RunEvent,
