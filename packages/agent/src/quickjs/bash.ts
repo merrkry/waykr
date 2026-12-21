@@ -2,13 +2,13 @@ import { Effect, Schema } from "effect";
 import { LiveOutput, ReadableSource } from "../execution/source.js";
 import { binding, WithBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
-import { ReadOptions, ProcessOptions } from "./executions.js";
+import { ReadOptions, BashOptions } from "./executions.js";
 import type { processTools } from "./process.js";
 
 export function processBindings(sh: ReturnType<typeof processTools>): Bindings {
   return {
     bash: binding(
-      Schema.Tuple([Schema.String, Schema.optionalKey(ProcessOptions)]),
+      Schema.Tuple([Schema.String, Schema.optionalKey(BashOptions)]),
       ([command, options]) => sh.start(command, options),
     ),
     "execution.read": binding(

@@ -62,7 +62,7 @@ const scenario = Effect.gen(function* () {
    text("before")
    image(picture)
    text("after")
-   return {reply,cursor,picture,size:Number(await p.stdout.text())}
+   return {reply,cursor,picture,size:Number(await p.output.text())}
  `;
   faux.setResponses([
     reply(fauxToolCall("exec", { code, waitMs: 3000 }), { stopReason: "toolUse" }),
@@ -177,7 +177,7 @@ const scenario = Effect.gen(function* () {
    const tooLarge=await source.bytes().catch(e=>e.message.includes("1 MiB"))
    let n=0
    for await (const chunk of source.byteReader()) n+=chunk.length
-   return [Number(await length.stdout.text()),Number(await count.stdout.text())>n,n,tooLarge,tooLargeJson]
+   return [Number(await length.output.text()),Number(await count.output.text())>n,n,tooLarge,tooLargeJson]
  `),
     [1_048_577, true, 1_048_577, true, true],
   );

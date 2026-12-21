@@ -5,7 +5,7 @@ import { OutputExpired } from "../execution/supervisor.js";
 import type { ReadOptions } from "../execution/consumer.js";
 import type { OutputSource as Output, RetainedSource } from "../execution/source.js";
 import { inlineBytes } from "./backend.js";
-import type { ProcessSpec, ProcessOptions } from "./executions.js";
+import type { ProcessSpec, BashOptions } from "./executions.js";
 import type { Host } from "../runtime.js";
 
 const encoder = new TextEncoder();
@@ -86,6 +86,7 @@ export function processTools(runtime: Host, parent?: number) {
   const spawn = Effect.fnUntraced(function* (
     { executable, args = [], stdin, cwd }: ProcessSpec,
     label: string = executable,
+    merged: boolean = false,
   ) {
     let feed;
     if (typeof stdin === "string") {
@@ -102,11 +103,20 @@ export function processTools(runtime: Host, parent?: number) {
     } else if (stdin) {
       feed = yield* runtime.source(stdin);
     }
-    return yield* runtime.spawn({ executable, args, cwd, stdin: feed }, label, parent);
+    return yield* runtime.spawn({ executable, args, cwd, stdin: feed, merged }, label, parent);
   });
 
-  const start = (command: string, options: typeof ProcessOptions.Type = {}) =>
-    spawn({ ...options, runtime: "process", executable: "bash", args: ["-c", command] }, command);
+  const start = (command: string, { stderr, ...options }: typeof BashOptions.Type = {}) =>
+    spawn(
+      {
+        ...options,
+        runtime: "process",
+        executable: "bash",
+        args: ["-c", "--", command],
+      },
+      command,
+      stderr !== "separate",
+    );
 
   const input = Effect.fnUntraced(function* (id: number) {
     const execution = yield* runtime.execution(id);

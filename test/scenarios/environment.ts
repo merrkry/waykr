@@ -19,7 +19,7 @@ const scenario = Effect.gen(function* () {
   const read = yield* b.evaluate({
     code: `
     const p = await bash("cat message", {cwd:"sub"})
-    return [await file("sub/message").text(), await p.stdout.text()]
+    return [await file("sub/message").text(), await p.output.text()]
   `,
   });
   assert.deepEqual(yield* b.result(read), {

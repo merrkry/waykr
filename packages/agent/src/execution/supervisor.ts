@@ -6,9 +6,9 @@ import type { RetainedSource } from "./source.js";
 import { makeResources } from "../resources.js";
 import { CapacityExceeded, ManagementBusy, makeAdmission } from "./admission.js";
 import type { Admission, CapacityPressure } from "./admission.js";
-import { readContent } from "./consumer.js";
-import type { Output, ReadOptions } from "./consumer.js";
-import { asInputError } from "../input.js";
+import { readContent, readDisplay, waitForOutput } from "./consumer.js";
+import type { Output, ReadOptions, Position } from "./consumer.js";
+import { asInputError, invalid } from "../input.js";
 import { makeHistory } from "./history.js";
 import type { History } from "./history.js";
 import { storeResult } from "./result.js";
@@ -297,6 +297,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       id,
       label,
       kind: execution.kind,
+      ...(execution.kind === "process" && {
+        streams: execution.output?.stderr ? "separate" : "merged",
+      }),
       status: state.status,
       resultAvailable: results.has(id),
     });
@@ -374,11 +377,14 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     const content = Effect.fnUntraced(function* (
       id: number,
-      offset: number,
+      offset: Position,
       { waitMs, maxBytes = 65_536 }: ReadOptions = {},
       attachment?: number,
     ) {
       if (attachment !== undefined) {
+        if (typeof offset !== "number") {
+          return yield* invalid("Invalid attachment cursor");
+        }
         const group = yield* attachments(id, attachment);
         return yield* Effect.try({
           try: () => readContent(group.output, offset, maxBytes),
@@ -392,10 +398,10 @@ export const makeSupervisor = <B extends Execution = Execution>(
       for (;;) {
         const entry = yield* lookup(id);
         const { output } = entry.execution;
-        const seen = output?.info().bytes ?? 0;
+        const changed = output && waitForOutput(output);
         const page = output
           ? yield* Effect.try({
-              try: () => readContent(output, offset, maxBytes),
+              try: () => readDisplay(output, offset, maxBytes),
               catch: asInputError,
             })
           : { parts: [], next: 0, omittedBytes: 0, eof: entry.state.status !== "running" };
@@ -408,9 +414,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
           return page;
         }
         // A character may span several writes. Keep one deadline across all of them.
-        const ready = output
-          ? output.waitFor(seen)
-          : Effect.ignore(Deferred.await(entry.state.done));
+        const ready = changed ?? Effect.ignore(Deferred.await(entry.state.done));
         if (deadline === undefined) {
           yield* ready;
         } else {

@@ -184,7 +184,7 @@ export const bootstrap = `((code, input, names, call, output) => {
       }
       get stdout() { return new Output({ type: "output", id: this.id, stream: "stdout" }) }
       get stderr() { return new Output({ type: "output", id: this.id, stream: "stderr" }) }
-      get combined() { return new Output({ type: "output", id: this.id, stream: "combined" }) }
+      get output() { return new Output({ type: "output", id: this.id, stream: "output" }) }
       get content() { return new Content(this.id) }
       status() { return invoke("execution.status", this.id) }
       async outcome() {

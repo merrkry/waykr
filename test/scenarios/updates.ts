@@ -17,10 +17,10 @@ const scenario = Effect.gen(function* () {
     yield* run(`
     const p = await bash("printf ok; exit 7")
     const exit = await p.result()
-    return [Object.keys(p), JSON.stringify(p) === JSON.stringify({id:p.id}),
-      (await p.status()).status, await p.stdout.text(), exit, await p.result()]
+    return [(await p.status()).streams,Object.keys(p), JSON.stringify(p) === JSON.stringify({id:p.id}),
+      (await p.status()).status, await p.output.text(), exit, await p.result()]
   `),
-    [["id"], true, "succeeded", "ok", { exitCode: 7 }, { exitCode: 7 }],
+    ["merged", ["id"], true, "succeeded", "ok", { exitCode: 7 }, { exitCode: 7 }],
   );
   const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
   assert.equal(
@@ -29,7 +29,7 @@ const scenario = Effect.gen(function* () {
     const build = await bash("printf ready > artifact", {cwd:input})
     if ((await build.result()).exitCode !== 0) throw Error("build failed")
     const test = await bash("cat artifact", {cwd:input})
-    return test.stdout.text()
+    return test.output.text()
   `,
       cwd,
     ),
@@ -38,7 +38,7 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* run(String.raw`
     const job = await bash("printf '\\377' >&2")
-    const err = job.stderr.byteReader()
+    const err = job.output.byteReader()
     const first = await err.read()
     return [(await job.content.reader().read()).parts, [...first.data], (await err.read()).status]
   `),
@@ -47,26 +47,31 @@ const scenario = Effect.gen(function* () {
 
   assert.deepEqual(
     yield* run(String.raw`
-    const p = await bash("printf '\\344'; read -r line; printf '!' >&2; read -r line; printf '\\270\\255'; read -r line", {stdin:{type:"interactive"}})
+    const p = await bash("printf '\\344'; read -r line; printf '!' >&2; read -r line; printf '\\270\\255'; read -r line", {stderr:"separate",stdin:{type:"interactive"}})
     const raw = p.stdout.byteReader()
     const r = p.stdout.textReader()
     const first = await raw.read()
     const pending = await r.read({waitMs:5})
     const small = await r.read({maxBytes:1}).catch(e=>e.message)
     const before = r.cursor
+    const display = p.content.reader()
     const waiting = r.read()
+    const notice = display.read()
     await write(p.id,"go\n")
     const err = await p.stderr.textReader().read()
+    const diagnostic = await notice
+    const follow = p.content.reader({cursor:display.cursor})
     await write(p.id,"go\n")
     const text = await waiting
-    const live = (await p.status()).status
+    const message = await follow.read()
+    const live = await p.status()
     const resumed = p.stdout.textReader({cursor:r.cursor})
     const idle = await resumed.read({waitMs:0})
     await close(p.id)
     await p.result()
     const bytes = [...first.data]
     for await (const chunk of raw) bytes.push(...chunk)
-    return [pending,small.includes("maxBytes"),before,text,live,r.cursor,err.data,idle,await resumed.read(),bytes]
+    return [pending,small.includes("maxBytes"),before,text,live.status,live.streams,r.cursor,err.data,idle,await resumed.read(),bytes,diagnostic.parts,message.parts,(await follow.read()).eof]
   `),
     [
       { status: "pending" },
@@ -74,11 +79,15 @@ const scenario = Effect.gen(function* () {
       0,
       { status: "data", data: "中" },
       "running",
+      "separate",
       3,
       "!",
       { status: "pending" },
       { status: "eof" },
       [228, 184, 173],
+      [{ type: "text", stream: "stderr", text: "!" }],
+      [{ type: "text", stream: "stdout", text: "中" }],
+      true,
     ],
   );
 
@@ -88,9 +97,9 @@ const scenario = Effect.gen(function* () {
         String.raw`
       const p=await bash("printf '\\"+input.toString(8)+"'")
       await p.result()
-      const r=p.stdout.textReader()
+      const r=p.output.textReader()
       const failure=await r.read().catch(e=>[e.name,e.message])
-      return [failure,r.cursor,[...await p.stdout.bytes()],(await p.content.reader().read()).parts]
+      return [failure,r.cursor,[...await p.output.bytes()],(await p.content.reader().read()).parts]
     `,
         byte,
       ),
@@ -104,9 +113,9 @@ const scenario = Effect.gen(function* () {
     const p = await bash("printf out; exec 1>&-; read -r line; printf err >&2; exec 2>&-; read -r line", {
       stdin: { type: "interactive" }
     })
-    const reader = p.combined.byteReader()
+    const reader = p.output.byteReader()
     const first = await reader.read()
-    const prefix = await p.combined.snapshot()
+    const prefix = await p.output.snapshot()
     await write(p.id, "continue\\n")
     const second = await reader.read()
     const end = await reader.read({waitMs: 1000})
@@ -115,16 +124,16 @@ const scenario = Effect.gen(function* () {
     await write(p.id, "finish\\n")
     await p.result()
     const replay = await bash("cat", {stdin: prefix})
-    const full = await bash("cat", {stdin: p.combined})
+    const full = await bash("cat", {stdin: p.output})
     return [String.fromCharCode(...first.data), String.fromCharCode(...second.data),
-      end.status, content.eof, state.status, await replay.stdout.text(),
-      content.parts[0].text, await full.stdout.text()]
+      end.status, content.eof, state.status, await replay.output.text(),
+      content.parts[0].text, await full.output.text()]
   `),
     ["out", "err", "eof", true, "running", "out", "outerr", "outerr"],
   );
 
   const server = yield* run(`
-    const p = await bash("printf ready; cat; exit 9", {stdin:{type:"interactive"}})
+    const p = await bash("printf ready; cat; exit 9", {stderr:"separate",stdin:{type:"interactive"}})
     const reader = p.content.reader()
     const startup = await reader.read()
     if (startup.parts[0].text !== "ready") throw Error("missing prompt")

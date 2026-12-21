@@ -34,8 +34,8 @@ const scenario = Effect.gen(function* () {
   const lost = yield* runtime.evaluate({
     code: `
     const p = await bash("cat", {stdin: {type:"interactive"}})
-    if ((await p.status()).status !== "running" || "output" in p) throw Error("expected pending")
-    text(p.output)
+    if ((await p.status()).status !== "running" || "missing" in p) throw Error("expected pending")
+    text(p.missing)
   `,
   });
   const failure = yield* runtime.result(lost);
@@ -56,16 +56,16 @@ const scenario = Effect.gen(function* () {
     yield* run(`
     const {id} = (await list()).find(x=>x.kind==="process")
     const p = execution(id)
-    const q = await bash("cat", {stdin: await p.stdout.snapshot()})
-    const r = await bash("cat", {stdin: q.stdout})
-    return [await p.combined.text(), await q.stdout.text(), await r.stdout.text()]
+    const q = await bash("cat", {stdin: await p.output.snapshot()})
+    const r = await bash("cat", {stdin: q.output})
+    return [await p.output.text(), await q.output.text(), await r.output.text()]
   `),
     ["hello", "hello", "hello"],
   );
 
   assert.deepEqual(
     yield* run(`
-    const p = await bash("printf a中b; printf err >&2; exit 9")
+    const p = await bash("printf a中b; printf err >&2; exit 9",{stderr:"separate"})
     const exit = await p.result()
     const r = p.stdout.textReader()
     const first = await r.read({maxBytes: 2})
@@ -79,7 +79,7 @@ const scenario = Effect.gen(function* () {
   const large = yield* runtime.evaluate({
     code: `
     const p = await bash("printf '%060000d' 0")
-    const output=await p.stdout.text()
+    const output=await p.output.text()
     text(output.length)
     return output
   `,
@@ -108,7 +108,7 @@ const scenario = Effect.gen(function* () {
     String(
       yield* run(`
     const p = await bash("printf x")
-    try { image(p.stdout) } catch (error) { return error.message }
+    try { image(p.output) } catch (error) { return error.message }
   `),
     ),
     /snapshot/,
@@ -120,7 +120,7 @@ const scenario = Effect.gen(function* () {
     const p = await bash("cat", {stdin:file(input)})
     await p.result()
     text("before")
-    image(await p.stdout.snapshot())
+    image(await p.output.snapshot())
     image(file(input))
     text("after")
     return p.id
@@ -182,7 +182,7 @@ const scenario = Effect.gen(function* () {
     code: `
     const child = await spawn({runtime:"quickjs",input,code:"return file(input)"})
     const link = await child.result()
-    return Number(await (await bash("wc -c",{stdin:link})).stdout.text())
+    return Number(await (await bash("wc -c",{stdin:link})).output.text())
   `,
   });
   assert.deepEqual(yield* runtime.result(size), {
@@ -197,7 +197,7 @@ const scenario = Effect.gen(function* () {
     const source = {type:"result", id:child.id}
     const size = await bash("wc -c", {stdin:source})
     image(source)
-    return Number(await size.stdout.text())
+    return Number(await size.output.text())
   `,
   });
   assert.deepEqual(yield* runtime.result(fromResult), {
@@ -230,7 +230,7 @@ const scenario = Effect.gen(function* () {
   const live = yield* runtime.evaluate({
     code: `
     const p = await bash("echo $$; exec cat", {stdin: {type:"interactive"}})
-    return Number(await (await bash("head -n 1", {stdin:p.stdout})).stdout.text())
+    return Number(await (await bash("head -n 1", {stdin:p.output})).output.text())
   `,
   });
   const result = yield* runtime.result(live);

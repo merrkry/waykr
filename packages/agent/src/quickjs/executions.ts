@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { collectBytes, decodeText } from "../execution/io.js";
+import type { Position } from "../execution/consumer.js";
 import { ByteSource } from "../execution/source.js";
 import { invalid } from "../input.js";
 import type { Host } from "../runtime.js";
@@ -7,7 +8,7 @@ import { ResultRead, WithBytes, binding, inlineBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
 import type { Program } from "./vm.js";
 
-export const ProcessOptions = Schema.Struct({
+const ProcessOptions = Schema.Struct({
   cwd: Schema.optionalKey(Schema.String),
   stdin: Schema.optionalKey(
     Schema.Union([
@@ -16,6 +17,10 @@ export const ProcessOptions = Schema.Struct({
       Schema.Struct({ type: Schema.Literal("interactive") }),
     ]),
   ),
+});
+export const BashOptions = Schema.Struct({
+  ...ProcessOptions.fields,
+  stderr: Schema.optionalKey(Schema.Literal("separate")),
 });
 const Process = Schema.Struct({
   runtime: Schema.Literal("process"),
@@ -36,11 +41,19 @@ export const ReadOptions = Schema.Struct({
   maxBytes: Schema.optionalKey(Schema.Natural),
 });
 const IdArgs = Schema.Tuple([Schema.Natural]);
-const Cursor = Schema.NullOr(Schema.String.check(Schema.isMaxLength(64)));
+const Cursor = Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)));
 
-function cursor(id: number, attachment: number | null, offset: number) {
-  return Buffer.from(id + ":" + (attachment ?? "") + ":" + offset).toString("base64url");
+function cursor(id: number, attachment: number | null, offset: Position) {
+  return Buffer.from(id + ":" + (attachment ?? "") + ":" + JSON.stringify(offset)).toString(
+    "base64url",
+  );
 }
+
+const decodePosition = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Union([Schema.Natural, Schema.Tuple([Schema.Natural, Schema.Natural, Schema.Boolean])]),
+  ),
+);
 
 export function executionBindings(
   host: Host,
@@ -96,17 +109,15 @@ export function managementBindings(host: Host): Bindings {
       Schema.Tuple([Schema.Natural, Schema.NullOr(Schema.Natural), Cursor, ReadOptions]),
       ([id, attachment, position, options]) =>
         Effect.gen(function* () {
-          const offset =
-            position === null
-              ? 0
-              : Number(Buffer.from(position, "base64url").toString().split(":")[2]);
-          if (
-            position !== null &&
-            (!Number.isSafeInteger(offset) ||
-              offset < 0 ||
-              cursor(id, attachment, offset) !== position)
-          ) {
-            return yield* invalid("Invalid content cursor for this execution");
+          let offset: Position = 0;
+          if (position !== null) {
+            const decoded = decodePosition(
+              Buffer.from(position, "base64url").toString().split(":")[2],
+            );
+            if (decoded._tag === "None" || cursor(id, attachment, decoded.value) !== position) {
+              return yield* invalid("Invalid content cursor for this execution");
+            }
+            offset = decoded.value;
           }
           if (
             options.maxBytes !== undefined &&

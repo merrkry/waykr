@@ -2,7 +2,7 @@ import { Schema } from "effect";
 
 const stream = {
   id: Schema.Natural,
-  stream: Schema.Literals(["stdout", "stderr", "combined"]),
+  stream: Schema.Literals(["stdout", "stderr", "output"]),
 };
 export const LiveOutput = Schema.Struct({ type: Schema.Literal("output"), ...stream });
 const Snapshot = Schema.Struct({

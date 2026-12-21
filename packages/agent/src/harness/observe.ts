@@ -184,6 +184,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
           status,
           continueWith: status === "running" || (!eof && !readMore) ? resume : undefined,
           chunk: chunk || undefined,
+          stream: part?.type === "text" ? part.stream : undefined,
           omittedBytes: omittedBytes || undefined,
           lossy,
           eof,
