@@ -1,5 +1,7 @@
 import { Effect } from "effect";
-import { interrupt, outputCredits, releaseCredit } from "./protocol.js";
+import { makeResources, replyWindow } from "../resources.js";
+import type { Resources } from "../resources.js";
+import { interrupt, outputCredits, releaseCredit, vmMemoryLimit } from "./protocol.js";
 import type { HostCommand, OwnedReply, WorkerMessage } from "./protocol.js";
 import { defaults, RunQueue } from "./scheduler.js";
 import type { PoolOptions, PoolPriority } from "./scheduler.js";
@@ -19,6 +21,8 @@ type Receive = (message: ExecutionMessage) => void;
 
 export interface ExecutionHandle {
   reply(this: void, reply: Reply): void;
+  // A read-only binding can retry after draining instead of retaining a copy.
+  tryResult(this: void, size: number, read: () => Reply): Effect.Effect<void> | undefined;
   ack(this: void, turnId: number): void;
   onSuspended(this: void): void;
   cancel(this: void): Promise<void>;
@@ -36,6 +40,10 @@ interface Execution {
     | { kind: "parked"; parked: ParkedVm }
     | { kind: "done" };
   replies: Array<OwnedReply>;
+  queuedBytes: number;
+  sentBytes: number;
+  snapshotBytes: number;
+  releaseVm: (() => void) | undefined;
   // The consumer must process all preceding calls and output before resuming.
   acknowledged: boolean;
   cancelling?: { done: PromiseWithResolvers<void>; timer: ReturnType<typeof setTimeout> };
@@ -57,7 +65,10 @@ function failure(message: string, turnId = 0): ExecutionMessage {
   return { type: "failure", turnId, message };
 }
 
-export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: PoolOptions = {}) {
+export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
+  options: PoolOptions = {},
+  resources: Resources = makeResources(),
+) {
   const config = { ...defaults, ...options };
   const slots = new Set<Slot>();
   const executions = new Set<Execution>();
@@ -77,12 +88,31 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     }
   }
 
+  function window(exec: Execution) {
+    return exec.priority === "management" ? resources.managementReplies : resources.normalReplies;
+  }
+
+  function enqueue(exec: Execution, work: Work) {
+    const bytes =
+      work.type === "start" ? (work.program.memoryLimit ?? vmMemoryLimit) : work.parked.memoryLimit;
+    exec.state = { kind: "queued", work };
+    exec.releaseVm = resources.requestVm(bytes, exec.priority === "management", () => {
+      if (!closing) {
+        queue.add(exec, performance.now());
+        schedule();
+      }
+    });
+  }
+
   function finish(exec: Execution, message?: ExecutionMessage) {
     if (!executions.delete(exec)) {
       return;
     }
     exec.state = { kind: "done" };
     exec.replies.length = 0;
+    exec.releaseVm?.();
+    resources.releaseSnapshot(exec.snapshotBytes);
+    window(exec).release(exec.queuedBytes + exec.sentBytes);
     if (exec.cancelling) {
       clearTimeout(exec.cancelling.timer);
       exec.cancelling.done.resolve();
@@ -195,7 +225,12 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
     } else {
       const replies = exec.replies;
       exec.replies = [];
+      exec.sentBytes = exec.queuedBytes;
+      exec.queuedBytes = 0;
       post(slot, { ...work, turnId, replies });
+      // Keep the parked image charged while a restore is waiting for a worker.
+      resources.releaseSnapshot(exec.snapshotBytes);
+      exec.snapshotBytes = 0;
     }
   }
 
@@ -204,8 +239,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       return;
     }
     if (exec.state.kind === "parked") {
-      exec.state = { kind: "queued", work: { type: "restore", parked: exec.state.parked } };
-      queue.add(exec, performance.now());
+      enqueue(exec, { type: "restore", parked: exec.state.parked });
     }
     schedule();
   }
@@ -239,6 +273,14 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
             if (exec.cancelling) {
               finish(exec);
             } else {
+              const bytes = message.parked.snapshot.memory.byteLength;
+              if (!resources.reserveSnapshot(bytes)) {
+                finish(exec, failure("Host snapshot budget exceeded"));
+                return;
+              }
+              exec.snapshotBytes = bytes;
+              exec.releaseVm?.();
+              exec.releaseVm = undefined;
               exec.state = { kind: "parked", parked: message.parked };
               resume(exec);
             }
@@ -270,6 +312,9 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
           drop(slot, exec);
         } else {
           slot.phase = { kind: "holding", exec, since: performance.now() };
+          const sent = exec.sentBytes;
+          exec.sentBytes = 0;
+          window(exec).release(sent);
           schedule();
           exec.receive(message);
         }
@@ -335,6 +380,14 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
       if (phase.kind === "holding") {
         const { exec, since } = phase;
         const ready = exec.acknowledged && exec.replies.length > 0;
+        // The reserved management VM must remain usable with a full
+        // snapshot budget. Its execution already has a short deadline.
+        if (exec.priority === "management" && slot.turnId !== lastTurn) {
+          if (ready) {
+            turn(slot, exec, { type: "deliver" }, now);
+          }
+          continue;
+        }
         const decision =
           slot.turnId === lastTurn
             ? { action: "evict" as const }
@@ -343,6 +396,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
                 quantumStart: slot.quantumStart,
                 ready,
                 needed: needed > 0,
+                vmPressure: resources.hasVmWaiters(),
               });
         if (decision.action === "deliver") {
           turn(slot, exec, { type: "deliver" }, now);
@@ -400,19 +454,51 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
   }
 
   function handle(exec: Execution): ExecutionHandle {
+    const budget = window(exec);
+    const limit = Math.min(replyWindow, budget.limit);
+    function fail(error: unknown) {
+      void cancel(exec);
+      exec.receive(failure(String(error)));
+    }
+    function offer(size: number, read: () => Reply, retry: boolean) {
+      if (exec.state.kind === "done" || exec.cancelling) {
+        return;
+      }
+      if (size > limit) {
+        fail("QuickJS reply exceeds the byte limit");
+        return;
+      }
+      if (size > limit - exec.queuedBytes - exec.sentBytes || !budget.reserve(size)) {
+        if (retry) {
+          return budget.drain();
+        }
+        // Never repeat a side effect or queue a second, unaccounted copy.
+        fail("QuickJS reply budget exhausted");
+        return;
+      }
+      exec.queuedBytes += size;
+      try {
+        exec.replies.push(captureReply(read()));
+        resume(exec);
+      } catch (error) {
+        fail(error);
+      }
+    }
     return {
+      tryResult: (size, read) => offer(size, read, true),
       reply(reply) {
         if (exec.state.kind === "done" || exec.cancelling) {
           return;
         }
         try {
-          exec.replies.push(captureReply(reply));
+          const size =
+            "error" in reply
+              ? Buffer.byteLength(JSON.stringify(reply))
+              : Buffer.byteLength(JSON.stringify(reply.value)) + (reply.bytes?.byteLength ?? 0);
+          offer(size, () => reply, false);
         } catch (error) {
-          void cancel(exec);
-          exec.receive(failure(String(error)));
-          return;
+          fail(error);
         }
-        resume(exec);
       },
       ack(turnId) {
         if (exec.state.kind === "attached") {
@@ -447,15 +533,23 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (options: 
         receive,
         state: { kind: "queued", work },
         replies: [],
+        queuedBytes: 0,
+        sentBytes: 0,
+        snapshotBytes: 0,
+        releaseVm: undefined,
         acknowledged: false,
       };
+      const start = work;
       work = undefined;
       executions.add(exec);
       if (closing) {
         finish(exec, failure(closedMessage));
       } else {
-        queue.add(exec, performance.now());
-        schedule();
+        try {
+          enqueue(exec, start);
+        } catch (error) {
+          finish(exec, failure(String(error)));
+        }
       }
       return handle(exec);
     };

@@ -163,6 +163,7 @@ async function shared() {
   await using first = await connect({ socket, configPath, dataDir });
   await using second = await connect({ socket });
   assert.equal(first.status.pid, pid);
+  assert.deepEqual(first.status.resourceUsage, embedded.resourceUsage());
   assert.equal(first.status.dataDir, dataDir);
   assert.equal(first.status.configPath, configPath);
   assert.deepEqual(JSON.parse(invoke(["status", ...flags], true)), first.status);

@@ -8,6 +8,7 @@ for (const scenario of [
   "process",
   "quickjs",
   "pool",
+  "resources",
   "composition",
   "updates",
   "content",

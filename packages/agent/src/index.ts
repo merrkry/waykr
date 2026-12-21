@@ -22,6 +22,7 @@ export type {
 export * from "./auth.js";
 export type { Discovery } from "./context.js";
 export type { PathOptions } from "./config.js";
+export type { HostLimits } from "./resources.js";
 export type { HostOptions, SessionOptions } from "./host.js";
 export type { McpServer } from "./mcp/client.js";
 

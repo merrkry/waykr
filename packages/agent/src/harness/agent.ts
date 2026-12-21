@@ -6,6 +6,7 @@ import { Deferred, Effect, Predicate } from "effect";
 import { summary as mcpSummary } from "../mcp/discovery.js";
 import { makeRegistry } from "../mcp/registry.js";
 import type { McpServer } from "../mcp/client.js";
+import type { Resources } from "../resources.js";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
 import { discoveryGuide } from "../quickjs/api.js";
@@ -34,6 +35,7 @@ export interface AgentConfig extends Provider {
 }
 
 export interface HarnessOptions extends AgentConfig {
+  resources?: Resources | undefined;
   store: SessionStore;
   session: Session;
   environment: Environment;
@@ -57,6 +59,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   const runtime = yield* makeRuntime({
     mcp,
     generation: session.generation,
+    resources: options.resources,
     environment,
     limits: options.limits,
     publish(event) {

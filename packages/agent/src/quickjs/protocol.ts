@@ -3,6 +3,7 @@ import type { Call, ParkedVm, Program, Reply } from "./vm.js";
 
 export type OwnedReply = Reply<Uint8Array<ArrayBuffer>>;
 
+export const vmMemoryLimit = 256 * 1024 * 1024;
 export const notificationBytes = 32 * 1024;
 export const outputCredits = 16;
 

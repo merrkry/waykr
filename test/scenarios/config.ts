@@ -8,6 +8,7 @@ import {
   getSystemMessageText,
 } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/pi-ai";
+import { response } from "./response.js";
 import { openLocalHost } from "#agent/host.js";
 import { configSchema, openHost, userPaths } from "waykr";
 
@@ -41,6 +42,9 @@ for (const [input, field] of [
   ['{"version":1,"auth":{"type":"chatgpt","token":"private-value"}}', /auth.*token/],
   ['{"version":1,"auth":{"type":"chatgpt","account":0}}', /auth.*account/],
   ['{"version":1,"auth":{"type":"api-key","account":1}}', /auth.*account/],
+  ['{"version":1,"hostLimits":{"activeVmBytes":1024}}', /hostLimits.*activeVmBytes/],
+  ['{"version":1,"hostLimits":{"replyBytes":0}}', /hostLimits.*replyBytes/],
+  ['{"version":1,"hostLimits":{"unknown":4}}', /hostLimits.*unknown/],
   ['{"version":2}', /version/],
   ['{"version":1,\n}', /line 2, column 1/],
   ['{"version":1,"discovery":{"skills":"private-value"}}', /discovery.*skills/],
@@ -101,6 +105,39 @@ assert.equal(next.model, "two");
 assert.match(next.text, /Skill from config/);
 assert.doesNotMatch(next.text, /Guidance from config/);
 assert.ok((await stat(join(dataDir, "history.db"))).isFile());
+
+// Both a detached session and a newly opened session charge the same host.
+await writeFile(
+  configPath,
+  JSON.stringify({
+    version: 1,
+    model: { provider: "openai", id: "gpt-5.2" },
+    hostLimits: { historyBytes: 4, resultBytes: 1 },
+  }),
+);
+await using bounded = await openHost({ configPath, hostLimits: { resultBytes: 4 } });
+const empty = bounded.resourceUsage();
+async function runTool() {
+  let calls = 0;
+  const agent = await bounded.createSession({
+    limits: { historyBytes: 1024, resultBytes: 1024 },
+    inference: {
+      apiKey: "test",
+      fetch: async () => response(++calls === 1 ? 'text("test");return 1234' : undefined),
+    },
+  });
+  assert.equal((await agent.run("one")).reason, "completed");
+  assert.equal(calls, 2);
+  assert.deepEqual(bounded.resourceUsage(), { ...empty, historyBytes: 4, resultBytes: 4 });
+  return agent;
+}
+const original = await runTool();
+await original.detach();
+const other = await runTool();
+await other.close();
+assert.deepEqual(bounded.resourceUsage(), empty);
+await (await bounded.attachSession(original.sessionId)).close();
+assert.deepEqual(bounded.resourceUsage(), empty);
 
 process.env.XDG_CONFIG_HOME = "relative";
 process.env.XDG_DATA_HOME = "";

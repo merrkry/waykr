@@ -64,6 +64,7 @@ export const serve = Effect.fn("serve")(function* (
         pid: process.pid,
         ...paths,
         configuredDiscovery: host.configuredDiscovery,
+        resourceUsage: host.resourceUsage(),
       }),
     listSessions: ({ protocol: _, ...options }) => request(() => host.listSessions(options)),
     createSession: ({ cwd, settings, onDisconnect }, { client }) =>

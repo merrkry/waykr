@@ -29,6 +29,19 @@ const status = Schema.Struct({
   dataDir: Schema.String,
   configPath: Schema.optionalKey(Schema.String),
   configuredDiscovery: sessionDefaults.discovery,
+  // Optional for servers that predate usage reporting. A snapshot at hello.
+  resourceUsage: Schema.optionalKey(
+    Schema.Struct({
+      running: Schema.Int,
+      managing: Schema.Boolean,
+      waitingVMs: Schema.Int,
+      activeVmBytes: Schema.Int,
+      snapshotBytes: Schema.Int,
+      replyBytes: Schema.Int,
+      historyBytes: Schema.Int,
+      resultBytes: Schema.Int,
+    }),
+  ),
 });
 
 export const SessionSettings = Schema.Struct({
