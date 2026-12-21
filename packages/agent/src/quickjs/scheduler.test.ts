@@ -70,3 +70,11 @@ it("bounds hot replies by a shared quantum and parks only when the grace expires
     queue.resident(160, { since: 110, quantumStart: 100, ready: false, needed: false }).action,
   ).toBe("evict");
 });
+
+it("yields a hot VM to a host waiter even when no local worker is needed", () => {
+  const queue = backlog(0);
+  const vm = { since: 105, quantumStart: 100, needed: false, ready: true };
+  expect(queue.resident(108, vm).action).toBe("deliver");
+  expect(queue.resident(107, { ...vm, vmPressure: true }).action).toBe("deliver");
+  expect(queue.resident(108, { ...vm, vmPressure: true }).action).toBe("evict");
+});

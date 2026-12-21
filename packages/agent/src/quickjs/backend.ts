@@ -24,22 +24,39 @@ export class WithBytes {
   ) {}
 }
 
+// Only a stored execution result can be looked up again after backpressure.
+// Other bindings may have side effects or return mutable buffers.
+export class ResultRead {
+  constructor(
+    readonly bytes: number,
+    readonly read: () => Schema.Json | WithBytes,
+  ) {}
+}
+
+type Response = Schema.Json | WithBytes | ResultRead;
 export type Bindings = Readonly<
-  Record<string, (args: Array<Schema.Json>) => Effect.Effect<Schema.Json | WithBytes, Error>>
+  Record<string, (args: Array<Schema.Json>) => Effect.Effect<Response, Error>>
 >;
 
 export function binding<A>(
   schema: Schema.Decoder<A>,
-  handler: (args: A) => Effect.Effect<Schema.Json | WithBytes, Error>,
+  handler: (args: A) => Effect.Effect<Response, Error>,
 ) {
   const decode = Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" });
   return (args: Array<Schema.Json>) => Effect.flatMap(decode(args), handler);
 }
 
+function replyFor(id: number, value: Schema.Json | WithBytes): Reply {
+  // oxlint-disable-next-line @nkzw/no-instanceof -- Plain JSON objects can have the same fields.
+  return value instanceof WithBytes
+    ? { id, value: value.metadata, bytes: value.data }
+    : { id, value };
+}
+
 const invoke = Effect.fnUntraced(function* (
   bindings: Bindings,
   { id, name, args }: Call,
-): Effect.fn.Return<Reply> {
+): Effect.fn.Return<Reply | ResultRead> {
   const binding = bindings[name];
   if (!binding || !Object.hasOwn(bindings, name)) {
     return { id, error: "Unknown host function" };
@@ -47,10 +64,8 @@ const invoke = Effect.fnUntraced(function* (
   const exit = yield* Effect.exit(Effect.suspend(() => binding(args)));
   if (Exit.isSuccess(exit)) {
     const value = exit.value;
-    // oxlint-disable-next-line @nkzw/no-instanceof -- Plain JSON objects can have the same fields.
-    return value instanceof WithBytes
-      ? { id, value: value.metadata, bytes: value.data }
-      : { id, value };
+    // oxlint-disable-next-line @nkzw/no-instanceof -- A guest value cannot supply the private read operation.
+    return value instanceof ResultRead ? value : replyFor(id, value);
   }
   const error = Cause.squash(exit.cause);
   if (!(error instanceof Error)) {
@@ -65,6 +80,22 @@ const invoke = Effect.fnUntraced(function* (
   }
   return { id, name: error.name, error: error.message || error.name, details };
 });
+
+function respond(bindings: Bindings, request: Call, handle: ExecutionHandle): Effect.Effect<void> {
+  return Effect.flatMap(invoke(bindings, request), (reply) => {
+    // oxlint-disable-next-line @nkzw/no-instanceof -- Only the internal result binding supports deferred reads.
+    if (reply instanceof ResultRead) {
+      const wait = handle.tryResult(reply.bytes, () => replyFor(request.id, reply.read()));
+      if (wait) {
+        // Retry by id. Do not retain the stored payload across a wait or bypass eviction.
+        return Effect.andThen(wait, () => respond(bindings, request, handle));
+      }
+    } else {
+      handle.reply(reply);
+    }
+    return Effect.void;
+  });
+}
 
 const cancelExecution = (execution: ExecutionHandle) => Effect.promise(() => execution.cancel());
 
@@ -122,7 +153,7 @@ const runProgram = Effect.fnUntraced(function* (
       }
       case "call":
         // Calls live only as long as this VM. Executions they submit belong to the supervisor.
-        yield* Effect.forkScoped(Effect.map(invoke(bindings, message.request), handle.reply));
+        yield* Effect.forkScoped(respond(bindings, message.request, handle));
         break;
     }
   }

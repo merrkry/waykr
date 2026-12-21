@@ -3,7 +3,8 @@ import type { Fiber } from "effect";
 import { makeAttachments, AttachmentExpired } from "./attachments.js";
 import type { Part } from "./attachments.js";
 import type { RetainedSource } from "./source.js";
-import { makeAdmission } from "./admission.js";
+import { makeResources } from "../resources.js";
+import { CapacityExceeded, ManagementBusy, makeAdmission } from "./admission.js";
 import type { Admission, CapacityPressure } from "./admission.js";
 import { readContent } from "./consumer.js";
 import type { Output, ReadOptions } from "./consumer.js";
@@ -83,6 +84,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
   options: Limits = {},
   onPressure: (event: CapacityPressure) => void = () => {},
   generation = 0,
+  resources = makeResources(),
 ) =>
   Effect.gen(function* () {
     const limits = { ...defaults, ...options };
@@ -92,12 +94,14 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
     }
 
+    limits.historyBytes = Math.min(limits.historyBytes, resources.history.limit);
+    limits.resultBytes = Math.min(limits.resultBytes, resources.results.limit);
     const scope = yield* Scope.fork(yield* Effect.scope);
-    const open = makeHistory(limits.historyBytes);
+    const open = makeHistory(limits.historyBytes, resources.history);
     const entries = new Map<number, Entry<B>>();
     // Both queues are ordered by completion. Looking up a result never extends its lifetime.
     const completed = new Set<number>();
-    const results = new Map<number, StoredResult>();
+    const results = new Map<number, { stored: StoredResult; release: () => void }>();
     let resultBytes = 0;
     // A replayed conversation can contain numeric handles from prior supervisors.
     const range = 2 ** 26;
@@ -111,9 +115,10 @@ export const makeSupervisor = <B extends Execution = Execution>(
     const closed = () => scope.state._tag === "Closed";
 
     function dropResult(id: number) {
-      const stored = results.get(id);
-      if (stored) {
-        resultBytes -= stored.size;
+      const retained = results.get(id);
+      if (retained) {
+        retained.release();
+        resultBytes -= retained.stored.size;
         results.delete(id);
       }
     }
@@ -158,6 +163,11 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return yield* new UnknownExecution({ id });
     });
 
+    function releaseSlot(mode: Admission) {
+      resources.release(mode === "management");
+      slots.release(mode);
+    }
+
     function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, mode: Admission) {
       if (entry.state.status !== "running") {
         return;
@@ -166,7 +176,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       // Closing a channel can immediately resume a waiting consumer. Publish
       // the terminal state and result before waking it.
       const closeChannels = () => {
-        slots.release(mode);
+        releaseSlot(mode);
         for (const channel of entry.channels) {
           channel.end();
         }
@@ -188,7 +198,8 @@ export const makeSupervisor = <B extends Execution = Execution>(
       while (resultBytes + stored.size > limits.resultBytes) {
         dropResult(Iterable.headUnsafe(results.keys()));
       }
-      results.set(entry.id, stored);
+      const release = resources.results.retain(stored.size, () => dropResult(entry.id));
+      results.set(entry.id, { stored, release });
       resultBytes += stored.size;
       closeChannels();
       // Existing waiters receive this copy even if the registry evicts it before they resume.
@@ -217,12 +228,17 @@ export const makeSupervisor = <B extends Execution = Execution>(
         return yield* new SupervisorClosed();
       }
       yield* slots.acquire(mode);
-      if (closed()) {
+      // Do not wait on another session while holding a local slot.
+      if (!resources.acquire(mode === "management")) {
         slots.release(mode);
+        return yield* mode === "management" ? new ManagementBusy() : new CapacityExceeded();
+      }
+      if (closed()) {
+        releaseSlot(mode);
         return yield* new SupervisorClosed();
       }
       if (nextId > lastId) {
-        slots.release(mode);
+        releaseSlot(mode);
         return yield* new Cause.IllegalArgumentError("Execution ID range exhausted");
       }
       const id = nextId++;
@@ -240,7 +256,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
         for (const channel of channels) {
           channel.dispose();
         }
-        slots.release(mode);
+        releaseSlot(mode);
         return yield* Effect.failCause(prepared.cause);
       }
       const { execution, run, onSettled } = prepared.value;
@@ -254,7 +270,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
           for (const channel of channels) {
             channel.dispose();
           }
-          slots.release(mode);
+          releaseSlot(mode);
           onSettled?.();
         });
         return yield* new SupervisorClosed();
@@ -407,19 +423,19 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
     });
 
-    const result = Effect.fnUntraced(function* (id: number) {
+    const storedResult = Effect.fnUntraced(function* (id: number) {
       const { state } = yield* lookup(id);
       if (state.status === "running") {
-        return (yield* Deferred.await(state.done)).read();
+        return yield* Deferred.await(state.done);
       }
       if (state.error) {
         return yield* state.error;
       }
-      const stored = results.get(id);
-      if (!stored) {
+      const retained = results.get(id);
+      if (!retained) {
         return yield* new ResultExpired({ id });
       }
-      return stored.read();
+      return retained.stored;
     });
 
     const cancel = Effect.fnUntraced(function* (id: number) {
@@ -444,7 +460,8 @@ export const makeSupervisor = <B extends Execution = Execution>(
       content,
       retain,
       readAttachment,
-      result,
+      storedResult,
+      result: (id: number) => Effect.map(storedResult(id), (stored) => stored.read()),
       cancel,
       release,
       shutdown,

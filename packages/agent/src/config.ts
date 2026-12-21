@@ -2,6 +2,7 @@ import { sessionDefaults } from "@waykr/client/contract";
 import { Effect, FileSystem, Path, Result, Schema, SchemaIssue } from "effect";
 import { Jsonc } from "effect/encoding";
 import { UserDirectories } from "effect/persistence";
+import { HostLimits } from "./resources.js";
 import { invalid } from "./input.js";
 
 export interface PathOptions {
@@ -14,6 +15,7 @@ export interface PathOptions {
 export const Config = Schema.Struct({
   version: Schema.Literal(1),
   ...sessionDefaults,
+  hostLimits: Schema.optionalKey(HostLimits),
 });
 const decode = Schema.decodeUnknownEffect(Config, { onExcessProperty: "error" });
 const format = SchemaIssue.makeFormatterStandardSchemaV1();

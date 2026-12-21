@@ -15,6 +15,8 @@ import { binding, quickjs } from "./quickjs/backend.js";
 import type { QuickJSExecution, Bindings } from "./quickjs/backend.js";
 import { makeQuickJSPool } from "./quickjs/pool.js";
 import { executionBindings, managementBindings } from "./quickjs/executions.js";
+import { makeResources } from "./resources.js";
+import type { Resources } from "./resources.js";
 import type { Program } from "./quickjs/vm.js";
 
 export type RuntimeEvent = CapacityPressure | { type: "notification"; id: number; message: string };
@@ -25,11 +27,13 @@ const makeHost = Effect.fnUntraced(function* (
   limits: Limits,
   publish: Publish,
   generation: number,
+  resources: Resources,
 ) {
   const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(
     limits,
     publish,
     generation,
+    resources,
   );
   const spawn = Effect.fnUntraced(function* (
     command: Command,
@@ -103,6 +107,7 @@ export interface RuntimeOptions {
   environment: Environment;
   limits?: Limits | undefined;
   publish?: Publish;
+  resources?: Resources | undefined;
 }
 
 export const makeRuntime = Effect.fn("makeRuntime")(function* ({
@@ -110,11 +115,12 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   limits = {},
   mcp,
   generation = 0,
+  resources = makeResources(),
   publish = () => {},
 }: RuntimeOptions) {
   // Register pool shutdown before supervisor so scope close stops executions first.
-  const pool = yield* makeQuickJSPool();
-  const host = yield* makeHost(environment, limits, publish, generation);
+  const pool = yield* makeQuickJSPool({}, resources);
+  const host = yield* makeHost(environment, limits, publish, generation, resources);
   const catalog = mcp && catalogBindings(mcp);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 

@@ -17,6 +17,7 @@ interface Resident {
   quantumStart: number;
   ready: boolean;
   needed: boolean;
+  vmPressure?: boolean;
 }
 
 export class RunQueue<T extends { readonly priority: PoolPriority }> {
@@ -70,16 +71,16 @@ export class RunQueue<T extends { readonly priority: PoolPriority }> {
 
   // A ready reply can keep its VM hot until a waiter needs the worker.
   // A new turn must never restart the same VM's quantum.
-  resident(now: number, { since, quantumStart, ready, needed }: Resident) {
+  resident(now: number, { since, quantumStart, ready, needed, vmPressure }: Resident) {
     const { parkDelayMs, quantumMs, queuedHoldMs } = this.config;
     const quantumEnd = quantumStart + quantumMs;
     if (ready) {
-      return this.urgent || (this.size && now >= quantumEnd)
+      return this.urgent || ((this.size || vmPressure) && now >= quantumEnd)
         ? { action: "evict" as const }
         : { action: "deliver" as const };
     }
     const idle = since + parkDelayMs;
-    const wakeAt = needed ? Math.min(idle, since + queuedHoldMs, quantumEnd) : idle;
+    const wakeAt = needed || vmPressure ? Math.min(idle, since + queuedHoldMs, quantumEnd) : idle;
     return wakeAt <= now ? { action: "evict" as const } : { action: "hold" as const, wakeAt };
   }
 

@@ -21,12 +21,16 @@ import type { AttachmentOptions, DetachedOptions } from "./session/handles.js";
 import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
+import { makeResources } from "./resources.js";
+import type { HostLimits } from "./resources.js";
 import { platform } from "./platform.js";
 import { prepareProvider } from "./providers.js";
 import { openSessionStore } from "./session/store.js";
 
 export interface HostOptions extends PathOptions {
   detached?: DetachedOptions;
+  /** Shared execution budgets. Supplied fields override the JSONC file. */
+  hostLimits?: HostLimits;
 }
 
 export interface SessionOptions
@@ -43,8 +47,13 @@ export interface SessionOptions
   processEnv?: Readonly<Record<string, string>>;
 }
 
-const makeHost = Effect.fn("makeHost")(function* ({ dataDir, configPath }: HostOptions) {
+const makeHost = Effect.fn("makeHost")(function* ({
+  dataDir,
+  configPath,
+  hostLimits,
+}: HostOptions) {
   const config = configPath === undefined ? undefined : yield* readConfig(configPath);
+  const resources = makeResources({ ...config?.hostLimits, ...hostLimits });
   let database: string | undefined;
   let directory: string | undefined;
   if (dataDir !== undefined) {
@@ -59,7 +68,7 @@ const makeHost = Effect.fn("makeHost")(function* ({ dataDir, configPath }: HostO
   }
   const store = yield* openSessionStore(database);
   const scope = yield* Effect.scope;
-  return { store, scope, config, directory };
+  return { store, scope, config, directory, resources };
 });
 
 const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>("waykr/Host");
@@ -73,7 +82,7 @@ export async function openLocalHost(
   const runtime = ManagedRuntime.make(
     Layer.effect(HostService, makeHost(options)).pipe(Layer.provideMerge(platform)),
   );
-  const { store, scope, config, directory } = await runtime
+  const { store, scope, config, directory, resources } = await runtime
     .runPromise(HostService)
     .catch(async (error: unknown) => {
       await runtime.dispose();
@@ -108,6 +117,7 @@ export async function openLocalHost(
           const { session, cwd } = yield* store.acquire(id, settings.cwd);
           const agent = yield* makeLocalAgent({
             ...settings,
+            resources,
             cwd,
             processEnv,
             discovery: {
@@ -149,6 +159,8 @@ export async function openLocalHost(
     return handles.open({ reserveDetach }, () => build(settings, id));
   }
   return {
+    /** Logical reservations and retained bytes across all sessions, including detached work. */
+    resourceUsage: resources.usage,
     /** Explicit configuration values, before applying entry point defaults. */
     configuredDiscovery: Object.freeze({ ...config?.discovery }),
     listSessions: (options: ListSessionsOptions = {}) =>

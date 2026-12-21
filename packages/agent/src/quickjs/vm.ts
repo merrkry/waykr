@@ -3,10 +3,10 @@ import { constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from
 import type { Schema } from "effect";
 import { MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
 import type { JSValueHandle, Snapshot } from "quickjs-wasi";
+import { vmMemoryLimit } from "./protocol.js";
 import { parseJson } from "../json.js";
 import { bootstrap } from "./prelude.js";
 
-const defaultMemoryLimit = 256 * 1024 * 1024;
 const maxPendingCalls = 64;
 const maxPendingArgBytes = 16 * 1024 * 1024;
 
@@ -301,7 +301,7 @@ export async function openVm(
 ): Promise<VmSession> {
   const parked = "parked" in source ? source.parked : undefined;
   const memoryLimit =
-    ("program" in source ? source.program : source.parked).memoryLimit ?? defaultMemoryLimit;
+    ("program" in source ? source.program : source.parked).memoryLimit ?? vmMemoryLimit;
   const options = {
     wasm,
     memoryLimit,

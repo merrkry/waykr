@@ -3,7 +3,7 @@ import { collectBytes } from "../execution/io.js";
 import { ByteSource } from "../execution/source.js";
 import { invalid } from "../input.js";
 import type { Host } from "../runtime.js";
-import { WithBytes, binding, inlineBytes } from "./backend.js";
+import { ResultRead, WithBytes, binding, inlineBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
 import type { Program } from "./vm.js";
 
@@ -74,19 +74,25 @@ export function executionBindings(
 export function managementBindings(host: Host): Bindings {
   return {
     "execution.outcome": binding(IdArgs, ([id]) =>
-      Effect.map(host.result(id), (result) => {
-        if (result.status === "cancelled") {
-          return result;
-        }
-        const payload = result.status === "failed" ? result.error : result.value;
-        const metadata = { status: result.status };
-        if (payload.type === "execution") {
-          return { ...metadata, executionId: payload.value };
-        }
-        return payload.type === "bytes"
-          ? new WithBytes(metadata, payload.value)
-          : { ...metadata, data: payload.value };
-      }),
+      Effect.map(
+        host.storedResult(id),
+        (stored) =>
+          // Reserve room for the status and the data or executionId envelope.
+          new ResultRead(stored.size + 64, () => {
+            const result = stored.read();
+            if (result.status === "cancelled") {
+              return result;
+            }
+            const payload = result.status === "failed" ? result.error : result.value;
+            const metadata = { status: result.status };
+            if (payload.type === "execution") {
+              return { ...metadata, executionId: payload.value };
+            }
+            return payload.type === "bytes"
+              ? new WithBytes(metadata, payload.value)
+              : { ...metadata, data: payload.value };
+          }),
+      ),
     ),
     "execution.status": binding(IdArgs, ([id]) => host.status(id)),
     "execution.content": binding(

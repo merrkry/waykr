@@ -1,6 +1,7 @@
 import { Array as Arr, Deferred, Effect, Iterable, Stream } from "effect";
 import type { Schema } from "effect";
 import { asInputError, invalid } from "../input.js";
+import type { Resources } from "../resources.js";
 import { parseJson } from "../json.js";
 
 interface Segment {
@@ -120,7 +121,7 @@ export function fixedOutput(blocks: Iterable<string | Schema.JsonObject>) {
 
 // Charge allocated pages, including partially filled ones, to a single supervisor.
 // A reader never pins a page. An overrun is an error, never a successful short read.
-export function makeHistory(capacity = 64 * 1024 * 1024) {
+export function makeHistory(capacity = 64 * 1024 * 1024, shared?: Resources["history"]) {
   if (!Number.isSafeInteger(capacity) || capacity <= 0) {
     throw new RangeError("Invalid history capacity");
   }
@@ -138,10 +139,12 @@ export function makeHistory(capacity = 64 * 1024 * 1024) {
     }
     function evict() {
       if (oldest.delete(evict)) {
+        release?.();
         allocated -= size;
         remove();
       }
     }
+    const release = shared?.retain(size, evict);
     oldest.add(evict);
     allocated += size;
     return evict;
