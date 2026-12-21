@@ -150,6 +150,9 @@ export const bootstrap = `((code, input, names, call, output) => {
         return new StreamReader((offset, options) => invoke("execution.read", this, offset, options, "text"), cursor)
       }
     }
+    class Output extends Readable {
+      async snapshot() { return new Readable(await invoke("execution.snapshot", this)) }
+    }
     class ReplySource extends Readable {
       get content() { return new Content(this.id, this.attachment) }
     }
@@ -179,9 +182,9 @@ export const bootstrap = `((code, input, names, call, output) => {
         handles.add(this)
         Object.freeze(this)
       }
-      get stdout() { return new Readable({ type: "output", id: this.id, stream: "stdout" }) }
-      get stderr() { return new Readable({ type: "output", id: this.id, stream: "stderr" }) }
-      get combined() { return new Readable({ type: "output", id: this.id, stream: "combined" }) }
+      get stdout() { return new Output({ type: "output", id: this.id, stream: "stdout" }) }
+      get stderr() { return new Output({ type: "output", id: this.id, stream: "stderr" }) }
+      get combined() { return new Output({ type: "output", id: this.id, stream: "combined" }) }
       get content() { return new Content(this.id) }
       status() { return invoke("execution.status", this.id) }
       async outcome() {
@@ -206,18 +209,18 @@ export const bootstrap = `((code, input, names, call, output) => {
     // A reference passed through JSON needs its methods restored explicitly.
     globalThis.byteSource = ref => {
       if (ref.type === "reply") return new ReplySource(ref)
-      if (ref.type === "output" || ref.type === "attachment") return new Readable(ref)
+      if (ref.type === "output") return new Output(ref)
+      if (ref.type === "snapshot" || ref.type === "attachment") return new Readable(ref)
       return new ByteSource(ref)
     }
     globalThis.execution = id => new Execution(id)
     if (bindings.includes("bash")) globalThis.bash = async (...args) => new Execution(await invoke("bash", ...args))
-    globalThis.snapshot = async ref => new Readable(await invoke("snapshot", ref))
     if (bindings.includes("execution.spawn")) globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
   }
 
   globalThis.image = source => {
-    if (source?.type === "output" && source.until === undefined)
-      throw new TypeError("Use image(await snapshot(stream)) for process output")
+    if (source?.type === "output")
+      throw new TypeError("Use image(await stream.snapshot()) for process output")
     output(encode(source), "image")
   }
   globalThis.notify = message => {

@@ -1,11 +1,17 @@
 import { Schema } from "effect";
 
-export const OutputSource = Schema.Struct({
-  type: Schema.Literal("output"),
+const stream = {
   id: Schema.Natural,
   stream: Schema.Literals(["stdout", "stderr", "combined"]),
-  until: Schema.optionalKey(Schema.Natural),
+};
+export const LiveOutput = Schema.Struct({ type: Schema.Literal("output"), ...stream });
+const Snapshot = Schema.Struct({
+  type: Schema.Literal("snapshot"),
+  ...stream,
+  until: Schema.Natural,
+  eof: Schema.Boolean,
 });
+const OutputSource = Schema.Union([LiveOutput, Snapshot]);
 export type OutputSource = typeof OutputSource.Type;
 const FileSource = Schema.Struct({ type: Schema.Literal("file"), path: Schema.String });
 const ResultSource = Schema.Struct({ type: Schema.Literal("result"), id: Schema.Natural });
@@ -25,9 +31,4 @@ export const ReadableSource = Schema.Union([OutputSource, RetainedSource]);
 export const ByteSource = Schema.Union([FileSource, ResultSource, ReadableSource]);
 export type ByteSource = typeof ByteSource.Type;
 
-export const ImageSource = Schema.Union([
-  FileSource,
-  ResultSource,
-  AttachmentSource,
-  Schema.Struct({ ...OutputSource.fields, until: Schema.Natural }),
-]);
+export const ImageSource = Schema.Union([FileSource, ResultSource, AttachmentSource, Snapshot]);

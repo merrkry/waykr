@@ -106,7 +106,7 @@ const scenario = Effect.gen(function* () {
     })
     const reader = p.combined.byteReader()
     const first = await reader.read()
-    const prefix = await snapshot(p.combined)
+    const prefix = await p.combined.snapshot()
     await write(p.id, "continue\\n")
     const second = await reader.read()
     const end = await reader.read({waitMs: 1000})
@@ -136,7 +136,7 @@ const scenario = Effect.gen(function* () {
     yield* run(
       `
     const job=execution(input.id)
-    const snapshotReader=(await snapshot(job.stdout)).byteReader()
+    const snapshotReader=(await job.stdout.snapshot()).byteReader()
     const liveReader=job.stdout.byteReader()
     const first = await snapshotReader.read()
     const copy = await liveReader.read()

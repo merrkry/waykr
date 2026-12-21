@@ -22,7 +22,7 @@ const scenario = Effect.gen(function* () {
     await write(p.id, "[1")
     const reader = p.content.reader()
     const first = await reader.read()
-    const prefix = await snapshot(p.stdout)
+    const prefix = await p.stdout.snapshot()
     const pending = p.stdout.json()
     const partial = await prefix.json().catch(e => e.name)
     await write(p.id, ",2]")
@@ -43,6 +43,49 @@ const scenario = Effect.gen(function* () {
   `),
     [3, [228, 184, 173], "中"],
   );
+
+  // Capture in the middle of a character, then resume on the live stream.
+  assert.deepEqual(
+    yield* run(String.raw`
+    const p = await bash("printf 'A\\344'; read -r line; printf '\\270\\255'; read -r line", {stdin:{type:"interactive"}})
+    const raw = p.stdout.byteReader()
+    while (raw.cursor < 2) await raw.read()
+    const cut = await p.stdout.snapshot()
+    const r = cut.textReader()
+    const first = await r.read()
+    const end = await r.read()
+    const live = p.stdout.textReader({cursor:r.cursor})
+    await write(p.id,"go\n")
+    const next = await live.read()
+    await close(p.id)
+    await p.result()
+    const final = await p.stdout.snapshot()
+    const saved = byteSource(JSON.parse(JSON.stringify(cut)))
+    const copy = await bash("cat",{stdin:cut})
+    return [cut.until,cut.eof,first.data,end.status,r.cursor,next.data,live.cursor,
+      await saved.text(),[...await copy.stdout.bytes()],final.eof,await final.text()]
+    `),
+    [2, false, "A", "eof", 1, "中", 4, "A", [65, 228], true, "A中"],
+  );
+
+  for (const byte of [228, 255]) {
+    assert.deepEqual(
+      yield* run(
+        String.raw`
+      const p=await bash("printf '\\"+input.toString(8)+"'; read -r line",{stdin:{type:"interactive"}})
+      await p.stdout.byteReader().read()
+      const cut=await p.stdout.snapshot()
+      await close(p.id)
+      await p.result()
+      const final=await p.stdout.snapshot()
+      const read=s=>Promise.all([s.text().catch(e=>e.name),s.textReader().read().then(v=>v.status,e=>e.name)])
+      return [await read(cut),await read(final)]
+    `,
+        byte,
+      ),
+      [byte === 228 ? ["", "eof"] : ["TypeError", "TypeError"], ["TypeError", "TypeError"]],
+    );
+  }
 
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();

@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { collectBytes } from "../execution/io.js";
+import { collectBytes, decodeText } from "../execution/io.js";
 import { ByteSource } from "../execution/source.js";
 import { invalid } from "../input.js";
 import type { Host } from "../runtime.js";
@@ -61,10 +61,7 @@ export function executionBindings(
           if (format === "bytes") {
             return new WithBytes({}, data);
           }
-          return yield* Effect.try({
-            try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data),
-            catch: () => new TypeError("Invalid UTF-8"),
-          });
+          return yield* decodeText(data, ref.type !== "snapshot" || ref.eof);
         }),
     ),
     ...managementBindings(host),

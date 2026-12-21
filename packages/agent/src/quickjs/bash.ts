@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { OutputSource, ReadableSource } from "../execution/source.js";
+import { LiveOutput, ReadableSource } from "../execution/source.js";
 import { binding, WithBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
 import { ReadOptions, ProcessOptions } from "./executions.js";
@@ -31,6 +31,6 @@ export function processBindings(sh: ReturnType<typeof processTools>): Bindings {
       Effect.as(sh.write(id, text), null),
     ),
     close: binding(Schema.Tuple([Schema.Natural]), ([id]) => Effect.as(sh.close(id), null)),
-    snapshot: binding(Schema.Tuple([OutputSource]), ([ref]) => sh.snapshot(ref)),
+    "execution.snapshot": binding(Schema.Tuple([LiveOutput]), ([ref]) => sh.snapshot(ref)),
   };
 }

@@ -54,12 +54,12 @@ const makeHost = Effect.fnUntraced(function* (
       );
     }
     const log = execution[ref.stream];
-    const { bytes, start } = log.info();
-    const until = ref.until ?? bytes;
+    const { bytes, start, eof } = log.info();
+    const until = ref.type === "snapshot" ? ref.until : bytes;
     if (!Number.isSafeInteger(until) || until < 0 || until > bytes) {
       return yield* invalid("Invalid snapshot");
     }
-    return { log, until, start };
+    return { log, until, start, eof };
   });
 
   const source = Effect.fnUntraced(function* (ref: ByteSource) {
@@ -93,7 +93,7 @@ const makeHost = Effect.fnUntraced(function* (
     if (start > 0 && until > 0) {
       return yield* new OutputExpired({ id: ref.id, offset: 0, start });
     }
-    return log.stream(ref.until);
+    return log.stream(ref.type === "snapshot" ? ref.until : undefined);
   });
 
   return { ...supervisor, spawn, output, source };
