@@ -79,9 +79,15 @@ A restored conversation can mention work from another supervisor. Check await li
 
 ## Work with a process
 
-For complete characters available so far from a default Bash job, use await (await p.output.snapshot()).text(). A snapshot fixes the byte range without waiting for EOF.
+For live UTF-8, keep one textReader() on p.output, p.stdout or p.stderr. Call r.read({waitMs: 0}) until pending or eof to get all complete characters available now. A partial character stays at r.cursor. Across exec calls, resume on the same stream with p.stdout.textReader({cursor}). Use byteReader() for exact bytes. Decoding byte chunks separately can corrupt split characters.
 
-For live UTF-8 from just stdout or stderr, keep a reader such as const r = p.stdout.textReader(). Use await r.read({waitMs: 1000}) for the next complete text or a pending or eof status. Save r.cursor to resume with p.stdout.textReader({cursor}). For exact bytes use p.stdout.byteReader().
+For a one-time view, use await (await p.output.snapshot()).text(). If you need both a snapshot and more text later, resume from the snapshot reader's cursor. Never use snap.until as a text cursor because it includes incomplete bytes.
+
+    const snap = await p.stdout.snapshot()
+    const r = snap.textReader()
+    let initial = ""
+    for await (const chunk of r) initial += chunk
+    const live = p.stdout.textReader({cursor: r.cursor})
 
 For incremental display of both streams (tagged by stream in separate mode, with no cross-stream ordering guarantee), keep a reader from job.content.reader(). Each reader starts at the beginning unless you pass a saved cursor. Reading in code leaves the model’s position unchanged. Check omittedBytes for expired output and eof for the end of the stream. A process can close its streams before it exits.
 
@@ -96,14 +102,15 @@ To run Python without a shell, choose the interpreter in executable (for example
 
     return spawn({runtime: "process", executable: "python3", args: ["-"], stdin: "print(2 + 2)"})
 
-For interactive input, start the process with stdin open. Read live output before sending EOF.
+For interactive input, read before and after writing with the same reader. If a later read fails, a completed write still took effect. Retry the read without resending input.
 
     const p = await spawn({runtime: "process", executable: "cat", stdin: {type: "interactive"}})
+    const r = p.stdout.textReader()
+    const before = await r.read({waitMs: 0})
     await write(p.id, "hello\n")
-    const reader = p.content.reader()
-    const update = await reader.read({waitMs: 1000})
+    const after = await r.read({waitMs: 1000})
     await close(p.id)
-    return {update, status: await p.result()}`;
+    return {before, after, status: await p.result()}`;
 
 export function execDescription(raw: boolean) {
   const input = raw

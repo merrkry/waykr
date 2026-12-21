@@ -168,14 +168,14 @@ interface Reader<T> extends AsyncIterable<T> {
 }
 interface Snapshot extends Readable {
   readonly type: "snapshot"
-  readonly until: number
+  readonly until: number  // exclusive byte offset, possibly inside a UTF-8 character
   readonly eof: boolean  // original stream was closed at capture
 }
 type FileSource = Source & {type: "file", path: string}
 declare function file(path: string): FileSource
 type Json = string | number | boolean | null | Json[] | {[key: string]: Json}`,
     details: `Use await file("config.json").json() or await p.stdout.text() for complete data. Use await (await p.stdout.snapshot()).text() for data so far. Snapshots keep all bytes. Text reads omit an incomplete trailing character only when captured before EOF. A snapshot does not prevent history expiry.
-Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact bytes. Each reader starts at byte 0. Text waits for a complete character and throws on invalid UTF-8. Increase maxBytes if the first character cannot fit. await r.read() waits for data or EOF. Pass {waitMs: 0} to get pending immediately if no data is ready. Save r.cursor and pass {cursor} to resume. Only data advances the byte cursor. Reads on one reader run in order. Expired bytes raise OutputExpired.`,
+Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact bytes. Each reader starts at byte 0. Text waits for a complete character and throws on invalid UTF-8. Increase maxBytes if the first character cannot fit. await r.read() waits for data or EOF. Pass {waitMs: 0} to get pending immediately if no data is ready. Reuse the reader for repeated reads. To continue from a snapshot, read it to EOF with const r = snapshot.textReader() and resume with p.stdout.textReader({cursor: r.cursor}). Using snapshot.until instead can skip part of a character. Only data advances the byte cursor. Reads on one reader run in order. Expired bytes raise OutputExpired.`,
   },
   {
     names: ["byteSource"],

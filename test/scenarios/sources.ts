@@ -44,12 +44,12 @@ const scenario = Effect.gen(function* () {
     [3, [228, 184, 173], "中"],
   );
 
-  // Capture in the middle of a character, then resume on the live stream.
+  // The snapshot contains one complete character (two bytes) and the first byte of 中.
   assert.deepEqual(
     yield* run(String.raw`
-    const p = await bash("printf 'A\\344'; read -r line; printf '\\270\\255'; read -r line", {stdin:{type:"interactive"}})
+    const p = await bash("printf 'é\\344'; read -r line; printf '\\270\\255'; read -r line", {stdin:{type:"interactive"}})
     const raw = p.output.byteReader()
-    while (raw.cursor < 2) await raw.read()
+    while (raw.cursor < 3) await raw.read()
     const cut = await p.output.snapshot()
     const r = cut.textReader()
     const first = await r.read()
@@ -65,7 +65,7 @@ const scenario = Effect.gen(function* () {
     return [cut.until,cut.eof,first.data,end.status,r.cursor,next.data,live.cursor,
       await saved.text(),[...await copy.output.bytes()],final.eof,await final.text()]
     `),
-    [2, false, "A", "eof", 1, "中", 4, "A", [65, 228], true, "A中"],
+    [3, false, "é", "eof", 2, "中", 5, "é", [195, 169, 228], true, "é中"],
   );
 
   for (const byte of [228, 255]) {
