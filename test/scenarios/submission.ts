@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createModels, fauxAssistantMessage as reply, fauxProvider } from "@earendil-works/pi-ai";
 import { openLocalHost } from "#agent/host.js";
 import type { RunEvent } from "waykr";
+import { steering } from "./steering.js";
 
 const dataDir = process.argv[2];
 assert.ok(dataDir);
@@ -151,6 +152,7 @@ assert.deepEqual(seen, [
   "independent",
 ]);
 
+await steering(other);
 using db = new DatabaseSync(join(dataDir, "history.db"));
 db.exec(
   "CREATE TRIGGER reject_key BEFORE INSERT ON prompt_keys BEGIN SELECT raise(ABORT,'reject'); END",

@@ -1,3 +1,4 @@
+import { response } from "./response.js";
 import { scriptedExec } from "./reattach.js";
 
 // Preloaded by the offline CLI scenarios. Exercise the real provider encoder and
@@ -16,7 +17,38 @@ globalThis.fetch = async (_, init) => {
   if (request.includes("fail-here")) {
     return Response.json({ error: { message: "private diagnostic" } }, { status: 400 });
   }
-  const text = request.includes("local-instructions") ? "found" : "missing";
+  const parse: (body: string) => {
+    input: Array<{ role?: string; content?: Array<{ text: string }>; output?: string }>;
+  } = JSON.parse;
+  const { input } = parse(request);
+  const last = input.at(-1);
+  const prompt = last?.role === "user" ? last.content?.[0]?.text : undefined;
+  const long = '// @exec: {"waitMs":60000}\n';
+  if (prompt === "start build") {
+    return response(
+      long +
+        `const p = await bash("echo started >> launches; until test -f release; do sleep 0.02; done; printf 37"); return Number(await p.output.text())`,
+    );
+  }
+  if (prompt === "parallel") {
+    return response([
+      long +
+        'return (await bash("touch waiting; read line", {stdin:{type:"interactive"}})).result()',
+      long +
+        'await (await bash("until test -f waiting; do sleep 0.02; done")).result(); notify("peer ready"); return 1',
+    ]);
+  }
+  if (prompt?.startsWith("reuse ")) {
+    return response(
+      long + "return (await execution(" + Number(prompt.slice(6)) + ").result()) + 5",
+    );
+  }
+  const text =
+    prompt === "change plan"
+      ? (input.at(-2)?.output ?? "missing result")
+      : prompt?.startsWith("Execution notices")
+        ? JSON.stringify(input.slice(-3))
+        : (last?.output ?? (request.includes("local-instructions") ? "found" : "missing"));
   const item = {
     type: "message",
     id: "msg_0001",

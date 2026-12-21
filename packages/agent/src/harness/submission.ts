@@ -42,6 +42,7 @@ export function makeSubmissions(
   busy: () => boolean,
   start: (content: Content, options: RunOptions, insertion: Insertion) => Promise<RunResult>,
   idle: () => void,
+  wake: () => void,
 ) {
   const waiting = new Set<Job>();
   const pending = new Map<string, Promise<Submission>>();
@@ -58,8 +59,20 @@ export function makeSubmissions(
     waiting.delete(job);
   }
 
+  function steeringHead() {
+    // A follow-up waiting for the next run cannot block steering this one.
+    for (const job of waiting) {
+      if (job.options.steer) {
+        return job.ready ? job : undefined;
+      }
+    }
+  }
+
   function pump() {
     if (busy()) {
+      if (steeringHead()) {
+        wake();
+      }
       return;
     }
     const job = waiting.values().next().value;
@@ -165,6 +178,36 @@ export function makeSubmissions(
     submit,
     pump,
     hasPending: () => waiting.size > 0,
+    hasSteering: () => steeringHead() !== undefined,
+    async insertSteering(
+      signal: AbortSignal,
+      insert: (message: UserMessage, insertion: Insertion) => Promise<void>,
+    ) {
+      // Keep later submissions cancellable until their own write starts.
+      // Bound the batch even if a callback keeps submitting more input.
+      for (let remaining = waiting.size; remaining && !signal.aborted; remaining--) {
+        const job = steeringHead();
+        if (!job) {
+          break;
+        }
+        remove(job);
+        try {
+          await insert(
+            { role: "user", timestamp: Date.now(), content: job.content },
+            {
+              key: job.options.idempotencyKey,
+              cancel: job.cancel,
+              accept: job.result.resolve,
+            },
+          );
+        } catch (error) {
+          job.result.reject(error);
+          throw error;
+        } finally {
+          forget(job);
+        }
+      }
+    },
     detach() {
       for (const job of waiting) {
         job.options.signal?.removeEventListener("abort", job.cancel);

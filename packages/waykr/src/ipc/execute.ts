@@ -77,6 +77,7 @@ export function makeExecutions(failure: (error: unknown) => Failure) {
             }
             const { runId, messageId, completion } = await agent.submit(input.input, {
               ...options,
+              steer: input.mode === "steer",
               ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
             });
             send({ _tag: "Receipt", runId, messageId, pending: completion !== undefined });

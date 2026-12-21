@@ -8,7 +8,7 @@ import { MessageContent, Progress, TranscriptEvent } from "../session/events.js"
 import { SessionInfo } from "../session/list.js";
 
 // This is the local Waykr protocol. It evolves independently of ACP.
-export const protocolVersion = 6;
+export const protocolVersion = 7;
 const maxBufferSize = 16 * 1024 * 1024;
 export const framing = RpcSerialization.layerNdjsonWith({ maxBufferSize });
 
@@ -62,7 +62,7 @@ export type Failure = typeof error.Type;
 
 export const Execution = Schema.Struct({
   ...reference,
-  mode: Schema.Literals(["run", "submit"]),
+  mode: Schema.Literals(["run", "submit", "steer"]),
   input: MessageContent,
   idempotencyKey: Schema.optionalKey(Schema.String),
   timeoutMs: Schema.optionalKey(Schema.Int),

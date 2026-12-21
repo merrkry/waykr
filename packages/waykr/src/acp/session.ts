@@ -105,7 +105,7 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
   // Remember only the last replayed turn. Progress is ordered and each
   // callback must finish before the host can advance to another prompt.
   const replayed = new Set<string>();
-  let replayedRun: string | undefined;
+  let announcedRun: string | undefined;
   async function display(event: TranscriptEvent, replay = false) {
     const key = event.type + ":" + ("messageId" in event ? event.messageId : event.id);
     if (!replay && replayed.delete(key)) {
@@ -130,7 +130,8 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
         running = event.runId;
         return enqueue(async () => {
           await display(event);
-          if (event.runId !== replayedRun) {
+          if (event.runId !== announcedRun) {
+            announcedRun = event.runId;
             await send({ sessionUpdate: "state_update", state: "running" });
           }
         });
@@ -167,6 +168,7 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
       const inserted = agent
         .submit(blocks, {
           ...(typeof idempotencyKey === "string" && { idempotencyKey }),
+          steer: true,
           onEvent: progress,
         })
         .catch((error: unknown) => {
@@ -210,7 +212,7 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
           }
           await send({ sessionUpdate: "replay_complete" });
         }
-        replayedRun = runId;
+        announcedRun = runId;
         await send({ sessionUpdate: "state_update", ...state });
       });
     },

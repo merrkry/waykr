@@ -206,8 +206,9 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       if (signal.aborted) {
         return { reason: "aborted" };
       }
-      for (const message of run.takeSteering()) {
-        await run.insert(message);
+      await run.flushSteering();
+      if (signal.aborted) {
+        return { reason: "aborted" };
       }
       let reply;
       try {
