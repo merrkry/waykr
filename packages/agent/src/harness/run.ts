@@ -17,6 +17,7 @@ import { Data, Effect, Predicate } from "effect";
 import { makeSubmissions, snapshot } from "./submission.js";
 import type { Insertion } from "./submission.js";
 import type { Session, SessionStore } from "../session/store.js";
+import { interruptBatch } from "../session/messages.js";
 import { agentMessageId, userMessage } from "../session/transcript.js";
 
 class StorageError extends Data.TaggedError("StorageError")<{ cause: unknown }> {
@@ -293,6 +294,8 @@ export const makeRunControl = Effect.fnUntraced(function* (
           throw error;
         }
         outcome = { reason: "storage_error", error: String(error) };
+      } finally {
+        interruptBatch(session.context);
       }
       if (active) {
         active.accepting = false;

@@ -6,7 +6,8 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai";
 import { openLocalHost } from "#agent/host.js";
-import { SessionError } from "waykr";
+import { limits, reattach, scriptedExec } from "./reattach.js";
+import { openHost, SessionError } from "waykr";
 import type { RunEvent } from "waykr";
 
 const dataDir = process.argv[2];
@@ -134,4 +135,21 @@ await host.close();
 assert.equal((await pending.completion)?.reason, "aborted");
 await using restored = await peer.resumeSession(other.sessionId, options);
 assert.equal((await restored.getRun(pending.runId))?.reason, "aborted");
+await using live = await openHost({ dataDir });
+const local = {
+  cwd: dataDir,
+  limits,
+  model: { provider: "openai", id: "gpt-5.2" },
+  inference: {
+    apiKey: "sk-placeholder",
+    fetch: async (_: unknown, init?: RequestInit) => scriptedExec(String(init?.body)),
+  },
+};
+await using owner = await live.createSession(local);
+await reattach(
+  owner,
+  () => owner.detach(),
+  live.attachSession,
+  (id) => live.resumeSession(id, local),
+);
 console.log(process.versions.bun ? "bun" : "node");

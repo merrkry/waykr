@@ -34,6 +34,8 @@ export const TranscriptEvent = Schema.Union([
     text: Schema.String,
   }),
   Schema.Struct({ type: Schema.Literal("tool_start"), id: Schema.String, name: Schema.String }),
+  /** No result was recorded. The operation may have taken effect. */
+  Schema.Struct({ type: Schema.Literal("tool_interrupted"), id: Schema.String }),
   Schema.Struct({
     type: Schema.Literal("tool_end"),
     id: Schema.String,

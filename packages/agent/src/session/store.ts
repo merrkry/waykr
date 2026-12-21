@@ -12,7 +12,7 @@ import { rowsOrError, tables } from "./history.js";
 import type { parameters } from "./history.js";
 import { claimSession } from "./owner.js";
 import { makeRunStore } from "./runs.js";
-import { decodeMessage, encodeMessage, forkNotice, project } from "./messages.js";
+import { decodeMessage, encodeMessage, forkNotice, interruptBatch, project } from "./messages.js";
 import type { SessionContext, SessionEvent } from "./messages.js";
 import { transcript } from "./transcript.js";
 
@@ -161,6 +161,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
             for (const row of rows) {
               project(context, row.sequence, decodeMessage(row.message));
             }
+            interruptBatch(context);
           },
           catch: asInputError,
         });
@@ -222,7 +223,8 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           append,
           appendPrompt,
           findPrompt,
-          transcript: () => Stream.toAsyncIterable(transcript(sql, id, sequence)),
+          transcript: () =>
+            Stream.toAsyncIterable(transcript(sql, id, sequence, context.pending?.sequence)),
           get sequence() {
             return sequence;
           },

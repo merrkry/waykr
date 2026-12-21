@@ -32,8 +32,8 @@ ${event.summary}`,
 }
 
 // Keep visible tool calls and results, but omit private thinking and binary data.
-function render({ sequence, message }: ConversationEntry) {
-  const label = `[${sequence}] ${message.role}`;
+function render({ sequence, message, interrupted }: ConversationEntry) {
+  const label = interrupted ? "[missing result]" : `[${sequence}] ${message.role}`;
   if (message.role === "system") {
     return `${label} ${getSystemMessageText(message)}`;
   }
