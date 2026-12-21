@@ -1,4 +1,4 @@
-import type { AssistantMessage, Message, SystemMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, SystemMessage, ToolCall } from "@earendil-works/pi-ai";
 
 export interface Compaction {
   role: "compaction";
@@ -20,15 +20,54 @@ export type SessionEvent = Message | Compaction | Notice;
 export interface ConversationEntry {
   sequence: number;
   message: Message;
+  interrupted?: true;
 }
 
 export interface SessionContext {
   initial?: SystemMessage;
   compaction?: Compaction;
   entries: Array<ConversationEntry>;
+  pending?: { sequence: number; timestamp: number; calls: Array<ToolCall>; received: number };
+}
+
+// Results commit in declaration order. A missing suffix says nothing about
+// which operations ran. Keep the warning out of the archived observations.
+export function interruptBatch(context: SessionContext) {
+  const pending = context.pending;
+  if (!pending) {
+    return;
+  }
+  delete context.pending;
+  for (const call of pending.calls.slice(pending.received)) {
+    context.entries.push({
+      // Include the warning with the last real event when compacting the batch.
+      sequence: pending.sequence + pending.received,
+      interrupted: true,
+      message: {
+        role: "toolResult",
+        toolCallId: call.id,
+        toolName: call.name,
+        timestamp: pending.timestamp,
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "No result was recorded before the run ended. The operation may have taken effect. Check the current state before repeating it.",
+          },
+        ],
+      },
+    });
+  }
 }
 
 export function project(context: SessionContext, sequence: number, message: SessionEvent) {
+  if (message.role === "toolResult") {
+    if (context.pending && ++context.pending.received === context.pending.calls.length) {
+      delete context.pending;
+    }
+  } else {
+    interruptBatch(context);
+  }
   if (message.role === "notice") {
     return;
   }
@@ -47,6 +86,12 @@ export function project(context: SessionContext, sequence: number, message: Sess
     // The full initial prompt declares exec. Fork and MCP updates only supply sections.
     context.initial = message;
   } else {
+    if (message.role === "assistant") {
+      const calls = message.content.filter((block) => block.type === "toolCall");
+      if (calls.length) {
+        context.pending = { sequence, timestamp: message.timestamp, calls, received: 0 };
+      }
+    }
     context.entries.push({ sequence, message });
   }
 }

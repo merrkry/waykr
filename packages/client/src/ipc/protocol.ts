@@ -8,7 +8,7 @@ import { MessageContent, Progress, TranscriptEvent } from "../session/events.js"
 import { SessionInfo } from "../session/list.js";
 
 // This is the local Waykr protocol. It evolves independently of ACP.
-export const protocolVersion = 5;
+export const protocolVersion = 6;
 const maxBufferSize = 16 * 1024 * 1024;
 export const framing = RpcSerialization.layerNdjsonWith({ maxBufferSize });
 

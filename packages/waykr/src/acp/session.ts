@@ -42,6 +42,13 @@ function update(event: TranscriptEvent): SessionUpdate {
         title: event.name,
         status: "in_progress",
       };
+    case "tool_interrupted":
+      return {
+        sessionUpdate: "tool_call_update",
+        toolCallId: event.id,
+        status: "cancelled",
+        title: "Observation interrupted. Operation outcome unknown.",
+      };
     case "tool_end":
       return {
         sessionUpdate: "tool_call_update",

@@ -8,6 +8,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { connect, SessionError } from "@waykr/client";
 import type { RunEvent } from "@waykr/client";
+import { limits, reattach } from "./reattach.js";
 
 const cwd = process.argv[2]!;
 const cli = fileURLToPath(import.meta.resolve("#waykr/cli.js"));
@@ -178,6 +179,14 @@ try {
   assert.match((await lines[Symbol.asyncIterator]().next()).value ?? "", /listening/);
   await using client = await connect({ socket });
   await using other = await connect({ socket });
+  await using transient = await connect({ socket });
+  const owner = await transient.createSession({ cwd, limits, onDisconnect: "detach" });
+  await reattach(
+    owner,
+    () => transient.close(),
+    (id) => other.attachSession(id),
+    (id) => other.resumeSession(id),
+  );
   await transfer(client, other);
   await disconnect(other, "detach");
   await using a = await client.createSession({ cwd, discovery: { agentsMd: true } });

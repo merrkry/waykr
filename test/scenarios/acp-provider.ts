@@ -1,7 +1,12 @@
-// Preloaded only by the ACP CLI child. Exercise the real provider encoder and
+import { scriptedExec } from "./reattach.js";
+
+// Preloaded by the offline CLI scenarios. Exercise the real provider encoder and
 // parser without sending the workspace or a credential over the network.
 globalThis.fetch = async (_, init) => {
   const request = String(init?.body);
+  if (request.includes("// reattach-test")) {
+    return scriptedExec(request);
+  }
   if (request.includes("block-here") && !request.includes("continue-here")) {
     return new Promise<Response>((_, reject) => {
       init?.signal?.throwIfAborted();

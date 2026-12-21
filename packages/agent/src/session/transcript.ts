@@ -36,10 +36,16 @@ type Row =
 
 const pageSize = 16;
 
-export function transcript(sql: SqliteClient.SqliteClient, sessionId: string, through: number) {
+export function transcript(
+  sql: SqliteClient.SqliteClient,
+  sessionId: string,
+  through: number,
+  liveReply?: number,
+) {
   // A fixed upper bound makes this a snapshot without holding a transaction
   // while a client consumes it. Tool batches can cross a page boundary.
-  return Stream.paginate({ after: 0, reply: 0 }, ({ after, reply }) =>
+  const start = { after: 0, reply: 0, calls: 0, received: 0 };
+  return Stream.paginate(start, ({ after, reply, calls, received }) =>
     Effect.gen(function* () {
       const rows = yield* sql<Row>`
         SELECT sequence, role,
@@ -51,20 +57,26 @@ export function transcript(sql: SqliteClient.SqliteClient, sessionId: string, th
         ORDER BY sequence LIMIT ${pageSize}
       `;
       const events: Array<TranscriptEvent> = [];
+      function finishBatch() {
+        while (received < calls && reply !== liveReply) {
+          events.push({ type: "tool_interrupted", id: toolId(reply, received++) });
+        }
+      }
       for (const row of rows) {
         const { sequence } = row;
-        if (row.role === "compaction") {
-          events.push({ type: "compaction", id: String(sequence) });
-          continue;
-        }
         if (row.role === "toolResult") {
           // The harness appends results immediately after their reply in
           // declaration order, even when execution finishes out of order.
           events.push({
             type: "tool_end",
-            id: toolId(reply, sequence - reply - 1),
+            id: toolId(reply, received++),
             isError: row.failed === 1,
           });
+          continue;
+        }
+        finishBatch();
+        if (row.role === "compaction") {
+          events.push({ type: "compaction", id: String(sequence) });
           continue;
         }
         const entry = decodeMessage(row.message);
@@ -72,6 +84,8 @@ export function transcript(sql: SqliteClient.SqliteClient, sessionId: string, th
           events.push(userMessage(String(sequence), entry.content));
         } else if (entry.role === "assistant") {
           reply = sequence;
+          calls = 0;
+          received = 0;
           const text = contentText(entry.content);
           if (text) {
             events.push({ type: "agent_message", messageId: agentMessageId(sequence), text });
@@ -79,20 +93,19 @@ export function transcript(sql: SqliteClient.SqliteClient, sessionId: string, th
           if (entry.stopReason === "length") {
             continue;
           }
-          let index = 0;
           for (const block of entry.content) {
             if (block.type === "toolCall") {
-              events.push({ type: "tool_start", id: toolId(reply, index++), name: block.name });
+              events.push({ type: "tool_start", id: toolId(reply, calls++), name: block.name });
             }
           }
         }
       }
       const last = rows.at(-1);
-      const next =
-        last && last.sequence < through && rows.length === pageSize
-          ? Option.some({ after: last.sequence, reply })
-          : Option.none();
-      return [events, next] as const;
+      if (last && last.sequence < through && rows.length === pageSize) {
+        return [events, Option.some({ after: last.sequence, reply, calls, received })] as const;
+      }
+      finishBatch();
+      return [events, Option.none()] as const;
     }),
   );
 }
