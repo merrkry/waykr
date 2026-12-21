@@ -133,9 +133,9 @@ Use await p.stdout.json() for complete JSON. For sequential commands, await p.re
       "Json",
       ...members("Source", "text json bytes"),
       ...members("Readable", "byteReader textReader"),
-      ...members("Output", "type"),
+      ...members("Output", "type snapshot"),
       ...members("Reader", "read cursor"),
-      ...members("Snapshot", "until"),
+      ...members("Snapshot", "type until eof"),
       ...members("FileSource", "type path"),
     ],
     requires: "execution.collect",
@@ -149,17 +149,23 @@ interface Readable extends Source {
   byteReader(options?: {cursor?: number}): Reader<Uint8Array>
   textReader(options?: {cursor?: number}): Reader<string>  // strict UTF-8
 }
-interface Output extends Readable { readonly type: "output" }
+interface Output extends Readable {
+  readonly type: "output"
+  snapshot(): Promise<Snapshot>  // fixed byte range up to the current end
+}
 interface Reader<T> extends AsyncIterable<T> {
   readonly cursor: number
   read(options?: Budget): Promise<{status: "data", data: T} | {status: "pending" | "eof"}>
 }
-type Snapshot = Output & {until: number}
+interface Snapshot extends Readable {
+  readonly type: "snapshot"
+  readonly until: number
+  readonly eof: boolean  // original stream was closed at capture
+}
 type FileSource = Source & {type: "file", path: string}
-declare function snapshot(stream: Output): Promise<Snapshot>  // stop at the current end
 declare function file(path: string): FileSource
 type Json = string | number | boolean | null | Json[] | {[key: string]: Json}`,
-    details: `Use await file("config.json").json() or await p.stdout.text() for complete data. Use await (await snapshot(p.stdout)).text() for data so far.
+    details: `Use await file("config.json").json() or await p.stdout.text() for complete data. Use await (await p.stdout.snapshot()).text() for data so far. Snapshots keep all bytes. Text reads omit an incomplete trailing character only when captured before EOF. A snapshot does not prevent history expiry.
 Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact bytes. Each reader starts at byte 0. Text waits for a complete character and throws on invalid UTF-8. Increase maxBytes if the first character cannot fit. await r.read() waits for data or EOF. Pass {waitMs: 0} to get pending immediately if no data is ready. Save r.cursor and pass {cursor} to resume. Only data advances the byte cursor. Reads on one reader run in order. Expired bytes raise OutputExpired.`,
   },
   {
@@ -167,7 +173,8 @@ Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact byt
     requires: "execution.read",
     lookupOnly: true,
     declarations: `declare function byteSource(ref: {type: "file", path: string} | {type: "result", id: number}): Source
-declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "combined", until?: number}): Output`,
+declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "combined"}): Output
+declare function byteSource(ref: {type: "snapshot", id: number, stream: "stdout" | "stderr" | "combined", until: number, eof: boolean}): Snapshot`,
     details:
       "byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a byte result.",
   },
@@ -177,7 +184,7 @@ declare function byteSource(ref: {type: "output", id: number, stream: "stdout" |
 declare function text(value: Json): void
 declare function image(source: FileSource | Snapshot): void  // image(file("plot.png"))
 declare function notify(message: string): void               // note for the next inference`,
-    details: `text(value) emits a string or JSON. image(await snapshot(p.stdout)) displays image bytes from a process. If images exceed the batch budget, use continueWith to read the remaining output. notify("ready") can end an observation early while the script keeps running. Queued notices share 32 KiB per request. Excess notices are counted as dropped.`,
+    details: `text(value) emits a string or JSON. image(await p.stdout.snapshot()) displays image bytes from a process. If images exceed the batch budget, use continueWith to read the remaining output. notify("ready") can end an observation early while the script keeps running. Queued notices share 32 KiB per request. Excess notices are counted as dropped.`,
   },
   {
     names: members("mcpCatalog", "servers tools search describe"),
@@ -227,7 +234,7 @@ const parents = new Map([
   ["filesource", "source"],
   ["readable", "source"],
   ["output", "readable"],
-  ["snapshot", "output"],
+  ["snapshot", "readable"],
   ["replysource", "readable"],
   ["attachment", "readable"],
 ]);

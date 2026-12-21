@@ -1,4 +1,4 @@
-import { Stream } from "effect";
+import { Effect, Stream } from "effect";
 import type { PlatformError } from "effect";
 import { invalid } from "../input.js";
 import type { History } from "./history.js";
@@ -18,4 +18,13 @@ export function collectBytes(stream: ByteStream, limit: number, label: string) {
     ),
     Stream.mkUint8Array,
   );
+}
+
+// A cut through a live stream can end with an unfinished UTF-8 character.
+export function decodeText(data: Uint8Array, final: boolean) {
+  return Effect.try({
+    try: () =>
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data, { stream: !final }),
+    catch: () => new TypeError("Invalid UTF-8"),
+  });
 }

@@ -1,5 +1,6 @@
 import { Clock, Effect, Stream } from "effect";
 import { asInputError, invalid } from "../input.js";
+import { decodeText } from "../execution/io.js";
 import { OutputExpired } from "../execution/supervisor.js";
 import type { ReadOptions } from "../execution/consumer.js";
 import type { OutputSource as Output, RetainedSource } from "../execution/source.js";
@@ -10,9 +11,9 @@ import type { Host } from "../runtime.js";
 const encoder = new TextEncoder();
 
 export function processTools(runtime: Host, parent?: number) {
-  const snapshot = Effect.fnUntraced(function* (ref: Output) {
-    const { until } = yield* runtime.output(ref);
-    return { type: ref.type, id: ref.id, stream: ref.stream, until };
+  const snapshot = Effect.fnUntraced(function* (ref: Extract<Output, { type: "output" }>) {
+    const { until, eof } = yield* runtime.output(ref);
+    return { ...ref, type: "snapshot" as const, until, eof };
   });
 
   const read = Effect.fnUntraced(function* (
@@ -32,7 +33,7 @@ export function processTools(runtime: Host, parent?: number) {
       catch: asInputError,
     });
     const next = offset + data.length;
-    return { data, next, eof: next === until && (ref.until !== undefined || log.info().eof) };
+    return { data, next, eof: next === until && (ref.type === "snapshot" || log.info().eof) };
   });
 
   const readNext = Effect.fnUntraced(function* (
@@ -47,7 +48,7 @@ export function processTools(runtime: Host, parent?: number) {
     const deadline = waitMs === undefined ? undefined : (yield* Clock.currentTimeMillis) + waitMs;
     for (;;) {
       const page =
-        ref.type === "output"
+        ref.type === "output" || ref.type === "snapshot"
           ? yield* read(ref, offset, maxBytes)
           : yield* runtime.readAttachment(ref, offset, maxBytes);
       if (format === "bytes") {
@@ -55,13 +56,7 @@ export function processTools(runtime: Host, parent?: number) {
           return page;
         }
       } else {
-        const data = yield* Effect.try({
-          try: () =>
-            new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(page.data, {
-              stream: !page.eof,
-            }),
-          catch: () => new TypeError("Invalid UTF-8"),
-        });
+        const data = yield* decodeText(page.data, page.eof && (ref.type !== "snapshot" || ref.eof));
         if (data || page.eof) {
           return { data, next: offset + encoder.encode(data).length, eof: page.eof };
         }

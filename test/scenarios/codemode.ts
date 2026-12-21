@@ -56,7 +56,7 @@ const scenario = Effect.gen(function* () {
     yield* run(`
     const {id} = (await list()).find(x=>x.kind==="process")
     const p = execution(id)
-    const q = await bash("cat", {stdin: await snapshot(p.stdout)})
+    const q = await bash("cat", {stdin: await p.stdout.snapshot()})
     const r = await bash("cat", {stdin: q.stdout})
     return [await p.combined.text(), await q.stdout.text(), await r.stdout.text()]
   `),
@@ -120,7 +120,7 @@ const scenario = Effect.gen(function* () {
     const p = await bash("cat", {stdin:file(input)})
     await p.result()
     text("before")
-    image(await snapshot(p.stdout))
+    image(await p.stdout.snapshot())
     image(file(input))
     text("after")
     return p.id

@@ -79,6 +79,8 @@ A restored conversation can mention work from another supervisor. Check await li
 
 ## Work with a process
 
+For complete characters available so far, use await (await p.stdout.snapshot()).text(). A snapshot fixes the byte range without waiting for EOF.
+
 For live UTF-8 from just stdout or stderr, keep a reader such as const r = p.stdout.textReader(). Use await r.read({waitMs: 1000}) for the next complete text or a pending or eof status. Save r.cursor to resume with p.stdout.textReader({cursor}). For exact bytes use p.stdout.byteReader().
 
 For incremental display of both streams, keep a reader from job.content.reader(). Each reader starts at the beginning unless you pass a saved cursor. Reading in code leaves the model’s position unchanged. Check omittedBytes for expired output and eof for the end of the stream. A process can close its streams before it exits.
