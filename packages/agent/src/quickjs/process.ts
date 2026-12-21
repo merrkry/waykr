@@ -1,4 +1,4 @@
-import { Effect, Stream } from "effect";
+import { Clock, Effect, Stream } from "effect";
 import { asInputError, invalid } from "../input.js";
 import { OutputExpired } from "../execution/supervisor.js";
 import type { ReadOptions } from "../execution/consumer.js";
@@ -39,23 +39,53 @@ export function processTools(runtime: Host, parent?: number) {
     ref: Output | RetainedSource,
     offset: number,
     { waitMs, maxBytes = 65_536 }: ReadOptions,
+    format: "bytes" | "text",
   ) {
     if (maxBytes < 1 || maxBytes > inlineBytes) {
       return yield* invalid("Invalid byte range");
     }
-    if (ref.type !== "output") {
-      return yield* runtime.readAttachment(ref, offset, maxBytes);
-    }
-    const { log, until } = yield* runtime.output(ref);
-    if (offset === until && ref.until === undefined && waitMs !== 0) {
-      const ready = log.waitFor(offset);
-      if (waitMs === undefined) {
+    const deadline = waitMs === undefined ? undefined : (yield* Clock.currentTimeMillis) + waitMs;
+    for (;;) {
+      const page =
+        ref.type === "output"
+          ? yield* read(ref, offset, maxBytes)
+          : yield* runtime.readAttachment(ref, offset, maxBytes);
+      if (format === "bytes") {
+        if (page.data.length || page.eof) {
+          return page;
+        }
+      } else {
+        const data = yield* Effect.try({
+          try: () =>
+            new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(page.data, {
+              stream: !page.eof,
+            }),
+          catch: () => new TypeError("Invalid UTF-8"),
+        });
+        if (data || page.eof) {
+          return { data, next: offset + encoder.encode(data).length, eof: page.eof };
+        }
+        if (page.data.length === maxBytes) {
+          return yield* invalid("Increase maxBytes to fit a UTF-8 character");
+        }
+      }
+      const pending = { data: "", next: offset, eof: false };
+      if (ref.type !== "output" || waitMs === 0) {
+        return pending;
+      }
+      // Wait beyond the incomplete suffix, but re-read from its first byte.
+      const { log } = yield* runtime.output(ref);
+      const ready = log.waitFor(page.next);
+      if (deadline === undefined) {
         yield* ready;
       } else {
-        yield* Effect.timeoutOption(ready, waitMs);
+        const remaining = deadline - (yield* Clock.currentTimeMillis);
+        if (remaining <= 0) {
+          return pending;
+        }
+        yield* Effect.timeoutOption(ready, remaining);
       }
     }
-    return yield* read(ref, offset, maxBytes);
   });
 
   const spawn = Effect.fnUntraced(function* (

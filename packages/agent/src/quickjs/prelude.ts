@@ -133,7 +133,7 @@ export const bootstrap = `((code, input, names, call, output) => {
         return reading
       }
     }
-    class ByteReader extends Reader {
+    class StreamReader extends Reader {
       async *[Symbol.asyncIterator]() {
         for (;;) {
           const item = await this.read()
@@ -143,8 +143,11 @@ export const bootstrap = `((code, input, names, call, output) => {
       }
     }
     class Readable extends ByteSource {
-      reader({ cursor = 0 } = {}) {
-        return new ByteReader((offset, options) => invoke("execution.read", this, offset, options), cursor)
+      byteReader({ cursor = 0 } = {}) {
+        return new StreamReader((offset, options) => invoke("execution.read", this, offset, options, "bytes"), cursor)
+      }
+      textReader({ cursor = 0 } = {}) {
+        return new StreamReader((offset, options) => invoke("execution.read", this, offset, options, "text"), cursor)
       }
     }
     class ReplySource extends Readable {

@@ -105,7 +105,7 @@ const scenario = Effect.gen(function* () {
    const {parts,eof}=await reply.content.reader({cursor:saved.cursor}).read()
    const first=byteSource(saved.picture)
    const other=parts[2].reference.source
-   const [a,b]=await Promise.all([first.reader().read({maxBytes:4}), first.reader().read({maxBytes:4})])
+   const [a,b]=await Promise.all([first.byteReader().read({maxBytes:4}), first.byteReader().read({maxBytes:4})])
    a.data[0]=0
    image(other)
    const raw=await reply.json()
@@ -159,7 +159,7 @@ const scenario = Effect.gen(function* () {
     yield* run(
       `
    const source=byteSource(input.picture)
-   return Promise.all([source.bytes(),source.reader().read(),byteSource(input.reply.source).content.reader().read(),bash("cat",{stdin:source})].map(p=>p.catch(e=>[e.name,e.id])))
+   return Promise.all([source.bytes(),source.byteReader().read(),byteSource(input.reply.source).content.reader().read(),bash("cat",{stdin:source})].map(p=>p.catch(e=>[e.name,e.id])))
  `,
       data,
     ),
@@ -176,7 +176,7 @@ const scenario = Effect.gen(function* () {
    const count=await bash("wc -c",{stdin:r.source})
    const tooLarge=await source.bytes().catch(e=>e.message.includes("1 MiB"))
    let n=0
-   for await (const chunk of source.reader()) n+=chunk.length
+   for await (const chunk of source.byteReader()) n+=chunk.length
    return [Number(await length.stdout.text()),Number(await count.stdout.text())>n,n,tooLarge,tooLargeJson]
  `),
     [1_048_577, true, 1_048_577, true, true],
@@ -226,7 +226,7 @@ const scenario = Effect.gen(function* () {
       const {source:old}=await mcp.media.plot({query:"binary"})
       const child=(await old.content.reader().read()).parts[0].reference.source
       const {source:current}=await mcp.media.plot({query:"binary"})
-      const expired=await Promise.all([old.reader().read(),old.content.reader().read(),child.bytes()]
+      const expired=await Promise.all([old.byteReader().read(),old.content.reader().read(),child.bytes()]
         .map(p=>p.catch(e=>[e.name,e.id === old.id,e.attachment === old.attachment])))
       return [expired,(await current.content.reader().read()).parts.length]
     `),
