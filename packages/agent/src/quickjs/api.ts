@@ -132,7 +132,7 @@ Use await p.stdout.json() for complete JSON. For sequential commands, await p.re
       "snapshot",
       "Json",
       ...members("Source", "text json bytes"),
-      ...members("Readable", "reader"),
+      ...members("Readable", "byteReader textReader"),
       ...members("Output", "type"),
       ...members("Reader", "read cursor"),
       ...members("Snapshot", "until"),
@@ -146,12 +146,13 @@ interface Source {
   bytes(): Promise<Uint8Array>
 }
 interface Readable extends Source {
-  reader(options?: {cursor?: number}): Reader  // independent cursor
+  byteReader(options?: {cursor?: number}): Reader<Uint8Array>
+  textReader(options?: {cursor?: number}): Reader<string>  // strict UTF-8
 }
 interface Output extends Readable { readonly type: "output" }
-interface Reader extends AsyncIterable<Uint8Array> {
+interface Reader<T> extends AsyncIterable<T> {
   readonly cursor: number
-  read(options?: Budget): Promise<{status: "data", data: Uint8Array} | {status: "pending" | "eof"}>
+  read(options?: Budget): Promise<{status: "data", data: T} | {status: "pending" | "eof"}>
 }
 type Snapshot = Output & {until: number}
 type FileSource = Source & {type: "file", path: string}
@@ -159,19 +160,16 @@ declare function snapshot(stream: Output): Promise<Snapshot>  // stop at the cur
 declare function file(path: string): FileSource
 type Json = string | number | boolean | null | Json[] | {[key: string]: Json}`,
     details: `Use await file("config.json").json() or await p.stdout.text() for complete data. Use await (await snapshot(p.stdout)).text() for data so far.
-const r = p.stdout.reader() starts an independent cursor at byte 0. await r.read() waits for data or EOF. Pass {waitMs: 0} to get pending immediately if no data is ready. Save r.cursor and pass {cursor} to reader() to resume. Older bytes can expire.`,
+Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact bytes. Each reader starts at byte 0. Text waits for a complete character and throws on invalid UTF-8. Increase maxBytes if the first character cannot fit. await r.read() waits for data or EOF. Pass {waitMs: 0} to get pending immediately if no data is ready. Save r.cursor and pass {cursor} to resume. Only data advances the byte cursor. Reads on one reader run in order. Expired bytes raise OutputExpired.`,
   },
   {
-    names: ["byteSource", "read", "encoding", ...members("RangeOptions", "offset limit")],
-    requires: "read",
+    names: ["byteSource"],
+    requires: "execution.read",
     lookupOnly: true,
     declarations: `declare function byteSource(ref: {type: "file", path: string} | {type: "result", id: number}): Source
-declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "combined", until?: number}): Output
-type RangeOptions = {offset?: number, limit?: number}
-declare function read(stream: Output, options?: RangeOptions & {encoding?: "utf8"}): Promise<{text: string, next: number, eof: boolean}>
-declare function read(stream: Output, options: RangeOptions & {encoding: "base64"}): Promise<{data: string, next: number, eof: boolean}>`,
-    details: `byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a byte result.
-The global read(p.stdout) reads available output immediately, starting at offset 0 by default. Pass the returned next byte offset to continue. The default limit is 65536 bytes. Use p.stdout.reader() to follow live output.`,
+declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "combined", until?: number}): Output`,
+    details:
+      "byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a byte result.",
   },
   {
     names: ["text", "image", "notify"],

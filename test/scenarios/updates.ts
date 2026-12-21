@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
+import { makeResources } from "#agent/resources.js";
 import { json } from "#agent/execution/result.js";
 import { runScenario, testRuntime } from "./setup.js";
 
@@ -37,12 +38,65 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* run(String.raw`
     const job = await bash("printf '\\377' >&2")
-    const err = job.stderr.reader()
+    const err = job.stderr.byteReader()
     const first = await err.read()
     return [(await job.content.reader().read()).parts, [...first.data], (await err.read()).status]
   `),
     [[{ type: "text", text: "�", lossy: true }], [255], "eof"],
   );
+
+  assert.deepEqual(
+    yield* run(String.raw`
+    const p = await bash("printf '\\344'; read -r line; printf '!' >&2; read -r line; printf '\\270\\255'; read -r line", {stdin:{type:"interactive"}})
+    const raw = p.stdout.byteReader()
+    const r = p.stdout.textReader()
+    const first = await raw.read()
+    const pending = await r.read({waitMs:5})
+    const small = await r.read({maxBytes:1}).catch(e=>e.message)
+    const before = r.cursor
+    const waiting = r.read()
+    await write(p.id,"go\n")
+    const err = await p.stderr.textReader().read()
+    await write(p.id,"go\n")
+    const text = await waiting
+    const live = (await p.status()).status
+    const resumed = p.stdout.textReader({cursor:r.cursor})
+    const idle = await resumed.read({waitMs:0})
+    await close(p.id)
+    await p.result()
+    const bytes = [...first.data]
+    for await (const chunk of raw) bytes.push(...chunk)
+    return [pending,small.includes("maxBytes"),before,text,live,r.cursor,err.data,idle,await resumed.read(),bytes]
+  `),
+    [
+      { status: "pending" },
+      true,
+      0,
+      { status: "data", data: "中" },
+      "running",
+      3,
+      "!",
+      { status: "pending" },
+      { status: "eof" },
+      [228, 184, 173],
+    ],
+  );
+
+  for (const byte of [255, 228]) {
+    assert.deepEqual(
+      yield* run(
+        String.raw`
+      const p=await bash("printf '\\"+input.toString(8)+"'")
+      await p.result()
+      const r=p.stdout.textReader()
+      const failure=await r.read().catch(e=>[e.name,e.message])
+      return [failure,r.cursor,[...await p.stdout.bytes()],(await p.content.reader().read()).parts]
+    `,
+        byte,
+      ),
+      [["TypeError", "Invalid UTF-8"], 0, [byte], [{ type: "text", text: "�", lossy: true }]],
+    );
+  }
 
   // Wait for the first stream before allowing the second to write.
   assert.deepEqual(
@@ -50,7 +104,7 @@ const scenario = Effect.gen(function* () {
     const p = await bash("printf out; exec 1>&-; read -r line; printf err >&2; exec 2>&-; read -r line", {
       stdin: { type: "interactive" }
     })
-    const reader = p.combined.reader()
+    const reader = p.combined.byteReader()
     const first = await reader.read()
     const prefix = await snapshot(p.combined)
     await write(p.id, "continue\\n")
@@ -82,8 +136,8 @@ const scenario = Effect.gen(function* () {
     yield* run(
       `
     const job=execution(input.id)
-    const snapshotReader=(await snapshot(job.stdout)).reader()
-    const liveReader=job.stdout.reader()
+    const snapshotReader=(await snapshot(job.stdout)).byteReader()
+    const liveReader=job.stdout.byteReader()
     const first = await snapshotReader.read()
     const copy = await liveReader.read()
     const pending = await liveReader.read({waitMs:5})
@@ -120,7 +174,7 @@ const scenario = Effect.gen(function* () {
     code: `
     const job=execution(input.id)
     const waiting=job.content.reader({cursor:input.cursor}).read()
-    const bytes=job.stdout.reader({cursor:5}).read()
+    const bytes=job.stdout.byteReader({cursor:5}).read()
     await write(input.id, "error")
     const chunk=(await waiting).parts[0].text
     if (chunk!=="error" || String.fromCharCode(...(await bytes).data)!==chunk)
@@ -143,11 +197,11 @@ const scenario = Effect.gen(function* () {
     await close(p.id)
     await p.result()
     const [a,b] = await Promise.all([reader.read({maxBytes:3}),reader.read({maxBytes:3})])
-    const r=p.stdout.reader({cursor:5})
+    const r=p.stdout.byteReader({cursor:5})
     const [x,y]=await Promise.all([r.read({maxBytes:3}),r.read({maxBytes:2})])
     const rest = []
     for await (const data of r) rest.push(...data)
-    const stderr = await p.stderr.reader().read()
+    const stderr = await p.stderr.byteReader().read()
     return [before.parts[0].text,a.parts[0].text,b.parts[0].text,b.eof,(await reader.read()).parts,
       String.fromCharCode(...x.data,...y.data,...rest),stderr.status,
       (await p.content.reader().read()).parts[0].text]
@@ -197,22 +251,27 @@ const scenario = Effect.gen(function* () {
     ],
   );
 
-  const tiny = yield* testRuntime({ limits: { historyBytes: 32_768 } });
-  const noisy = yield* tiny.spawn({ executable: "bash", args: ["-c", "head -c 100000 /dev/zero"] });
+  const resources = makeResources({ historyBytes: 32_768 });
+  const tiny = yield* testRuntime({ resources });
+  const other = yield* testRuntime({ resources });
+  const noisy = yield* tiny.spawn({ executable: "printf", args: ["hello"] });
   yield* tiny.result(noisy);
+  yield* other.result(
+    yield* other.spawn({ executable: "head", args: ["-c", "100000", "/dev/zero"] }),
+  );
   const check = yield* tiny.evaluate({
     input: noisy,
     code: `
     const job=execution(input)
     const update=await job.content.reader().read()
-    const failure=await job.stdout.reader().read().catch(e=>e.name)
+    const failure=await job.stdout.byteReader().read().catch(e=>e.name)
     const full=await job.stdout.text().catch(e=>e.name)
-    return [update.omittedBytes>0, failure, full]
+    return [update.omittedBytes, failure, full, await job.stdout.textReader().read().catch(e=>e.name)]
   `,
   });
   assert.deepEqual(yield* tiny.result(check), {
     status: "succeeded",
-    value: json([true, "OutputExpired", "OutputExpired"]),
+    value: json([5, "OutputExpired", "OutputExpired", "OutputExpired"]),
   });
 });
 

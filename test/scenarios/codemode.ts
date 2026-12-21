@@ -19,16 +19,16 @@ const scenario = Effect.gen(function* () {
   assert.match(content, /Promise<ContentChunk>/);
   assert.doesNotMatch(content, /Uint8Array|read\(stream/);
   const bytes = String(yield* run('return api("Reader.read")'));
-  assert.match(bytes, /data: Uint8Array/);
+  assert.match(bytes, /Reader<Uint8Array>/);
   assert.doesNotMatch(bytes, /ContentChunk|read\(stream/);
-  assert.match(String(yield* run('return api("Output.reader")')), /cursor\?: number/);
+  assert.match(String(yield* run('return api("Output.byteReader")')), /cursor\?: number/);
   assert.match(String(yield* run('return api("Content.reader")')), /cursor\?: string/);
-  assert.match(String(yield* run('return api("reader")')), /Content\.reader, Readable\.reader/);
+  assert.match(String(yield* run('return api("reader")')), /interface ContentReader/);
   assert.match(String(yield* run('return api("Reader")')), /interface Reader/);
-  assert.match(String(yield* run('return api("read")')), /function read\(stream/);
+  assert.match(String(yield* run('return api("read")')), /ContentReader\.read/);
   assert.match(String(yield* run('return api("ProcessJob.content")')), /interface Content/);
   assert.match(String(yield* run('return api("FileSource.text")')), /text\(\): Promise<string>/);
-  assert.match(String(yield* run('return api("RangeOptions")')), /offset\?: number/);
+  assert.match(String(yield* run('return api("Output.textReader")')), /Reader<string>/);
   assert.match(String(yield* run('return api("unknown.bash")')), /No matching/);
 
   const lost = yield* runtime.evaluate({
@@ -67,12 +67,13 @@ const scenario = Effect.gen(function* () {
     yield* run(`
     const p = await bash("printf a中b; printf err >&2; exit 9")
     const exit = await p.result()
-    const first = await read(p.stdout, {limit: 2})
-    const rest = await read(p.stdout, {offset: first.next})
-    const err = await read(p.stderr, {encoding:"base64"})
-    return [exit.exitCode,first.text,rest.text,rest.eof,err.data,await execution(p.id).result()]
+    const r = p.stdout.textReader()
+    const first = await r.read({maxBytes: 2})
+    const rest = await p.stdout.textReader({cursor:r.cursor}).read()
+    const err = await p.stderr.byteReader().read()
+    return [exit.exitCode,first.data,rest.data,[...err.data],await execution(p.id).result()]
   `),
-    [9, "a", "中b", true, "ZXJy", { exitCode: 9 }],
+    [9, "a", "中b", [101, 114, 114], { exitCode: 9 }],
   );
 
   const large = yield* runtime.evaluate({
