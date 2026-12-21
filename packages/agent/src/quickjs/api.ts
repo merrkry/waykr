@@ -33,7 +33,7 @@ If context does not match, read the current file before retrying.`,
     declarations: `declare function api(name?: string): Promise<string>
 // Find and control work. list() gives summaries. execution(id) gives a handle.
 declare function list(): Promise<Summary[]>
-declare function execution(id: number): Job | ProcessJob`,
+declare function execution(id: number): Job | ProcessJob | BashJob`,
     details: `Call api() for an index or pass a name such as "Job.content" for its declaration.
 Find earlier work with return await list(). Use execution(id) for any listed process or script, even after it finishes. Its handle stays valid while the execution is retained.`,
   },
@@ -61,9 +61,14 @@ Use await execution(42).outcome() to inspect failure or cancellation as data. Bo
 cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result and output for everyone.`,
   },
   {
-    names: ["list", "Job.status", ...members("Summary", "id label kind resultAvailable status")],
+    names: [
+      "list",
+      "Job.status",
+      ...members("Summary", "id label kind streams resultAvailable status"),
+    ],
     declarations: `type Summary = {
   id: number, label: string, kind: "quickjs" | "process", resultAvailable: boolean
+  streams?: "merged" | "separate"
   status: "running" | "succeeded" | "failed" | "cancelled"
 }`,
     details: `Use await execution(42).status() to inspect one job. Output may remain unread after a job finishes. A process may also close its output before it exits.`,
@@ -86,13 +91,13 @@ interface ContentReader {
   read(options?: Budget): Promise<ContentChunk>
 }
 type ContentChunk = {
-  parts: ({type: "text", text: string, lossy?: true} | {type: "reference", reference: Json})[]
+  parts: ({type: "text", text: string, lossy?: true, stream?: "stdout" | "stderr"} | {type: "reference", reference: Json})[]
   omittedBytes: number  // expired history skipped before these parts
   eof: boolean          // end of output, independent of job status
 }`,
     details: `const r = execution(42).content.reader() starts an independent reader. Each read waits for output or EOF. Use await r.read({waitMs: 0}) to poll. An empty parts array with no gap and eof false means the wait ended without data.
 Save r.cursor and pass it to the same job's content.reader({cursor}) to resume. Reads on one reader run in order. Other readers and the model have their own positions.
-Read up to 256 ordered parts and maxBytes of retained output (default 65536, maximum 1 MiB). Increase maxBytes if a character or reference cannot fit. A lossy text part contains replacements for invalid UTF-8. Use a process byte reader for exact data.`,
+Separate stdout and stderr are decoded independently and tagged by stream. Their relative order is unspecified. Read up to 256 ordered parts and maxBytes of retained output (default 65536, maximum 1 MiB). Increase maxBytes if a character or reference cannot fit. A lossy text part contains replacements for invalid UTF-8. Use a process byte reader for exact data.`,
   },
   {
     names: [
@@ -105,14 +110,16 @@ Read up to 256 ordered parts and maxBytes of retained output (default 65536, max
       "exitCode",
       "signal",
       ...members("Options", "stdin cwd"),
-      ...members("ProcessJob", "stdout stderr combined"),
+      ...members("ProcessJob", "stdout stderr"),
+      ...members("BashJob", "output"),
     ],
     requires: "execution.spawn",
     declarations: `// The child script receives input as a local variable.
 declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
 // Both launch immediately. Return a handle to display output and exit status.
 type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
-declare function bash(command: string, options?: Options): Promise<ProcessJob>
+declare function bash(command: string, options: Options & {stderr: "separate"}): Promise<ProcessJob>
+declare function bash(command: string, options?: Options): Promise<BashJob>
 declare function spawn(spec: Options & {runtime: "process", executable: string, args?: string[]}): Promise<ProcessJob>
 declare function write(id: number, text: string): Promise<null>
 declare function close(id: number): Promise<null>
@@ -120,11 +127,13 @@ declare function close(id: number): Promise<null>
 interface ProcessJob extends Job<{exitCode: number} | {signal: string}> {
   stdout: Output
   stderr: Output
-  combined: Output                     // both streams in arrival order
+}
+interface BashJob extends Job<{exitCode: number} | {signal: string}> {
+  output: Output                       // stdout and stderr share a pipe
 }`,
     details: String.raw`spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
 For a process, stdin defaults to closed. A string or Source sends data then EOF. With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id).
-Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
+Use bash(command, {stderr:"separate"}) or spawn for separate stdout and stderr. Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
   },
   {
     names: [
@@ -173,8 +182,8 @@ Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact byt
     requires: "execution.read",
     lookupOnly: true,
     declarations: `declare function byteSource(ref: {type: "file", path: string} | {type: "result", id: number}): Source
-declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "combined"}): Output
-declare function byteSource(ref: {type: "snapshot", id: number, stream: "stdout" | "stderr" | "combined", until: number, eof: boolean}): Snapshot`,
+declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "output"}): Output
+declare function byteSource(ref: {type: "snapshot", id: number, stream: "stdout" | "stderr" | "output", until: number, eof: boolean}): Snapshot`,
     details:
       "byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a byte result.",
   },
@@ -231,6 +240,7 @@ ${callGuide}`;
 
 const parents = new Map([
   ["processjob", "job"],
+  ["bashjob", "job"],
   ["filesource", "source"],
   ["readable", "source"],
   ["output", "readable"],

@@ -6,19 +6,30 @@ import type { ByteReader, ByteStream, ByteWriter } from "../execution/io.js";
 import { json } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
 
+// The platform spawner supplies sockets. Bash process substitution creates
+// a real pipe before the user shell starts. A separate exec keeps the relay
+// out of its job table ($! and wait) and closes the temporary pipe descriptor.
+// The launcher runs with -p to skip BASH_ENV. Only the user shell loads it.
+// The spawner sends SIGTERM to the group on nonzero exit. The relay must
+// finish draining the pipe in that case. Set the disposition before fork to
+// avoid a race, and restore it before running the user's command.
+const sharedPipe = `relay=$(command -p -v cat) || exit 127
+trap '' TERM
+exec > >(exec "$relay") 2>&1 || exit 1
+trap - TERM
+exec "$@"`;
+
 const historyBytesPerStream = 1024 * 1024;
 
 export interface ProcessExecution {
   readonly kind: "process";
   readonly stdin?: ByteWriter;
-  readonly stdout: ByteReader;
-  readonly stderr: ByteReader;
-  readonly combined: ByteReader;
-  readonly output: ByteReader;
+  readonly output: ByteReader & { readonly stderr?: ByteReader };
 }
 
 export interface Command {
   readonly executable: string;
+  readonly merged?: boolean;
   readonly args?: ReadonlyArray<string>;
   readonly cwd?: string | undefined;
   readonly stdin?: ByteStream | "interactive" | undefined;
@@ -46,7 +57,7 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* (
   env: Readonly<Record<string, Redacted.Redacted<string>>>,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  return Effect.fnUntraced(function* ({ executable, args = [], cwd, stdin }: Command) {
+  return Effect.fnUntraced(function* ({ executable, args = [], cwd, stdin, merged }: Command) {
     let input: Queue.Queue<Uint8Array, Cause.Done> | undefined;
     let feed: ChildProcess.CommandInput;
     if (stdin === "interactive") {
@@ -57,29 +68,28 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* (
     }
     const prepare: Prepare<ProcessExecution> = (open) => {
       const stdout = open(historyBytesPerStream);
-      const stderr = open(historyBytesPerStream);
-      const combined = open(historyBytesPerStream);
+      const stderr = merged ? undefined : open(historyBytesPerStream);
       const run = Effect.gen(function* () {
+        const launch = merged
+          ? { program: "bash", args: ["-p", "-c", sharedPipe, "waykr", executable, ...args] }
+          : { program: executable, args };
         const child = yield* spawner.spawn(
-          ChildProcess.make(executable, args, {
+          ChildProcess.make(launch.program, launch.args, {
             cwd,
             env,
             stdin: feed,
             forceKillAfter: "1 second",
           }),
         );
-        const drain = (name: "stdout" | "stderr", log: typeof stdout) =>
-          Stream.runForEach(child[name], (chunk) =>
-            Effect.sync(() => {
-              log.append(chunk);
-              combined.append(chunk);
-            }),
-          ).pipe(Effect.ensuring(Effect.sync(log.end)));
-        // Both pipes can reach EOF while the process is still waiting for input.
-        const drainBoth = Effect.all([drain("stdout", stdout), drain("stderr", stderr)], {
-          concurrency: "unbounded",
-        }).pipe(Effect.ensuring(Effect.sync(combined.end)));
-        const [exit] = yield* Effect.all([child.exitStatus, drainBoth], {
+        const drain = (stream: typeof child.stdout, log: typeof stdout) =>
+          Stream.runForEach(stream, (chunk) => Effect.sync(() => log.append(chunk))).pipe(
+            Effect.ensuring(Effect.sync(log.end)),
+          );
+        // In merged mode only launcher diagnostics can reach the original stderr.
+        const drains = stderr
+          ? [drain(child.stdout, stdout), drain(child.stderr, stderr)]
+          : [drain(child.all, stdout)];
+        const [exit] = yield* Effect.all([child.exitStatus, ...drains] as const, {
           concurrency: "unbounded",
         });
         return json(exit._tag === "Exited" ? { exitCode: exit.code } : { signal: exit.signal });
@@ -87,10 +97,7 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* (
       return {
         execution: {
           kind: "process",
-          stdout,
-          stderr,
-          combined,
-          output: combined,
+          output: stderr ? { ...stdout, stderr } : stdout,
           ...(input && { stdin: writer(input) }),
         },
         run,

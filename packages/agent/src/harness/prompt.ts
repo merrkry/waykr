@@ -17,7 +17,7 @@ To see output and exit status, return the process handle directly. This works fo
 To use the full output in JavaScript, wait for the stream to close.
 
     const p = await bash("make test")
-    const output = await p.combined.text()
+    const output = await p.output.text()
     return {status: await p.result(), tail: output.slice(-2000)}
 
 await bash(command) starts the command and gives you a handle immediately. To run commands in sequence, await completion explicitly.
@@ -52,7 +52,7 @@ Work continues when the wait ends. If work is running or output remains unread, 
 Use IDs from replies or await list(). Never infer a process ID from a script ID. Check kind before reading streams or cancelling work.
 
 - "quickjs" identifies the script, even while it waits for a process. Processes it started keep running if you cancel the script.
-- "process" identifies a command. Only processes have stdout, stderr and combined. To stop a command, call await execution(processId).cancel().
+- "process" identifies a command. Check streams in its summary. Default bash uses one shared pipe (merged) with p.output. Use bash(command, {stderr:"separate"}) or spawn for separate p.stdout and p.stderr. To stop a command, call await execution(processId).cancel().
 
 Use await execution(id).status() to check one job immediately. In text(p) or nested JSON a handle contributes only {id}. For multiple commands, select the fields you need explicitly.
 
@@ -79,11 +79,11 @@ A restored conversation can mention work from another supervisor. Check await li
 
 ## Work with a process
 
-For complete characters available so far, use await (await p.stdout.snapshot()).text(). A snapshot fixes the byte range without waiting for EOF.
+For complete characters available so far from a default Bash job, use await (await p.output.snapshot()).text(). A snapshot fixes the byte range without waiting for EOF.
 
 For live UTF-8 from just stdout or stderr, keep a reader such as const r = p.stdout.textReader(). Use await r.read({waitMs: 1000}) for the next complete text or a pending or eof status. Save r.cursor to resume with p.stdout.textReader({cursor}). For exact bytes use p.stdout.byteReader().
 
-For incremental display of both streams, keep a reader from job.content.reader(). Each reader starts at the beginning unless you pass a saved cursor. Reading in code leaves the model’s position unchanged. Check omittedBytes for expired output and eof for the end of the stream. A process can close its streams before it exits.
+For incremental display of both streams (tagged by stream in separate mode, with no cross-stream ordering guarantee), keep a reader from job.content.reader(). Each reader starts at the beginning unless you pass a saved cursor. Reading in code leaves the model’s position unchanged. Check omittedBytes for expired output and eof for the end of the stream. A process can close its streams before it exits.
 
 spawn returns a handle as soon as the job starts. For a process, await p.result() gives {exitCode} or {signal}. A nonzero exit code is a normal result. Read retained output by process ID with await execution(id).stdout.text() or .json() up to 1 MiB.
 

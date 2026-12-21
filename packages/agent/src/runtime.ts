@@ -53,7 +53,15 @@ const makeHost = Effect.fnUntraced(function* (
         `QuickJS execution ${ref.id} has no ${ref.stream}. Use execution(${ref.id}).result() for its return value or return execution(${ref.id}) to see output and status.`,
       );
     }
-    const log = execution[ref.stream];
+    const primary = execution.output;
+    if (primary.stderr ? ref.stream === "output" : ref.stream !== "output") {
+      return yield* invalid(
+        primary.stderr
+          ? "Use stdout or stderr for this process"
+          : "Use output for merged Bash output",
+      );
+    }
+    const log = ref.stream === "stderr" && primary.stderr ? primary.stderr : primary;
     const { bytes, start, eof } = log.info();
     const until = ref.type === "snapshot" ? ref.until : bytes;
     if (!Number.isSafeInteger(until) || until < 0 || until > bytes) {

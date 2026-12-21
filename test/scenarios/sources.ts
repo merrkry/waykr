@@ -29,7 +29,7 @@ const scenario = Effect.gen(function* () {
     await close(p.id)
     const parsed = await pending
     await p.result()
-    return [first.parts[0].text, await prefix.text(), partial, parsed, await p.combined.text(),
+    return [first.parts[0].text, await prefix.text(), partial, parsed, await p.stdout.text(),
       await p.stderr.text(), (await reader.read()).parts[0].text, await p.stdout.json()]
   `),
     ["[1", "[1", "SyntaxError", [1, 2], "[1,2]", "", ",2]", [1, 2]],
@@ -38,8 +38,8 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* run(`
     const p = await bash("printf 中")
-    const bytes = await p.stdout.bytes()
-    return [bytes.length, [...bytes], await p.combined.text()]
+    const bytes = await p.output.bytes()
+    return [bytes.length, [...bytes], await p.output.text()]
   `),
     [3, [228, 184, 173], "中"],
   );
@@ -48,22 +48,22 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* run(String.raw`
     const p = await bash("printf 'A\\344'; read -r line; printf '\\270\\255'; read -r line", {stdin:{type:"interactive"}})
-    const raw = p.stdout.byteReader()
+    const raw = p.output.byteReader()
     while (raw.cursor < 2) await raw.read()
-    const cut = await p.stdout.snapshot()
+    const cut = await p.output.snapshot()
     const r = cut.textReader()
     const first = await r.read()
     const end = await r.read()
-    const live = p.stdout.textReader({cursor:r.cursor})
+    const live = p.output.textReader({cursor:r.cursor})
     await write(p.id,"go\n")
     const next = await live.read()
     await close(p.id)
     await p.result()
-    const final = await p.stdout.snapshot()
+    const final = await p.output.snapshot()
     const saved = byteSource(JSON.parse(JSON.stringify(cut)))
     const copy = await bash("cat",{stdin:cut})
     return [cut.until,cut.eof,first.data,end.status,r.cursor,next.data,live.cursor,
-      await saved.text(),[...await copy.stdout.bytes()],final.eof,await final.text()]
+      await saved.text(),[...await copy.output.bytes()],final.eof,await final.text()]
     `),
     [2, false, "A", "eof", 1, "中", 4, "A", [65, 228], true, "A中"],
   );
@@ -73,11 +73,11 @@ const scenario = Effect.gen(function* () {
       yield* run(
         String.raw`
       const p=await bash("printf '\\"+input.toString(8)+"'; read -r line",{stdin:{type:"interactive"}})
-      await p.stdout.byteReader().read()
-      const cut=await p.stdout.snapshot()
+      await p.output.byteReader().read()
+      const cut=await p.output.snapshot()
       await close(p.id)
       await p.result()
-      const final=await p.stdout.snapshot()
+      const final=await p.output.snapshot()
       const read=s=>Promise.all([s.text().catch(e=>e.name),s.textReader().read().then(v=>v.status,e=>e.name)])
       return [await read(cut),await read(final)]
     `,

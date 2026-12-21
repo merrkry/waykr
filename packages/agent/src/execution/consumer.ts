@@ -1,9 +1,10 @@
 import { isUtf8 } from "node:buffer";
+import { Effect } from "effect";
 import type { Schema } from "effect";
 import { invalid } from "../input.js";
 import type { History } from "./history.js";
 
-export type Output = Pick<History, "info" | "readPage" | "waitFor">;
+export type Output = Pick<History, "info" | "readPage" | "waitFor"> & { readonly stderr?: Output };
 
 export interface ReadOptions {
   waitMs?: number;
@@ -11,7 +12,7 @@ export interface ReadOptions {
 }
 
 export type ContentPart =
-  | { type: "text"; text: string; lossy?: true }
+  | { type: "text"; text: string; lossy?: true; stream?: "stdout" | "stderr" }
   | { type: "reference"; reference: Schema.JsonObject };
 
 // A replacement character can occupy a different number of bytes from its
@@ -80,12 +81,63 @@ export function readContent(output: Output, offset: number, maxBytes: number, ma
   return { parts, omittedBytes: from - offset, next, eof: eof && next === bytes };
 }
 
+export type Position = number | readonly [stdout: number, stderr: number, preferError: boolean];
+
+// A split process has no cross-pipe byte order. Alternate ready streams and
+// leave an incomplete character in its own history even if the other is busy.
+export function readDisplay(output: Output, position: Position, maxBytes: number, maxParts = 256) {
+  const err = output.stderr;
+  if (!err) {
+    if (typeof position !== "number") {
+      throw invalid("Invalid content cursor");
+    }
+    return readContent(output, position, maxBytes, maxParts);
+  }
+  const [outPos, errPos, preferError] =
+    typeof position === "number" ? ([position, 0, false] as const) : position;
+  for (const error of [preferError, !preferError]) {
+    const source = error ? err : output;
+    const offset = error ? errPos : outPos;
+    const page = readContent(source, offset, maxBytes, maxParts);
+    if (page.next !== offset) {
+      const other = (error ? output : err).info();
+      const next: Position = error ? [outPos, page.next, false] : [page.next, errPos, true];
+      const stream = error ? ("stderr" as const) : ("stdout" as const);
+      const parts = page.parts.map((part) => ({ ...part, stream }));
+      return {
+        ...page,
+        parts,
+        next,
+        eof: page.eof && other.eof && other.bytes === (error ? outPos : errPos),
+      };
+    }
+  }
+  const out = output.info();
+  const error = err.info();
+  return {
+    parts: [],
+    next: position,
+    omittedBytes: 0,
+    eof: out.eof && error.eof && outPos === out.bytes && errPos === error.bytes,
+  };
+}
+
+export function waitForOutput(output: Output) {
+  const out = output.info();
+  const err = output.stderr?.info();
+  if (!output.stderr || !err || err.eof) {
+    return output.waitFor(out.bytes);
+  }
+  const stderr = output.stderr.waitFor(err.bytes);
+  return out.eof ? stderr : Effect.raceFirst(output.waitFor(out.bytes), stderr);
+}
+
 export function makeOutputConsumer() {
   // Entries own their output. A consumer must not keep released executions alive.
-  const positions = new WeakMap<Output, number>();
+  const positions = new WeakMap<Output, Position>();
   return function peek(output: Output, maxBytes: number) {
     const offset = positions.get(output) ?? 0;
-    const { parts, next, omittedBytes, eof } = readContent(output, offset, maxBytes, 1);
+    const { parts, next, omittedBytes, eof } = readDisplay(output, offset, maxBytes, 1);
     // Rendering a reference may suspend. Only one concurrent observation
     // can claim the part, and a deferred image stays at the same position.
     function commit() {
@@ -100,7 +152,11 @@ export function makeOutputConsumer() {
       omittedBytes,
       eof,
       commit,
-      more: next > offset && next < output.info().bytes,
+      more:
+        next !== offset &&
+        (typeof next === "number"
+          ? next < output.info().bytes
+          : next[0] < output.info().bytes || next[1] < (output.stderr?.info().bytes ?? 0)),
     };
   };
 }

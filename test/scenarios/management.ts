@@ -21,7 +21,7 @@ const scenario = Effect.gen(function* () {
     code: `
     notify("starting")
     const p = await bash("printf 42")
-    return p.stdout.text()
+    return p.output.text()
   `,
   });
   yield* Deferred.await(pressure);
