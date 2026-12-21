@@ -28,6 +28,19 @@ const scenario = Effect.gen(function* () {
     ]),
   });
 
+  // Both URL inputs and setter arguments cross the WASM string boundary.
+  const bom = yield* runtime.evaluate({
+    code: `
+      const url = new URL("\\uFEFFfile", "https://example.org/")
+      url.search = "\\uFEFFx=1"
+      return [url.href, url.searchParams.get("\\uFEFFx")]
+    `,
+  });
+  assert.deepEqual(yield* runtime.result(bom), {
+    status: "succeeded",
+    value: json(["https://example.org/%EF%BB%BFfile?%EF%BB%BFx=1", "1"]),
+  });
+
   const error = yield* runtime.evaluate(
     { code: 'try { await fail() } catch (e) { throw TypeError("guest: " + e.message) }' },
     {
