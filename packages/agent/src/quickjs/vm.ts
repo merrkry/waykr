@@ -10,11 +10,26 @@ import { bootstrap } from "./prelude.js";
 const maxPendingCalls = 64;
 const maxPendingArgBytes = 16 * 1024 * 1024;
 
-let modulePromise: Promise<WebAssembly.Module> | undefined;
+async function compile(specifier: string) {
+  const data = await readFile(new URL(import.meta.resolve(specifier)));
+  return WebAssembly.compile(data);
+}
+
+async function compileModules() {
+  const names = ["encoding", "url", "headers", "structured-clone"];
+  const [wasm, extensions] = await Promise.all([
+    compile("quickjs-wasi/quickjs.wasm"),
+    Promise.all(
+      names.map(async (name) => ({ name, wasm: await compile(`quickjs-wasi/${name}.so`) })),
+    ),
+  ]);
+  return { wasm, extensions };
+}
+
+export type WasmModules = Awaited<ReturnType<typeof compileModules>>;
+let modulePromise: Promise<WasmModules> | undefined;
 export function loadWasm() {
-  return (modulePromise ??= readFile(
-    new URL(import.meta.resolve("quickjs-wasi/quickjs.wasm")),
-  ).then((data) => WebAssembly.compile(data)));
+  return (modulePromise ??= compileModules());
 }
 
 export interface Program {
@@ -295,7 +310,7 @@ function bootstrapGuest(
 type Source = { program: Program; names: ReadonlyArray<string> } | { parked: ParkedVm };
 
 export async function openVm(
-  wasm: WebAssembly.Module,
+  modules: WasmModules,
   source: Source,
   host: VmHost,
 ): Promise<VmSession> {
@@ -303,7 +318,7 @@ export async function openVm(
   const memoryLimit =
     ("program" in source ? source.program : source.parked).memoryLimit ?? vmMemoryLimit;
   const options = {
-    wasm,
+    ...modules,
     memoryLimit,
     maxStackSize: MAX_STACK_SIZE,
     interruptHandler: host.interrupted,

@@ -6,6 +6,28 @@ import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
   const runtime = yield* testRuntime({ limits: { maxRunning: 2 } });
+  const web = yield* runtime.evaluate({
+    code: `
+      const url = new URL("https://example.org/?tag=a&tag=b")
+      const headers = new Headers()
+      for (const tag of url.searchParams.getAll("tag")) headers.append("X-Tag", tag)
+      const copy = structuredClone({ tags: [...url.searchParams] })
+      url.searchParams.set("tag", "c")
+      return [headers.get("x-tag"), copy.tags, url.search]
+    `,
+  });
+  assert.deepEqual(yield* runtime.result(web), {
+    status: "succeeded",
+    value: json([
+      "a, b",
+      [
+        ["tag", "a"],
+        ["tag", "b"],
+      ],
+      "?tag=c",
+    ]),
+  });
+
   const error = yield* runtime.evaluate(
     { code: 'try { await fail() } catch (e) { throw TypeError("guest: " + e.message) }' },
     {

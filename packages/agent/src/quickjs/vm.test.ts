@@ -2,22 +2,22 @@ import { zstdDecompressSync } from "node:zlib";
 import { QuickJS } from "quickjs-wasi";
 import { expect, it } from "vitest";
 import { ExecutionReference, loadWasm, openVm } from "./vm.js";
-import type { Call, ParkedVm, Program, Reply, VmHost, VmValue } from "./vm.js";
+import type { Call, ParkedVm, Program, Reply, VmHost, VmValue, WasmModules } from "./vm.js";
 
 interface Bridge extends VmHost {
   names: Array<string>;
   replies: AsyncIterator<Reply>;
 }
 
-function startVm(wasm: WebAssembly.Module, program: Program, names: Array<string>, host: VmHost) {
+function startVm(wasm: WasmModules, program: Program, names: Array<string>, host: VmHost) {
   return openVm(wasm, { program, names }, host);
 }
 
-function restoreVm(wasm: WebAssembly.Module, parked: ParkedVm, host: VmHost) {
+function restoreVm(wasm: WasmModules, parked: ParkedVm, host: VmHost) {
   return openVm(wasm, { parked }, host);
 }
 
-async function runVm(wasm: WebAssembly.Module, program: Program, host: Bridge): Promise<VmValue> {
+async function runVm(wasm: WasmModules, program: Program, host: Bridge): Promise<VmValue> {
   const session = await startVm(wasm, program, host.names, host);
   try {
     let outcome = await session.advance();
@@ -50,6 +50,78 @@ const noCalls = () => ({
   },
   output() {},
   interrupted: () => false,
+});
+
+it("preserves a partial UTF-8 character when a decoder is parked and restored", async () => {
+  const calls: Array<Call> = [];
+  const host = { ...noCalls(), call: (request: Call) => calls.push(request) };
+  const code = `
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    const first = decoder.decode(Uint8Array.of(65, 0xf0, 0x9f), { stream: true })
+    const { data } = await more()
+    return [first, decoder.decode(data), decoder.decode()]
+  `;
+  const session = await startVm(wasm, { code }, ["more"], host);
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  const restored = await restoreVm(wasm, session.park(), host);
+  const reply = { id: calls[0]!.id, value: null, bytes: Uint8Array.of(0xa6, 0x8b, 66) };
+  expect(await restored.advance([reply])).toEqual({ status: "completed", value: ["A", "🦋B", ""] });
+});
+
+it("replaces malformed UTF-8 by default and rejects it in fatal mode, including on flush", async () => {
+  const code = `
+    const invalid = Uint8Array.of(0xff)
+    const strict = new TextDecoder("utf8", { fatal: true })
+    const errors = []
+    try { strict.decode(invalid) } catch (e) { errors.push(e.name) }
+    strict.decode(Uint8Array.of(0xc9), { stream: true })
+    try { strict.decode() } catch (e) { errors.push(e.name) }
+    return [new TextDecoder().decode(invalid), ...errors]
+  `;
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual(["�", "TypeError", "TypeError"]);
+});
+
+it("keeps URL and searchParams linked in both directions across a parked VM", async () => {
+  const calls: Array<Call> = [];
+  const host = { ...noCalls(), call: (request: Call) => calls.push(request) };
+  const code = `
+    const url = new URL("/a?z=1&z=2#top", "https://example.org")
+    const params = url.searchParams
+    const result = [params instanceof URLSearchParams, params.getAll("z")]
+    params.append("a", "中 +")
+    params.sort()
+    result.push(url.href)
+    await resume()
+    url.search = "?a=3&a=4"
+    result.push(params === url.searchParams, [...params])
+    url.href = "https://example.net/b??q=x+y#end"
+    result.push(params === url.searchParams, params.get("?q"))
+    params.set("?q", "é")
+    result.push(url.search)
+    params.delete("?q")
+    result.push(url.href)
+    return result
+  `;
+  const session = await startVm(wasm, { code }, ["resume"], host);
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  const restored = await restoreVm(wasm, session.park(), host);
+  expect(await restored.advance([{ id: calls[0]!.id, value: null }])).toEqual({
+    status: "completed",
+    value: [
+      true,
+      ["1", "2"],
+      "https://example.org/a?a=%E4%B8%AD+%2B&z=1&z=2#top",
+      true,
+      [
+        ["a", "3"],
+        ["a", "4"],
+      ],
+      true,
+      "x y",
+      "?%3Fq=%C3%A9",
+      "https://example.net/b#end",
+    ],
+  });
 });
 
 it("resumes a closure across out-of-order replies and a subsequent call", async () => {
@@ -405,7 +477,7 @@ it("does not grow WASM heap allocations across repeated park and restore cycles 
     const memory = parked.compressed
       ? new Uint8Array(zstdDecompressSync(parked.snapshot.memory))
       : parked.snapshot.memory;
-    using vm = await QuickJS.restore({ ...parked.snapshot, memory }, { wasm });
+    using vm = await QuickJS.restore({ ...parked.snapshot, memory }, wasm);
     const exports = vm._getExports();
     const linearBytes = exports.memory.buffer.byteLength;
     let freeBoxes = 0;
