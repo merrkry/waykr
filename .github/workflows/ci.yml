@@ -12,4 +12,8 @@ jobs:
       - uses: jdx/mise-action@v5
       - run: pnpm install --frozen-lockfile
       - run: mise run check
+      - uses: actions/cache@v6
+        with:
+          path: .cache/wpt
+          key: wpt-${{ hashFiles('test/wpt.json') }}
       - run: mise run test

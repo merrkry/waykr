@@ -124,6 +124,171 @@ it("keeps URL and searchParams linked in both directions across a parked VM", as
   });
 });
 
+it("constructs independent query lists from records, iterables and other params", async () => {
+  const code = `
+    const source = new URLSearchParams([["a", 1], ["b", "two words"], ["a", "+"]])
+    const copy = new URLSearchParams(source)
+    const row = copy.entries().next().value
+    row[1] = "changed"
+    source.set("a", "new")
+    const record = new URLSearchParams({a: "中", b: null})
+    const iterable = new URLSearchParams(new Map([["x", "y"]]))
+    copy.delete("a", "1")
+    return [String(source), String(copy), copy.size, copy.has("a", "+"), copy.has("a", "1"),
+      String(record), String(iterable), copy.get("missing")]
+  `;
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
+    "a=new&b=two+words",
+    "b=two+words&a=%2B",
+    2,
+    true,
+    false,
+    "a=%E4%B8%AD&b=null",
+    "x=y",
+    null,
+  ]);
+});
+
+it("removes one query separator and preserves encoded bytes and empty keys", async () => {
+  const code = `
+    const url = new URL("https://example.org/??a=1&=b+c&v=%FF&nul=%00#frag")
+    const standalone = new URLSearchParams(url.search)
+    const entries = [...standalone]
+    standalone.append("raw", "\\ud800")
+    return [[...url.searchParams], entries, standalone.toString()]
+  `;
+  const pairs = [
+    ["?a", "1"],
+    ["", "b c"],
+    ["v", "�"],
+    ["nul", "\0"],
+  ];
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
+    pairs,
+    pairs,
+    "%3Fa=1&=b+c&v=%EF%BF%BD&nul=%00&raw=%EF%BF%BD",
+  ]);
+});
+
+it("keeps the query iterator position after exhaustion and early loop exit", async () => {
+  const code = `
+    const p = new URLSearchParams()
+    const it = p.entries()
+    const empty = it.next().done
+    p.append("a", "1")
+    p.append("b", "2")
+    for (const pair of it) break
+    return [empty, ...it]
+  `;
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([true, ["b", "2"]]);
+});
+
+it("keeps live iterators and pending URL edits through park and restore", async () => {
+  const code = `
+    const url = new URL("https://example.org/?a=1&b=2")
+    const p = url.searchParams
+    const entries = p.entries()
+    const keys = p.keys()
+    const values = p.values()
+    entries.next()
+    keys.next()
+    values.next()
+    p.set("b", "3")
+    await resume()
+    const result = [entries.next().value, url.href]
+    url.search = "c=1&d=3"
+    result.push(keys.next().value)
+    url.href = "https://example.net/?x=a&y=b"
+    result.push(values.next().value, p === url.searchParams)
+    const seen = []
+    p.forEach((value, name, self) => {
+      seen.push(value)
+      if (name === "x") self.set("y", "updated")
+    })
+    return [...result, seen, url.search]
+  `;
+  const session = await startVm(wasm, { code }, ["resume"], { ...noCalls(), call() {} });
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  const restored = await restoreVm(wasm, session.park(), noCalls());
+  expect(await restored.advance([{ id: 1, value: null }])).toEqual({
+    status: "completed",
+    value: [
+      ["b", "3"],
+      "https://example.org/?a=1&b=3",
+      "d",
+      "b",
+      true,
+      ["a", "updated"],
+      "?x=a&y=updated",
+    ],
+  });
+});
+
+it("normalizes relative URLs and preserves pending edits across field setters", async () => {
+  const code = `
+    const u = URL.parse("../a?#", "https://example.org/d/path")
+    const before = [u.href, u.search, u.hash]
+    u.searchParams.append("q", "a ~")
+    u.hostname = "bücher.example"
+    u.port = "8080"
+    u.username = "user name"
+    u.password = "pass"
+    u.pathname = "文件"
+    u.hash = "new fragment"
+    const href = String(u)
+    u.searchParams.append("unused", "1")
+    u.search = ""
+    return [before, u.origin, u.host, href, u.toJSON(), u.searchParams.size,
+      URL.parse("bad"), URL.canParse("bad"), URL.canParse("/", u)]
+  `;
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
+    ["https://example.org/a?#", "", ""],
+    "https://xn--bcher-kva.example:8080",
+    "xn--bcher-kva.example:8080",
+    "https://user%20name:pass@xn--bcher-kva.example:8080/%E6%96%87%E4%BB%B6?q=a+%7E#new%20fragment",
+    "https://user%20name:pass@xn--bcher-kva.example:8080/%E6%96%87%E4%BB%B6#new%20fragment",
+    0,
+    null,
+    false,
+    true,
+  ]);
+});
+
+it("replaces an href even if percent encoding expanded the old URL past the input limit", async () => {
+  const code = `
+    const u = new URL("https://example.org/" + "中".repeat(120000))
+    const params = u.searchParams
+    u.href = "https://example.net/?x=1"
+    return [u.href, params.get("x")]
+  `;
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
+    "https://example.net/?x=1",
+    "1",
+  ]);
+});
+
+it("rejects invalid URLs and malformed pairs without changing the existing URL", async () => {
+  const code = `
+    const u = new URL("https://example.org/")
+    u.searchParams.append("a", "1")
+    const failures = [
+      () => new URL("bad"),
+      () => { u.href = "bad" },
+      () => new URLSearchParams([["x"]]),
+      () => new URLSearchParams([["x","y","z"]]),
+      () => new URLSearchParams(["xy"]),
+      () => u.searchParams.set("x"),
+      () => u.searchParams.append("x", Symbol()),
+      () => new URLSearchParams("a".repeat(1048577)),
+    ].map(fn => { try { fn(); return null } catch (e) { return e.name } })
+    return [u.href, failures]
+  `;
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
+    "https://example.org/?a=1",
+    [...Array(7).fill("TypeError"), "RangeError"],
+  ]);
+});
+
 it("resumes a closure across out-of-order replies and a subsequent call", async () => {
   const calls: Array<Call> = [];
   const output: Array<string> = [];

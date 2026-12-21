@@ -6,6 +6,7 @@ import type { JSValueHandle, Snapshot } from "quickjs-wasi";
 import { vmMemoryLimit } from "./protocol.js";
 import { parseJson } from "../json.js";
 import { bootstrap } from "./prelude.js";
+import { urlBinding } from "./url.js";
 
 const maxPendingCalls = 64;
 const maxPendingArgBytes = 16 * 1024 * 1024;
@@ -16,7 +17,7 @@ async function compile(specifier: string) {
 }
 
 async function compileModules() {
-  const names = ["encoding", "url", "headers", "structured-clone"];
+  const names = ["encoding", "headers", "structured-clone"];
   const [wasm, extensions] = await Promise.all([
     compile("quickjs-wasi/quickjs.wasm"),
     Promise.all(
@@ -113,6 +114,7 @@ function decodeGuestValue(value: JSValueHandle): VmValue {
 // Only the guest owns promise resolvers. The host needs the outstanding
 // argument sizes to enforce both budgets after migration to another worker.
 function makeBindings(
+  vm: QuickJS,
   host: VmHost,
   undefinedHandle: JSValueHandle,
   entries: ParkedVm["pendingBytes"] = [],
@@ -162,7 +164,7 @@ function makeBindings(
     used -= bytes;
   }
 
-  return { call, output, consume, pending };
+  return { call, output, consume, pending, url: urlBinding(vm, undefinedHandle) };
 }
 
 function encodeReply(vm: QuickJS, reply: Reply) {
@@ -303,7 +305,17 @@ function bootstrapGuest(
   using globals = vm.newString(JSON.stringify(names));
   using call = vm.newFunction("call", bindings.call);
   using output = vm.newFunction("output", bindings.output);
-  using handles = vm.callFunction(bootstrapFn, undefinedHandle, code, input, globals, call, output);
+  using url = vm.newFunction("url", bindings.url);
+  using handles = vm.callFunction(
+    bootstrapFn,
+    undefinedHandle,
+    code,
+    input,
+    globals,
+    call,
+    output,
+    url,
+  );
   return { main: handles.getProp("main"), settle: handles.getProp("settle") };
 }
 
@@ -337,7 +349,7 @@ export async function openVm(
   try {
     // All callbacks borrow one handle for this residency, outside any scope.
     const undefinedHandle = vm.getUndefined();
-    const bindings = makeBindings(host, undefinedHandle, parked?.pendingBytes);
+    const bindings = makeBindings(vm, host, undefinedHandle, parked?.pendingBytes);
     const init = { vm, host, undefinedHandle, memoryLimit, bindings };
     if ("program" in source) {
       const handles = bootstrapGuest(vm, source.program, source.names, undefinedHandle, bindings);
@@ -345,6 +357,7 @@ export async function openVm(
     }
     vm.registerHostCallback("call", bindings.call);
     vm.registerHostCallback("output", bindings.output);
+    vm.registerHostCallback("url", bindings.url);
     const { tokens } = source.parked;
     const main = vm.importHandle(tokens.main);
     const settle = vm.importHandle(tokens.settle);
