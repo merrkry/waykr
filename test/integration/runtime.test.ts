@@ -7,6 +7,7 @@ for (const scenario of [
   "codemode",
   "process",
   "quickjs",
+  "url-wpt",
   "pool",
   "resources",
   "composition",

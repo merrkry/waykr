@@ -32,9 +32,13 @@ depends = ["build:packages"]
 description = "Compile workspace packages and integration scenarios"
 run = "pnpm exec tsc -p tsconfig.build.json"
 
+[tasks."fetch:wpt"]
+description = "Verify and cache pinned Web Platform Tests in this checkout"
+run = "node test/fetch-wpt.ts"
+
 [tasks.test]
 description = "Run unit tests and compiled scenarios under Node and Bun"
-depends = ["build"]
+depends = ["build", "fetch:wpt"]
 run = "pnpm exec vitest run"
 
 [tasks."test:unit"]
