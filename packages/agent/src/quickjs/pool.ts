@@ -7,7 +7,7 @@ import { defaults, RunQueue } from "./scheduler.js";
 import type { PoolOptions, PoolPriority } from "./scheduler.js";
 import { captureProgram, captureReply, launchWorker, send } from "./transport.js";
 import { loadWasm } from "./vm.js";
-import type { ParkedVm, Program, Reply } from "./vm.js";
+import type { ParkedVm, Program, Reply, WasmModules } from "./vm.js";
 
 const closedMessage = "QuickJS worker pool closed";
 const lastTurn = 2_147_483_647;
@@ -73,7 +73,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
   const slots = new Set<Slot>();
   const executions = new Set<Execution>();
   const queue = new RunQueue<Execution>(config);
-  let wasm: WebAssembly.Module | undefined;
+  let wasm: WasmModules | undefined;
   let loading = false;
   let closing: PromiseWithResolvers<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -161,9 +161,9 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
     schedule();
   }
 
-  function launch(module: WebAssembly.Module) {
+  function launch(modules: WasmModules) {
     const slot: Slot = {
-      ...launchWorker(module),
+      ...launchWorker(modules),
       phase: { kind: "booting" },
       turnId: 0,
       quantumStart: 0,
@@ -181,9 +181,9 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
       if (!loading) {
         loading = true;
         void loadWasm().then(
-          (module) => {
+          (modules) => {
             loading = false;
-            wasm = module;
+            wasm = modules;
             schedule();
           },
           (error: unknown) => {

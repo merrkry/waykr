@@ -91,6 +91,33 @@ const scenario = Effect.gen(function* () {
     ],
   );
 
+  assert.deepEqual(
+    yield* run(String.raw`
+    const p = await bash("printf '\\357\\273\\277go:\\311'; read -r line; printf '\\231\\312\\203'; read -r line", {stdin:{type:"interactive"}})
+    const reader = p.output.byteReader()
+    const decoder = new TextDecoder("utf-8", {fatal:true})
+    async function readThrough(end) {
+      let value = ""
+      while (reader.cursor < end) {
+        const chunk = await reader.read({maxBytes:1})
+        if (chunk.status !== "data") throw Error("Unexpected end of output")
+        value += decoder.decode(chunk.data, {stream:true})
+      }
+      return value
+    }
+    const first = await readThrough(7)
+    await write(p.id, "go\n")
+    const rest = await readThrough(10) + decoder.decode()
+    const live = await p.status()
+    await close(p.id)
+    await p.result()
+    const encoder = new TextEncoder()
+    const target = new Uint8Array(3)
+    return [first, rest, live.status, [...encoder.encode(rest)], encoder.encodeInto(rest, target), [...target]]
+  `),
+    ["go:", "əʃ", "running", [201, 153, 202, 131], { read: 1, written: 2 }, [201, 153, 0]],
+  );
+
   for (const byte of [255, 228]) {
     assert.deepEqual(
       yield* run(

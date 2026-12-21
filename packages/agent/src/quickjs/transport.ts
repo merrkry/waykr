@@ -1,9 +1,9 @@
 import { Worker } from "node:worker_threads";
 import type { Schema } from "effect";
 import type { HostCommand, OwnedReply, WorkerBootstrap } from "./protocol.js";
-import type { Program, Reply } from "./vm.js";
+import type { Program, Reply, WasmModules } from "./vm.js";
 
-export function launchWorker(wasm: WebAssembly.Module) {
+export function launchWorker(wasm: WasmModules) {
   const slots = new Int32Array(new SharedArrayBuffer(8));
   const workerData: WorkerBootstrap = { wasm, slots };
   // Node rejects --input-type when loading a worker from a file.

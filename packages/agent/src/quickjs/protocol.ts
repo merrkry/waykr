@@ -1,5 +1,5 @@
 import type { Schema } from "effect";
-import type { Call, ParkedVm, Program, Reply } from "./vm.js";
+import type { Call, ParkedVm, Program, Reply, WasmModules } from "./vm.js";
 
 export type OwnedReply = Reply<Uint8Array<ArrayBuffer>>;
 
@@ -8,7 +8,7 @@ export const notificationBytes = 32 * 1024;
 export const outputCredits = 16;
 
 export interface WorkerBootstrap {
-  wasm: WebAssembly.Module;
+  wasm: WasmModules;
   // slots[0]: available output credits (0..outputCredits, or -1 on cancel)
   // slots[1]: highest cancelled turnId on this worker (monotonic)
   slots: Int32Array<SharedArrayBuffer>;
