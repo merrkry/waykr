@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { connect, SessionError } from "@waykr/client";
 import type { RunEvent } from "@waykr/client";
 import { limits, reattach } from "./reattach.js";
+import { steering } from "./steering.js";
 
 const cwd = process.argv[2]!;
 const cli = fileURLToPath(import.meta.resolve("#waykr/cli.js"));
@@ -254,6 +255,7 @@ try {
   assert.equal(steered.reason, "completed");
   assert.equal(steered.text, "found");
 
+  await steering(guided);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const key = { idempotencyKey: "stable-key" };

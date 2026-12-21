@@ -52,6 +52,7 @@ function trackRun(
   store: SessionStore,
   signal: AbortSignal,
   { timeoutMs, onEvent }: RunOptions,
+  submissions: ReturnType<typeof makeSubmissions>,
 ) {
   const runId = randomUUID();
   const sessionId = session.id;
@@ -105,6 +106,11 @@ function trackRun(
     });
     return pending;
   }
+  async function insert(message: UserMessage, insertion?: Insertion) {
+    const messageId = await persist(session.appendPrompt(message, runId, insertion?.key));
+    insertion?.accept({ messageId, runId });
+    await emit(userMessage(messageId, message.content));
+  }
   return {
     sessionId,
     runId,
@@ -113,11 +119,7 @@ function trackRun(
       onEvent = undefined;
       observation.abort();
     },
-    async insert(message: UserMessage, insertion?: Insertion) {
-      const messageId = await persist(session.appendPrompt(message, runId, insertion?.key));
-      insertion?.accept({ messageId, runId });
-      await emit(userMessage(messageId, message.content));
-    },
+    insert,
     steer(content: string) {
       const cost = 1 + estimateTextTokens(content);
       if (steeringTokens + cost > model.contextWindow) {
@@ -126,10 +128,13 @@ function trackRun(
       steeringTokens += cost;
       steering.push({ role: "user", content, timestamp: Date.now() });
     },
-    hasSteering: () => steering.length > 0,
-    takeSteering() {
+    hasSteering: () => steering.length > 0 || submissions.hasSteering(),
+    async flushSteering() {
       steeringTokens = 0;
-      return steering.splice(0);
+      for (const message of steering.splice(0)) {
+        await insert(message);
+      }
+      await submissions.insertSteering(signal, insert);
     },
     emit,
     textDelta(text: string) {
@@ -213,6 +218,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
       onIdle?.();
       onIdle = undefined;
     },
+    wake,
   );
   function abort(runId?: string) {
     if (runId === undefined) {
@@ -262,7 +268,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
       expire();
     }
     const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
-    const run = trackRun(session, model, store, signal, settings);
+    const run = trackRun(session, model, store, signal, settings, submissions);
     function detach() {
       external?.removeEventListener("abort", cancel);
       run.stopObserving();

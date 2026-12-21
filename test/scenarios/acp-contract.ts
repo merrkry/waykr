@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { client, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2";
+import { client, ContentBlock, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2";
 import type {
   UpdateSessionNotification,
   PromptRequest,
@@ -115,11 +116,13 @@ export async function connect(...flags: Array<string>) {
     prompt(sessionId: string, text: string) {
       return agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
     },
-    async wait(id: string, reason: string) {
+    async wait(id: string, reason: string, after = 0) {
       while (
-        !history(id).some(
-          (e) => SessionUpdate.isStateUpdate(e) && e.state === "idle" && e.stopReason === reason,
-        )
+        !history(id)
+          .slice(after)
+          .some(
+            (e) => SessionUpdate.isStateUpdate(e) && e.state === "idle" && e.stopReason === reason,
+          )
       ) {
         await change.promise;
       }
@@ -134,6 +137,78 @@ export async function connect(...flags: Array<string>) {
       await connection.closed;
     },
   };
+}
+
+async function tools(peer: Awaited<ReturnType<typeof connect>>) {
+  const { agent, history } = peer;
+  const { sessionId } = await agent.request("session/new", { cwd });
+  function answer() {
+    const content = history(sessionId).filter(SessionUpdate.isAgentMessage).at(-1)?.content?.[0];
+    assert.ok(content && ContentBlock.isText(content));
+    return content.text;
+  }
+  await peer.prompt(sessionId, "start build");
+  const launches = join(cwd, "launches");
+  const timeout = AbortSignal.timeout(3000);
+  while (!(await readFile(launches, "utf8").catch(() => ""))) {
+    await delay(10, undefined, { signal: timeout });
+  }
+  const request = {
+    sessionId,
+    idempotencyKey: "steer",
+    prompt: [{ type: "text" as const, text: "change plan" }],
+  };
+  const [receipt, retry] = await Promise.all([
+    agent.request("session/prompt", request),
+    agent.request("session/prompt", request),
+  ]);
+  assert.deepEqual(retry, receipt);
+  await peer.wait(sessionId, "end_turn");
+  const live = history(sessionId);
+  assert.deepEqual(
+    live.filter(SessionUpdate.isStateUpdate).map((s) => s.state),
+    ["running", "idle"],
+  );
+  const users = live.filter(SessionUpdate.isUserMessage);
+  assert.equal(users.length, 2);
+  assert.equal(users[1]?.messageId, receipt.messageId);
+  const parse: (s: string) => { id: number; status: string; continueWith: string } = JSON.parse;
+  const running = parse(answer());
+  assert.equal(running.status, "running");
+  assert.equal(running.continueWith, "return execution(" + running.id + ")");
+  const calls = live.filter(SessionUpdate.isToolCallUpdate);
+  assert.deepEqual(
+    calls.map((c) => c.status),
+    ["in_progress", "completed"],
+  );
+  assert.equal(calls[0]?.toolCallId, calls[1]?.toolCallId);
+  await writeFile(join(cwd, "release"), "");
+  await peer.prompt(sessionId, "reuse " + running.id);
+  await peer.wait(sessionId, "end_turn", live.length);
+  assert.match(answer(), /"value":42/);
+  assert.equal(await readFile(launches, "utf8"), "started\n");
+  const before = history(sessionId).length;
+  await peer.prompt(sessionId, "parallel");
+  await peer.wait(sessionId, "end_turn", before);
+  const batch = history(sessionId).slice(before).filter(SessionUpdate.isToolCallUpdate);
+  const ids = new Set(batch.map((c) => c.toolCallId));
+  assert.equal(ids.size, 2);
+  for (const id of ids) {
+    assert.deepEqual(
+      batch.filter((c) => c.toolCallId === id).map((c) => c.status),
+      ["in_progress", "completed"],
+    );
+  }
+  const parseNotice: (s: string) => Array<{ output?: string; content?: Array<{ text: string }> }> =
+    JSON.parse;
+  const notice = parseNotice(answer());
+  assert.match(notice[0]?.output ?? "", /"status":"running"/);
+  assert.ok(notice[1]?.output);
+  assert.match(notice[2]?.content?.[0]?.text ?? "", /peer ready/);
+  await agent.request("session/close", { sessionId });
+  await agent.request("session/resume", { sessionId, cwd });
+  assert.deepEqual(await agent.request("session/prompt", request), receipt);
+  await agent.request("session/close", { sessionId });
 }
 
 export async function first(
@@ -229,6 +304,7 @@ export async function first(
   assert.doesNotMatch(JSON.stringify(history(a)), /private diagnostic|never-insert/);
   await agent.request("session/close", { sessionId: a });
   await assert.rejects(peer.prompt(a, "closed"), { code: -32_002, data: { sessionId: a } });
+  await tools(peer);
   const interrupted = await peer.prompt(b, "block-here");
   assert.notEqual(interrupted.messageId, receipt.messageId);
   return { request, receipt, live };

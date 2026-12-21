@@ -37,12 +37,12 @@ export function remoteRuns(
 
   async function observe(
     input: Input,
-    { signal, timeoutMs, onEvent, idempotencyKey }: SubmitOptions,
+    { signal, timeoutMs, onEvent, idempotencyKey, steer }: SubmitOptions,
     accept?: (receipt: Receipt) => void,
   ) {
     const payload = {
       ...ref,
-      mode: accept ? "submit" : "run",
+      mode: !accept ? "run" : steer ? "steer" : "submit",
       input: structuredClone(input),
       events: !!onEvent,
       ...(timeoutMs !== undefined && { timeoutMs }),
