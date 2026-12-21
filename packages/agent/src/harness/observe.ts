@@ -9,6 +9,7 @@ import { maxImageBytes, renderImage } from "../image.js";
 import type { Runtime } from "../runtime.js";
 
 export interface Batch {
+  observing: Map<number, number>;
   wake: Deferred.Deferred<void>;
   bytes: number;
   pending: number;
@@ -31,6 +32,7 @@ export function availableBytes(batch: Batch) {
 
 export function newBatch(contextWindow: number, tokens: number, pending = 0): Batch {
   return {
+    observing: new Map(),
     wake: Deferred.makeUnsafe(),
     bytes: Math.min(textBudget, Math.max(continuationBytes, tokens * 3)),
     pending,
@@ -136,10 +138,20 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
       const waitMs = remaining();
       if (waitMs) {
         // Interrupt only the non-consuming wait. Read once after either branch wins.
-        yield* Effect.raceFirst(
-          runtime.observe(id, { waitMs, maxBytes: 0 }).pipe(Effect.ignore),
-          wake,
-        );
+        const count = () => batch.observing.get(id) ?? 0;
+        batch.observing.set(id, count() + 1);
+        try {
+          yield* Effect.raceFirst(
+            runtime.observe(id, { waitMs, maxBytes: 0 }).pipe(Effect.ignore),
+            wake,
+          );
+        } finally {
+          if (count() === 1) {
+            batch.observing.delete(id);
+          } else {
+            batch.observing.set(id, count() - 1);
+          }
+        }
       }
 
       const resume = `return execution(${id})`;

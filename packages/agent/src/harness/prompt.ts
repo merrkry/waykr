@@ -51,7 +51,7 @@ Work continues when the wait ends. If work is running or output remains unread, 
 
 Use IDs from replies or await list(). Never infer a process ID from a script ID. Check kind before reading streams or cancelling work.
 
-- "quickjs" identifies the script, even while it waits for a process. Processes it started keep running if you cancel the script.
+- "quickjs" identifies the script, even while it waits for a process. Cancelling it leaves all scripts and processes it started running independently. Check list() and cancel any unwanted work separately.
 - "process" identifies a command. Check streams in its summary. Default bash uses one shared pipe (merged) with p.output. Use bash(command, {stderr:"separate"}) or spawn for separate p.stdout and p.stderr. To stop a command, call await execution(processId).cancel().
 
 Use await execution(id).status() to check one job immediately. In text(p) or nested JSON a handle contributes only {id}. For multiple commands, select the fields you need explicitly.

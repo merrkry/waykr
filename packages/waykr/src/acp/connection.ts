@@ -134,6 +134,12 @@ export async function serve(host: AcpHost, stream: Stream, signal: AbortSignal) 
       return {};
     })
     .onRequest("session/prompt", ({ params }) => active(params.sessionId).prompt(params))
+    .onRequest("tool_call/cancel", ({ params }) =>
+      active(params.sessionId).cancelExecution("quickjs", params.toolCallId),
+    )
+    .onRequest("terminal/cancel", ({ params }) =>
+      active(params.sessionId).cancelExecution("process", params.terminalId),
+    )
     .onNotification("session/cancel", ({ params }) => sessions.get(params.sessionId)?.cancel())
     .onRequest("session/close", async ({ params: { sessionId } }) => {
       const current = active(sessionId);
@@ -151,6 +157,6 @@ export async function serve(host: AcpHost, stream: Stream, signal: AbortSignal) 
     await connection.closed;
   } finally {
     signal.removeEventListener("abort", close);
-    await Promise.all([...sessions.values()].map((s) => s.close()));
+    await Promise.all([...sessions.values()].map((s) => s.close(true)));
   }
 }

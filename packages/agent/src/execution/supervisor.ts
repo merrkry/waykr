@@ -69,6 +69,7 @@ interface Entry<B extends Execution> {
   id: number;
   label: string;
   execution: B;
+  toolCallId: string | undefined;
   channels: Array<History>;
   attachments?: ReturnType<typeof makeAttachments>;
   state: State;
@@ -223,6 +224,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       label: string,
       prepare: Prepare<B>,
       mode: Admission = "normal",
+      toolCallId?: string,
     ) {
       if (closed()) {
         return yield* new SupervisorClosed();
@@ -285,6 +287,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
         // A substring can keep the entire source program alive.
         label: Array.from(label.slice(0, 256)).join(""),
         execution,
+        toolCallId,
         channels,
         state: { status: "running", fiber, done: Deferred.makeUnsafe() },
       };
@@ -446,7 +449,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       const { state } = yield* lookup(id);
       if (state.status === "running") {
         state.fiber.interruptUnsafe(yield* Effect.fiberId);
+        return true;
       }
+      return false;
     });
 
     const release = Effect.fnUntraced(function* (id: number) {
@@ -459,6 +464,25 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     return {
       start,
+      // Take one synchronous snapshot so disposal cannot race the output reads.
+      inspect<A>(
+        watch: ReadonlySet<number>,
+        project: (entry: {
+          id: number;
+          label: string;
+          execution: B;
+          status: State["status"];
+          toolCallId: string | undefined;
+        }) => A,
+      ) {
+        const view: Array<A> = [];
+        for (const { id, label, execution, state, toolCallId } of entries.values()) {
+          if (state.status === "running" || watch.has(id)) {
+            view.push(project({ id, label, execution, status: state.status, toolCallId }));
+          }
+        }
+        return view;
+      },
       observe,
       status: (id: number) => Effect.map(lookup(id), summary),
       content,

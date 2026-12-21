@@ -116,6 +116,11 @@ export async function connect(...flags: Array<string>) {
     prompt(sessionId: string, text: string) {
       return agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
     },
+    async until(id: string, ready: (items: Array<SessionUpdate>) => boolean) {
+      while (!ready(history(id))) {
+        await change.promise;
+      }
+    },
     async wait(id: string, reason: string, after = 0) {
       while (
         !history(id)
@@ -137,6 +142,22 @@ export async function connect(...flags: Array<string>) {
       await connection.closed;
     },
   };
+}
+
+// A receipt only confirms insertion. Steering can still join the first inference
+// until generation starts, so wait for a fresh delta before testing cancellation.
+async function blockGeneration(peer: Awaited<ReturnType<typeof connect>>, sessionId: string) {
+  const before = peer.history(sessionId).length;
+  const receipt = await peer.prompt(sessionId, "block-here");
+  await peer.until(sessionId, (items) =>
+    items.slice(before).some(SessionUpdate.isAgentMessageChunk),
+  );
+  return receipt;
+}
+
+function backgroundCount(items: Array<SessionUpdate>) {
+  const background = items.filter(SessionUpdate.isStateUpdate).at(-1)?.background;
+  return Array.isArray(background) ? background.length : undefined;
 }
 
 async function tools(peer: Awaited<ReturnType<typeof connect>>) {
@@ -165,10 +186,9 @@ async function tools(peer: Awaited<ReturnType<typeof connect>>) {
   assert.deepEqual(retry, receipt);
   await peer.wait(sessionId, "end_turn");
   const live = history(sessionId);
-  assert.deepEqual(
-    live.filter(SessionUpdate.isStateUpdate).map((s) => s.state),
-    ["running", "idle"],
-  );
+  const states = live.filter(SessionUpdate.isStateUpdate);
+  assert.deepEqual(states[0], { sessionUpdate: "state_update", state: "running", background: [] });
+  assert.ok(states.slice(0, -1).every((s) => s.state === "running"));
   const users = live.filter(SessionUpdate.isUserMessage);
   assert.equal(users.length, 2);
   assert.equal(users[1]?.messageId, receipt.messageId);
@@ -176,35 +196,134 @@ async function tools(peer: Awaited<ReturnType<typeof connect>>) {
   const running = parse(answer());
   assert.equal(running.status, "running");
   assert.equal(running.continueWith, "return execution(" + running.id + ")");
-  const calls = live.filter(SessionUpdate.isToolCallUpdate);
-  assert.deepEqual(
-    calls.map((c) => c.status),
-    ["in_progress", "completed"],
-  );
-  assert.equal(calls[0]?.toolCallId, calls[1]?.toolCallId);
+  const calls = live.filter(SessionUpdate.isToolCallUpdate).filter((c) => c.name === "exec");
+  const script = calls.at(-1)!;
+  assert.equal(script.status, "in_progress");
+  assert.deepEqual(script.capabilities, { cancel: {} });
+  assert.equal(calls[0]?.toolCallId, script.toolCallId);
+  const process = live.filter(SessionUpdate.isTerminalUpdate).at(-1)!;
+  assert.deepEqual(states.at(-1), {
+    sessionUpdate: "state_update",
+    state: "idle",
+    stopReason: "end_turn",
+    background: [
+      { type: "tool_call", toolCallId: script.toolCallId },
+      { type: "terminal", terminalId: process.terminalId },
+    ],
+  });
   await writeFile(join(cwd, "release"), "");
   await peer.prompt(sessionId, "reuse " + running.id);
   await peer.wait(sessionId, "end_turn", live.length);
   assert.match(answer(), /"value":42/);
   assert.equal(await readFile(launches, "utf8"), "started\n");
-  const before = history(sessionId).length;
+  const after = history(sessionId);
+  assert.deepEqual(after.filter(SessionUpdate.isStateUpdate).at(-1)?.background, []);
+  const done = after
+    .filter(SessionUpdate.isToolCallUpdate)
+    .findLast((c) => c.toolCallId === script.toolCallId);
+  assert.equal(done?.status, "completed");
+  assert.equal(done?.capabilities, null);
+  const exited = after.filter(SessionUpdate.isTerminalUpdate).at(-1);
+  assert.deepEqual(exited?.exitStatus, { exitCode: 0 });
+  assert.equal(Buffer.from(exited?.output?.data ?? "", "base64").toString(), "37");
+  const before = after.length;
   await peer.prompt(sessionId, "parallel");
   await peer.wait(sessionId, "end_turn", before);
-  const batch = history(sessionId).slice(before).filter(SessionUpdate.isToolCallUpdate);
-  const ids = new Set(batch.map((c) => c.toolCallId));
-  assert.equal(ids.size, 2);
-  for (const id of ids) {
-    assert.deepEqual(
-      batch.filter((c) => c.toolCallId === id).map((c) => c.status),
-      ["in_progress", "completed"],
-    );
-  }
+  // notify() can wake both observers before the notifying script exits.
+  await peer.until(
+    sessionId,
+    (items) =>
+      backgroundCount(items) === 2 &&
+      items
+        .slice(before)
+        .filter(SessionUpdate.isToolCallUpdate)
+        .some((c) => c.status === "completed" && !c.toolCallId.startsWith("launch:")),
+  );
+  const batch = history(sessionId).slice(before);
+  const updates = batch
+    .filter(SessionUpdate.isToolCallUpdate)
+    .filter((c) => !c.toolCallId.startsWith("launch:"));
+  assert.equal(new Set(updates.map((c) => c.toolCallId)).size, 2);
+  assert.equal(updates.filter((c) => c.status === "completed").length, 1);
   const parseNotice: (s: string) => Array<{ output?: string; content?: Array<{ text: string }> }> =
     JSON.parse;
   const notice = parseNotice(answer());
   assert.match(notice[0]?.output ?? "", /"status":"running"/);
   assert.ok(notice[1]?.output);
   assert.match(notice[2]?.content?.[0]?.text ?? "", /peer ready/);
+  const toolCallId = updates.find(
+    (c) => c.capabilities?.cancel && JSON.stringify(c.content).includes("watching"),
+  )?.toolCallId;
+  const terminalId = batch
+    .filter(SessionUpdate.isTerminalUpdate)
+    .find((t) => t.command?.includes("touch waiting"))?.terminalId;
+  assert.ok(toolCallId && terminalId);
+  const both = [
+    { type: "tool_call", toolCallId },
+    { type: "terminal", terminalId },
+  ];
+  assert.deepEqual(batch.filter(SessionUpdate.isStateUpdate).at(-1)?.background, both);
+  await agent.request("session/resume", { sessionId, cwd, replayFrom: { type: "start" } });
+  assert.deepEqual(history(sessionId).filter(SessionUpdate.isStateUpdate).at(-1)?.background, both);
+  await assert.rejects(
+    agent.request("terminal/cancel", { sessionId, terminalId: toolCallId }),
+    invalid,
+  );
+  await assert.rejects(
+    agent.request("tool_call/cancel", { sessionId, toolCallId: terminalId }),
+    invalid,
+  );
+  await agent.request("tool_call/cancel", { sessionId, toolCallId });
+  await peer.until(sessionId, (items) => backgroundCount(items) === 1);
+  assert.deepEqual(history(sessionId).at(-1), {
+    sessionUpdate: "state_update",
+    state: "idle",
+    background: [{ type: "terminal", terminalId }],
+  });
+  const cancelledTool = history(sessionId)
+    .filter(SessionUpdate.isToolCallUpdate)
+    .findLast((c) => c.toolCallId === toolCallId);
+  assert.equal(cancelledTool?.status, "cancelled");
+  assert.equal(cancelledTool?.capabilities, null);
+  await assert.rejects(agent.request("tool_call/cancel", { sessionId, toolCallId }), invalid);
+  const replayStart = history(sessionId).length;
+  await agent.request("session/resume", { sessionId, cwd, replayFrom: { type: "start" } });
+  const replayed = history(sessionId)
+    .slice(replayStart)
+    .filter(SessionUpdate.isToolCallUpdate)
+    .filter((item) => item.toolCallId === toolCallId);
+  assert.deepEqual(
+    replayed.map((item) => item.status),
+    ["cancelled"],
+  );
+  assert.equal(replayed[0]?.capabilities, null);
+  await agent.request("terminal/cancel", { sessionId, terminalId });
+  await peer.until(sessionId, (items) => backgroundCount(items) === 0);
+  assert.ok(history(sessionId).filter(SessionUpdate.isTerminalUpdate).at(-1)?.exitStatus);
+  await assert.rejects(agent.request("terminal/cancel", { sessionId, terminalId }), invalid);
+
+  const start = history(sessionId).length;
+  await peer.prompt(sessionId, "observe process");
+  await peer.until(sessionId, (items) =>
+    items
+      .slice(start)
+      .filter(SessionUpdate.isTerminalUpdate)
+      .some((t) => t.output?.data === Buffer.from("ready").toString("base64")),
+  );
+  const foreground = history(sessionId).slice(start);
+  const command = foreground.filter(SessionUpdate.isTerminalUpdate).at(-1)!;
+  assert.deepEqual(command.capabilities, { cancel: {} });
+  assert.deepEqual(foreground.filter(SessionUpdate.isStateUpdate).at(-1)?.background, []);
+  await agent.notify("session/cancel", { sessionId });
+  await peer.wait(sessionId, "cancelled", start);
+  assert.deepEqual(history(sessionId).at(-1), {
+    sessionUpdate: "state_update",
+    state: "idle",
+    stopReason: "cancelled",
+    background: [{ type: "terminal", terminalId: command.terminalId }],
+  });
+  await agent.request("terminal/cancel", { sessionId, terminalId: command.terminalId });
+  await peer.until(sessionId, (items) => backgroundCount(items) === 0);
   await agent.request("session/close", { sessionId });
   await agent.request("session/resume", { sessionId, cwd });
   assert.deepEqual(await agent.request("session/prompt", request), receipt);
@@ -241,7 +360,7 @@ export async function first(
   await agent.request("session/resume", { sessionId: b, cwd, replayFrom: { type: "start" } });
   assert.deepEqual(history(b), [
     { sessionUpdate: "replay_complete" },
-    { sessionUpdate: "state_update", state: "idle" },
+    { sessionUpdate: "state_update", background: [], state: "idle" },
   ]);
   peer.updates.length = 0;
   const list = await agent.request("session/list", { cwd });
@@ -255,7 +374,7 @@ export async function first(
     }),
     invalid,
   );
-  const held = await peer.prompt(a, "block-here");
+  const held = await blockGeneration(peer, a);
   {
     await using other = await connect("--standalone");
     await assert.rejects(
@@ -271,7 +390,7 @@ export async function first(
       content: [{ type: "text", text: "block-here" }],
     },
     { sessionUpdate: "replay_complete" },
-    { sessionUpdate: "state_update", state: "running" },
+    { sessionUpdate: "state_update", background: [], state: "running" },
   ]);
   const request = {
     sessionId: b,
@@ -295,9 +414,9 @@ export async function first(
   await peer.wait(a, "end_turn");
   const states = history(a).filter(SessionUpdate.isStateUpdate);
   assert.deepEqual(states.slice(-3), [
-    { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" },
-    { sessionUpdate: "state_update", state: "running" },
-    { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+    { sessionUpdate: "state_update", background: [], state: "idle", stopReason: "cancelled" },
+    { sessionUpdate: "state_update", background: [], state: "running" },
+    { sessionUpdate: "state_update", background: [], state: "idle", stopReason: "end_turn" },
   ]);
   await peer.prompt(a, "fail-here");
   await peer.wait(a, "error");
@@ -318,22 +437,25 @@ export async function restart(
   const { agent, history } = peer;
   const { sessionId } = request;
   await agent.request("session/resume", { sessionId, cwd });
-  assert.deepEqual(history(sessionId), [{ sessionUpdate: "state_update", state: "idle" }]);
+  assert.deepEqual(history(sessionId), [
+    { sessionUpdate: "state_update", background: [], state: "idle" },
+  ]);
   peer.updates.length = 0;
   await agent.request("session/resume", { sessionId, cwd, replayFrom: { type: "start" } });
   const replay = history(sessionId);
   assert.deepEqual(replay.slice(0, 2), [live[0], live[3]]);
   assert.deepEqual(replay.slice(-2), [
     { sessionUpdate: "replay_complete" },
-    { sessionUpdate: "state_update", state: "idle" },
+    { sessionUpdate: "state_update", background: [], state: "idle" },
   ]);
   assert.equal(replay.length, 5);
   assert.deepEqual(await agent.request("session/prompt", request), receipt);
-  await peer.prompt(sessionId, "block-here");
+  await blockGeneration(peer, sessionId);
   const skipped = assert.rejects(peer.prompt(sessionId, "dropped"), cancelled);
   await agent.request("session/close", { sessionId });
   assert.deepEqual(history(sessionId).at(-1), {
     sessionUpdate: "state_update",
+    background: [],
     state: "idle",
     stopReason: "cancelled",
   });

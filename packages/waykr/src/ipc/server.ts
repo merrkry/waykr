@@ -128,6 +128,14 @@ export const serve = Effect.fn("serve")(function* (
       request(async () => (await sessions.get(client.id, handle)).abort(runId)),
     steer: ({ handle, content }, { client }) =>
       request(async () => (await sessions.get(client.id, handle)).steer(content)),
+    executions: ({ handle, watch }, { client }) =>
+      request(async () => (await sessions.get(client.id, handle)).executions(watch)).pipe(
+        Effect.flatMap((items) =>
+          fitsFrame(items) ? Effect.succeed(items) : Effect.fail("tooLarge" as const),
+        ),
+      ),
+    cancelExecution: ({ handle, id }, { client }) =>
+      request(async () => (await sessions.get(client.id, handle)).cancelExecution(id)),
     cacheStats: ({ handle }, { client }) =>
       request(async () => (await sessions.get(client.id, handle)).cacheStats()),
     getRun: ({ handle, runId }, { client }) =>

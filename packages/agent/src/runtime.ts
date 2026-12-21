@@ -132,7 +132,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const catalog = mcp && catalogBindings(mcp);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
-  function evaluate(program: Program, extra?: Bindings) {
+  function evaluate(program: Program, extra?: Bindings, toolCallId?: string) {
     const { memoryLimit } = program;
     function start(child: Program, parent?: number): Effect.Effect<number, Error> {
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
@@ -153,16 +153,18 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
         child.code,
         quickjs(pool, vm, bind, notify),
         parent === undefined ? "normal" : { parent },
+        parent === undefined ? toolCallId : undefined,
       );
     }
     return start(program);
   }
 
-  const manage = (code: string) =>
+  const manage = (code: string, toolCallId?: string) =>
     host.start(
       code,
       quickjs(pool, { code }, () => withApi(managementBindings(host)), notify, "management"),
       "management",
+      toolCallId,
     );
   return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate, manage };
 });

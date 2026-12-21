@@ -25,6 +25,12 @@ it("delivers a committed message once when replay overtakes live events", async 
         return { messageId, runId, completion: completion.promise };
       },
       abort() {},
+      async executions() {
+        return [];
+      },
+      async cancelExecution() {
+        return false;
+      },
       async close() {},
     },
     async (update) => {
@@ -48,7 +54,7 @@ it("delivers a committed message once when replay overtakes live events", async 
   await progress?.({ ...response, messageId: "agent:4", text: "next", runId, sessionId });
   expect(updates.filter((u) => u.sessionUpdate === "user_message")).toHaveLength(1);
   expect(updates.filter((u) => u.sessionUpdate === "agent_message")).toHaveLength(2);
-  expect(updates[3]).toEqual({ sessionUpdate: "state_update", state: "running" });
+  expect(updates[3]).toEqual({ sessionUpdate: "state_update", background: [], state: "running" });
   completion.reject(new Error("lost server"));
   await current.close();
   expect(updates.at(-1)).toMatchObject({ state: "idle", stopReason: "error" });

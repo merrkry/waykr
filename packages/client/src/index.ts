@@ -19,6 +19,7 @@ import type { ListSessionsOptions } from "./session/list.js";
 import { SessionError, SessionErrorCode } from "./session/error.js";
 
 export { SignInRequiredError, SessionError, defaultProcessEnv };
+export type { ExecutionInfo } from "./session/executions.js";
 export type { RunOptions, RunEvent, Submission, SubmitOptions } from "./session/run.js";
 export type { RunResult, RunRecord, RequestRecord } from "./session/records.js";
 export type { TranscriptEvent } from "./session/events.js";

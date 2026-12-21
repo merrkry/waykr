@@ -14,6 +14,7 @@ import { historyBindings } from "../quickjs/history.js";
 import type { Session, SessionStore } from "../session/store.js";
 import { agentMessageId, toolId } from "../session/transcript.js";
 import { makeRuntime } from "../runtime.js";
+import { executionControls } from "./executions.js";
 import { makeCacheStats } from "./cache.js";
 import { compact, observationBudget, responseReserve, room, summaryMessage } from "./compaction.js";
 import { execParameters } from "./exec.js";
@@ -273,5 +274,12 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   }
 
   const controls = yield* makeRunControl(session, model, store, loop, wake);
-  return { runtime, store, sessionId: session.id, cacheStats: cache.snapshot, ...controls };
+  return {
+    runtime,
+    store,
+    sessionId: session.id,
+    cacheStats: cache.snapshot,
+    ...executionControls(runtime, () => batch),
+    ...controls,
+  };
 });

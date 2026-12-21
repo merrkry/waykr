@@ -5,10 +5,11 @@ import { sessionDefaults } from "../session/settings.js";
 import { SessionErrorCode } from "../session/error.js";
 import { RequestRecord, RunRecord, RunResult } from "../session/records.js";
 import { MessageContent, Progress, TranscriptEvent } from "../session/events.js";
+import { ExecutionInfo } from "../session/executions.js";
 import { SessionInfo } from "../session/list.js";
 
 // This is the local Waykr protocol. It evolves independently of ACP.
-export const protocolVersion = 7;
+export const protocolVersion = 8;
 const maxBufferSize = 16 * 1024 * 1024;
 export const framing = RpcSerialization.layerNdjsonWith({ maxBufferSize });
 
@@ -154,6 +155,16 @@ export const service = RpcGroup.make(
   }),
   Rpc.make("abort", { payload: { ...reference, runId: Schema.optionalKey(Schema.String) }, error }),
   Rpc.make("steer", { payload: { ...reference, content: Schema.String }, error }),
+  Rpc.make("executions", {
+    payload: { ...reference, watch: Schema.Array(Schema.Int) },
+    success: Schema.Array(ExecutionInfo),
+    error,
+  }),
+  Rpc.make("cancelExecution", {
+    payload: { ...reference, id: Schema.Int },
+    success: Schema.Boolean,
+    error,
+  }),
   Rpc.make("cacheStats", { payload: reference, success: cacheStats, error }),
   Rpc.make("getRun", {
     payload: { ...reference, runId: Schema.String },
