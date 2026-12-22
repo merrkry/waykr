@@ -3,7 +3,7 @@ import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { asInputError, invalid } from "./input.js";
 import { makeSupervisor, OutputExpired } from "./execution/supervisor.js";
-import type { Limits, Origin } from "./execution/supervisor.js";
+import type { ExecutionActivity, Limits, Origin } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
 import type { Environment } from "./environment.js";
 import type { Registry } from "./mcp/registry.js";
@@ -28,12 +28,14 @@ const makeHost = Effect.fnUntraced(function* (
   publish: Publish,
   generation: number,
   resources: Resources,
+  onActivity?: (event: ExecutionActivity) => void,
 ) {
   const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(
     limits,
     publish,
     generation,
     resources,
+    onActivity,
   );
   const spawn = Effect.fnUntraced(function* (
     command: Command,
@@ -140,6 +142,7 @@ export interface RuntimeOptions {
   environment: Environment;
   limits?: Limits | undefined;
   publish?: Publish;
+  onActivity?: ((event: ExecutionActivity) => void) | undefined;
   resources?: Resources | undefined;
 }
 
@@ -150,10 +153,11 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   generation = 0,
   resources = makeResources(),
   publish = () => {},
+  onActivity,
 }: RuntimeOptions) {
   // Register pool shutdown before supervisor so scope close stops executions first.
   const pool = yield* makeQuickJSPool({}, resources);
-  const host = yield* makeHost(environment, limits, publish, generation, resources);
+  const host = yield* makeHost(environment, limits, publish, generation, resources, onActivity);
   const catalog = mcp && catalogBindings(mcp);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
@@ -161,6 +165,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
     { useReservedSlot, ...program }: Program & { label?: string; useReservedSlot?: boolean },
     extra?: Bindings,
     toolCallId?: string,
+    runId?: string,
   ) {
     const { memoryLimit } = program;
     function start(
@@ -186,7 +191,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
         label,
       });
     }
-    return start(program, { slot: useReservedSlot ? "reserved" : "normal", toolCallId });
+    return start(program, { slot: useReservedSlot ? "reserved" : "normal", toolCallId, runId });
   }
 
   return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate };

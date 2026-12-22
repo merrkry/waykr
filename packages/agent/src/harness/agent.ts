@@ -8,7 +8,7 @@ import { makeRegistry } from "../mcp/registry.js";
 import type { McpServer } from "../mcp/client.js";
 import type { Resources } from "../resources.js";
 import type { Environment } from "../environment.js";
-import type { Limits } from "../execution/supervisor.js";
+import type { ExecutionActivity, Limits } from "../execution/supervisor.js";
 import { historyBindings } from "../quickjs/history.js";
 import type { Session, SessionStore } from "../session/store.js";
 import { agentMessageId, toolId } from "../session/transcript.js";
@@ -39,6 +39,7 @@ export interface HarnessOptions extends AgentConfig {
   store: SessionStore;
   session: Session;
   environment: Environment;
+  onActivity?: ((event: ExecutionActivity) => void) | undefined;
   loadSections?: Effect.Effect<Record<string, string>, Error>;
 }
 
@@ -62,6 +63,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     resources: options.resources,
     environment,
     limits: options.limits,
+    onActivity: options.onActivity,
     publish(event) {
       notices.publish(event);
       wake();

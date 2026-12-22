@@ -32,7 +32,22 @@ export { CapacityExceeded } from "./admission.js";
 
 export interface Execution {
   readonly kind: string;
+  readonly exit?: { readonly exitCode: number } | { readonly signal: string } | undefined;
   readonly output?: Output;
+}
+
+export interface ExecutionActivity {
+  readonly type: "execution_started" | "execution_finished";
+  readonly timestamp: number;
+  readonly id: number;
+  readonly parentId?: number;
+  readonly label?: string;
+  readonly runId?: string;
+  readonly kind: string;
+  readonly status: "running" | StoredResult["status"];
+  readonly exitCode?: number;
+  readonly signal?: string;
+  readonly errorName?: string;
 }
 
 export interface Launch<B extends Execution> {
@@ -66,8 +81,8 @@ type State =
   | { status: StoredResult["status"]; error?: DeliveryError };
 
 export type Origin =
-  | { parentId: number; slot?: never; toolCallId?: never }
-  | { parentId?: never; slot?: Slot; toolCallId?: string | undefined };
+  | { parentId: number; slot?: never; toolCallId?: never; runId?: never }
+  | { parentId?: never; slot?: Slot; toolCallId?: string | undefined; runId?: string | undefined };
 
 type StartOptions = Origin & { label?: string | undefined };
 
@@ -82,6 +97,7 @@ export interface ExecutionIdentity {
 interface Entry<B extends Execution> {
   readonly identity: ExecutionIdentity;
   readonly toolCallId: string | undefined;
+  readonly runId: string | undefined;
   // A bounded index for observations. Only parentId survives release of the creator.
   runningChildren?: Set<Entry<B>>;
   preview: string;
@@ -106,11 +122,43 @@ export interface Observation {
   maxBytes?: number;
 }
 
+function errorNameOf(exit: Exit.Exit<Payload, Error | Payload>, delivery?: DeliveryError) {
+  if (delivery) {
+    return delivery._tag;
+  }
+  if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) {
+    return undefined;
+  }
+  if (Cause.hasDies(exit.cause)) {
+    return "Defect";
+  }
+  const err = Cause.findErrorOption(exit.cause);
+  if (err._tag === "Some" && err.value instanceof Error) {
+    return err.value.name || "Error";
+  }
+  return "Error";
+}
+
+function emitActivity(
+  onActivity: ((event: ExecutionActivity) => void) | undefined,
+  event: ExecutionActivity,
+) {
+  if (!onActivity) {
+    return;
+  }
+  try {
+    onActivity(event);
+  } catch {
+    // Logging failures must never affect execution state or outcomes.
+  }
+}
+
 export const makeSupervisor = <B extends Execution = Execution>(
   options: Limits = {},
   onPressure: (event: CapacityPressure) => void = () => {},
   generation = 0,
   resources = makeResources(),
+  onActivity?: (event: ExecutionActivity) => void,
 ) =>
   Effect.gen(function* () {
     const limits = { ...defaults, ...options };
@@ -201,6 +249,27 @@ export const makeSupervisor = <B extends Execution = Execution>(
       slots.release(slot);
     }
 
+    function reportFinished(
+      entry: Entry<B>,
+      status: StoredResult["status"],
+      exit: Exit.Exit<Payload, Error | Payload>,
+      delivery?: DeliveryError,
+    ) {
+      const exitInfo = entry.execution.exit;
+      const errorName = errorNameOf(exit, delivery);
+      emitActivity(onActivity, {
+        type: "execution_finished",
+        timestamp: Date.now(),
+        ...entry.identity,
+        ...(entry.runId !== undefined && { runId: entry.runId }),
+        kind: entry.execution.kind,
+        status,
+        ...(exitInfo && "exitCode" in exitInfo && { exitCode: exitInfo.exitCode }),
+        ...(exitInfo && "signal" in exitInfo && { signal: exitInfo.signal }),
+        ...(errorName !== undefined && { errorName }),
+      });
+    }
+
     function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, slot: Slot) {
       if (entry.state.status !== "running") {
         return;
@@ -219,15 +288,25 @@ export const makeSupervisor = <B extends Execution = Execution>(
         }
       };
       if (!entries.has(id)) {
+        const status =
+          Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+            ? "cancelled"
+            : Exit.isSuccess(exit)
+              ? "succeeded"
+              : "failed";
+        entry.state = { status };
         closeChannels();
+        reportFinished(entry, status, exit);
         Deferred.doneUnsafe(done, Effect.fail(new SupervisorClosed()));
         return;
       }
       completed.add(id);
       const stored = storeResult(exit, Math.min(limits.maxResultBytes, limits.resultBytes));
       if ("_tag" in stored) {
-        entry.state = { status: Exit.isSuccess(exit) ? "succeeded" : "failed", error: stored };
+        const status = Exit.isSuccess(exit) ? "succeeded" : "failed";
+        entry.state = { status, error: stored };
         closeChannels();
+        reportFinished(entry, status, exit, stored);
         Deferred.doneUnsafe(done, Effect.fail(stored));
         return;
       }
@@ -239,6 +318,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       results.set(id, { stored, release });
       resultBytes += stored.size;
       closeChannels();
+      reportFinished(entry, stored.status, exit);
       // Existing waiters receive this copy even if the registry evicts it before they resume.
       Deferred.doneUnsafe(done, Effect.succeed(stored));
     }
@@ -259,16 +339,18 @@ export const makeSupervisor = <B extends Execution = Execution>(
     const launch = Effect.fnUntraced(function* (
       preview: string,
       prepare: Prepare<B>,
-      { label, parentId, slot = "normal", toolCallId }: StartOptions,
+      { label, parentId, slot = "normal", toolCallId, runId }: StartOptions,
     ) {
       if (closed()) {
         return yield* new SupervisorClosed();
       }
+      let inheritedRunId = runId;
       if (parentId !== undefined) {
         const parent = yield* lookup(parentId);
         if (parent.state.status !== "running") {
           return yield* invalid(`Execution ${parentId} has already finished`);
         }
+        inheritedRunId = parent.runId;
       }
       yield* slots.acquire(slot, parentId);
       // Do not wait on another session while holding a local slot.
@@ -333,10 +415,19 @@ export const makeSupervisor = <B extends Execution = Execution>(
         preview: Array.from(preview.slice(0, 256)).join(""),
         execution,
         toolCallId,
+        runId: inheritedRunId,
         channels,
         state: { status: "running", fiber, done: Deferred.makeUnsafe() },
       };
       entries.set(id, entry);
+      emitActivity(onActivity, {
+        type: "execution_started",
+        timestamp: Date.now(),
+        ...entry.identity,
+        ...(inheritedRunId !== undefined && { runId: inheritedRunId }),
+        kind: execution.kind,
+        status: "running",
+      });
       // A child can finish before addObserver returns.
       const parent = parentId === undefined ? undefined : entries.get(parentId);
       if (parent) {

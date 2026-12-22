@@ -16,6 +16,7 @@ const run = Effect.fn("server")(
   function* (
     { socket, dataDir, config }: Command.Command.Config.Infer<typeof flags>,
     inspect: boolean,
+    logFile?: string,
   ) {
     const requested = {
       ...(Option.isSome(dataDir) && { dataDir: dataDir.value }),
@@ -42,7 +43,7 @@ const run = Effect.fn("server")(
       return;
     }
     const { serve } = yield* Effect.promise(() => import("../ipc/server.js"));
-    yield* serve(path, paths);
+    yield* serve(path, paths, logFile);
   },
   Effect.scoped,
   Effect.mapError(
@@ -60,7 +61,17 @@ const run = Effect.fn("server")(
 const status = Command.make("status", flags, (options) => run(options, true)).pipe(
   Command.withDescription("Print the running server's identity without starting one"),
 );
-export const server = Command.make("server", flags, (options) => run(options, false)).pipe(
+export const server = Command.make(
+  "server",
+  {
+    ...flags,
+    logFile: Flag.String("log-file").pipe(
+      Flag.withDescription("Append NDJSON execution activity logs to this file instead of stderr"),
+      Flag.optional,
+    ),
+  },
+  ({ logFile, ...options }) => run(options, false, Option.getOrUndefined(logFile)),
+).pipe(
   Command.withDescription("Run a local Waykr server in the foreground"),
   Command.withSubcommands([status]),
 );

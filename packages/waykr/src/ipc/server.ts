@@ -1,3 +1,5 @@
+import { createWriteStream } from "node:fs";
+import { resolve } from "node:path";
 import { make as listen } from "@effect/platform-node-shared/NodeSocketServer";
 import { application } from "@waykr/agent/platform";
 import { SessionError, SignInRequiredError } from "@waykr/client/contract";
@@ -9,6 +11,8 @@ import { RpcServer } from "effect/rpc";
 import { Socket, SocketServer } from "effect/socket";
 import { makeExecutions } from "./execute.js";
 import { openHost } from "../index.js";
+import { makeActivityLogger } from "./logger.js";
+import type { ActivitySink } from "./logger.js";
 import { makeSessions } from "./sessions.js";
 
 function failure(error: unknown): Failure {
@@ -44,14 +48,37 @@ function onSocketDefect(error: unknown) {
 export const serve = Effect.fn("serve")(function* (
   socket: string,
   paths: { dataDir: string; configPath?: string },
+  logFile?: string,
 ) {
   const path = yield* Effect.tryPromise({
     try: () => socketPath(socket, "listen"),
     catch: (e) => e,
   });
   const listener = yield* listen({ path });
+  const sink: ActivitySink = logFile
+    ? yield* Effect.acquireRelease(
+        Effect.sync(() => createWriteStream(resolve(logFile), { flags: "a", mode: 0o600 })),
+        (stream) =>
+          Effect.promise(
+            () =>
+              new Promise<void>((done) => {
+                if (stream.closed || stream.destroyed) {
+                  done();
+                  return;
+                }
+                stream.once("close", done);
+                stream.once("error", () => done());
+                stream.end();
+              }),
+          ),
+      )
+    : process.stderr;
+  const activity = yield* Effect.acquireRelease(
+    Effect.sync(() => makeActivityLogger(sink)),
+    (logger) => Effect.promise(() => logger.flush()),
+  );
   const host = yield* Effect.acquireRelease(
-    Effect.tryPromise(() => openHost(paths)),
+    Effect.tryPromise(() => openHost({ ...paths, onActivity: activity.log })),
     (host) => Effect.promise(() => host.close()),
   );
   const sessions = makeSessions();

@@ -18,6 +18,7 @@ import { readConfig } from "./config.js";
 import type { PathOptions } from "./config.js";
 import { makeHandles } from "./session/handles.js";
 import type { AttachmentOptions, DetachedOptions } from "./session/handles.js";
+import type { ExecutionActivity } from "./execution/supervisor.js";
 import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
 import { invalid } from "./input.js";
@@ -27,10 +28,16 @@ import { platform } from "./platform.js";
 import { prepareProvider } from "./providers.js";
 import { openSessionStore } from "./session/store.js";
 
+export interface HostActivityEvent extends ExecutionActivity {
+  readonly sessionId: string;
+}
+
 export interface HostOptions extends PathOptions {
   detached?: DetachedOptions;
   /** Shared execution budgets. Supplied fields override the JSONC file. */
   hostLimits?: HostLimits;
+  /** Supervisor-level execution lifecycle hook, independent of runs and observations. */
+  onActivity?: (event: HostActivityEvent) => void;
 }
 
 export interface SessionOptions
@@ -115,11 +122,15 @@ export async function openLocalHost(
         const child = yield* Scope.fork(scope);
         const build = Effect.gen(function* () {
           const { session, cwd } = yield* store.acquire(id, settings.cwd);
+          const reportActivity = options.onActivity;
           const agent = yield* makeLocalAgent({
             ...settings,
             resources,
             cwd,
             processEnv,
+            onActivity: reportActivity
+              ? (event) => reportActivity({ ...event, sessionId: session.id })
+              : undefined,
             discovery: {
               ...config?.discovery,
               ...settings.discovery,
