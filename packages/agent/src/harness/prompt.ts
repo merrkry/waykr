@@ -51,7 +51,7 @@ export function execDescription({ raw, reservedSlotTimeoutMs, mcp, images }: Opt
     String.raw`    return await reader.readLine() // "2\n"`,
     "",
     ...(!images ? ["This model accepts text only. Describe images in text for this turn."] : []),
-    `waitMs (0 to ${maxWaitMs}, default 1000) limits observation. Resume with continueWith. If all slots are busy, ${reserve} to find and cancel jobs. This slot has the same API and a ${reservedSlotTimeoutMs} ms runtime limit. Children queue for normal slots. Timeout cancels queued launches and leaves started jobs running.`,
+    `waitMs (0 to ${maxWaitMs}, default 1000 adapting up to 5000) limits observation. Resume with continueWith. If all slots are busy, ${reserve} to find and cancel jobs. This slot has the same API and a ${reservedSlotTimeoutMs} ms runtime limit. Children queue for normal slots. Timeout cancels queued launches and leaves started jobs running.`,
     "",
     "```ts",
     declarations,

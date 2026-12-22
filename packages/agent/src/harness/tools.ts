@@ -7,6 +7,7 @@ import { makeObserver } from "./observe.js";
 import { modelOutput } from "./presentation.js";
 import type { Run } from "./run.js";
 import type { Batch } from "./presentation.js";
+import { makeDefaultWait } from "./wait.js";
 
 export function makeTools(
   runtime: Runtime,
@@ -16,6 +17,7 @@ export function makeTools(
 ) {
   const isRaw = typeof raw === "function" ? raw : () => raw;
   const observe = makeObserver(runtime, images);
+  const defaultWait = makeDefaultWait();
   async function execute(
     call: ToolCall,
     batch: Batch,
@@ -28,13 +30,23 @@ export function makeTools(
     const rawMode = isRaw();
     try {
       signal.throwIfAborted();
-      const { waitMs = 1000, ...script } = parseExec(call, rawMode);
-      const deadline = performance.now() + waitMs;
+      const { waitMs, ...script } = parseExec(call, rawMode);
+      const explicit = waitMs !== undefined;
+      const budgetMs = explicit ? waitMs : defaultWait.next();
+      const startedAt = performance.now();
+      const deadline = startedAt + budgetMs;
       const start = runtime.evaluate(script, bindings, toolCallId, runId);
-      const { content, executionId } = await Effect.runPromise(
+      const { content, executionId, timedOut, woken } = await Effect.runPromise(
         start.pipe(Effect.flatMap((id) => observe(id, deadline, batch, output))),
         { signal },
       );
+      if (!explicit && !woken && !signal.aborted) {
+        defaultWait.record({
+          durationMs: performance.now() - startedAt,
+          usedWaitMs: budgetMs,
+          timedOut,
+        });
+      }
       return { executionId, message: { ...base, content, isError: false, timestamp: Date.now() } };
     } catch (error) {
       let text = error instanceof Error ? error.message : String(error);

@@ -151,6 +151,8 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean | (() =>
     const remaining = () => Math.max(0, Math.ceil(deadline - performance.now()));
     const wake = Deferred.await(batch.wake);
     let id = root;
+    let timedOut = false;
+    let woken = false;
     for (;;) {
       if (visited.has(id)) {
         append({
@@ -166,10 +168,13 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean | (() =>
         const count = () => batch.observing.get(id) ?? 0;
         batch.observing.set(id, count() + 1);
         try {
-          yield* Effect.raceFirst(
-            runtime.observe(id, { waitMs, maxBytes: 0 }).pipe(Effect.ignore),
-            wake,
+          const outcome = yield* Effect.raceFirst(
+            runtime.observe(id, { waitMs, maxBytes: 0 }).pipe(Effect.ignore, Effect.as("done")),
+            Effect.as(wake, "wake"),
           );
+          if (outcome === "wake") {
+            woken = true;
+          }
         } finally {
           if (count() === 1) {
             batch.observing.delete(id);
@@ -267,6 +272,9 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean | (() =>
         }
         if (!readMore) {
           finished = status === "succeeded" || status === "failed";
+          if (status === "running" && !woken && remaining() === 0) {
+            timedOut = true;
+          }
           break;
         }
       }
@@ -284,6 +292,6 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean | (() =>
       }
       id = next;
     }
-    return { content, executionId: id };
+    return { content, executionId: id, timedOut, woken };
   });
 }

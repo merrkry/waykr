@@ -8,7 +8,8 @@ const options = Schema.Struct({
   label: Schema.optionalKey(Label.annotate({ description: "Unique task name for lookup(label)." })),
   waitMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxWaitMs })).annotate({
-      description: "Maximum observation time in ms, default 1000. Waiting never cancels work.",
+      description:
+        "Maximum observation time in ms (starts at 1000, adapts up to 5000 when omitted). Waiting never cancels work.",
     }),
   ),
   useReservedSlot: Schema.optionalKey(
