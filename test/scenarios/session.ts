@@ -75,16 +75,56 @@ const scenario = Effect.gen(function* () {
   for (const sql of [
     "delete from events",
     "pragma user_version=1",
+    "pragma data_version",
     "attach ':memory:' as other",
     "select * from sqlite_master",
     "select * from allocator",
     "select * from session_catalog",
     "select * from prompt_keys",
+    "select * from runs",
+    "select * from requests",
     "select 1;delete from sessions",
   ]) {
     assert.match(
       String(yield* Effect.flip(store.query(sql))),
       /authorized|prohibited|one statement/i,
+    );
+  }
+  // Verify the messages view and events_fts index across string, block-array,
+  // fork notice and live appended events, and check pooled worker reuse.
+  assert.deepEqual(
+    yield* store.query(
+      "SELECT sequence, role, text FROM messages WHERE session_id = ? AND sequence IN (2, 4, 6) ORDER BY sequence",
+      [child],
+    ),
+    [
+      { sequence: 2, role: "user", text: "first" },
+      { sequence: 4, role: "assistant", text: "done" },
+      { sequence: 6, role: "user", text: "branch" },
+    ],
+  );
+  const ftsHits = yield* store.query(
+    "SELECT session_id, sequence, role, snippet(events_fts, 3, '[', ']', '...', 8) AS excerpt FROM events_fts WHERE events_fts MATCH ? ORDER BY session_id, sequence",
+    ["branch"],
+  );
+  assert.deepEqual(ftsHits, [
+    { session_id: child, sequence: 6, role: "user", excerpt: "[branch]" },
+  ]);
+  yield* fork.append({
+    role: "user",
+    timestamp: 10,
+    content: [{ type: "text", text: "searchable block payload" }],
+  });
+  const liveHits = yield* store.query(
+    "SELECT sequence, text FROM events_fts WHERE session_id = ? AND events_fts MATCH ?",
+    [child, "searchable"],
+  );
+  assert.deepEqual(liveHits, [{ sequence: 7, text: "searchable block payload" }]);
+  // Repeated warm queries reuse the pooled reader and see newly appended rows.
+  for (let i = 0; i < 10; i++) {
+    assert.deepEqual(
+      yield* store.query("SELECT count(*) AS n FROM messages WHERE session_id = ?", [child]),
+      [{ n: 7 }],
     );
   }
   const loop = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n) SELECT max(i) FROM n";
@@ -101,6 +141,25 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* store.query("select count(*) as n from events where session_id=?", [parent]),
     [{ n: 7 }],
+  );
+  // Existing pre-FTS databases backfill cleanly when opened.
+  const legacyPath = (yield* fs.makeTempDirectoryScoped()) + "/legacy.db";
+  const { DatabaseSync } = yield* Effect.promise(() => import("node:sqlite"));
+  {
+    using db = new DatabaseSync(legacyPath);
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, forked_from TEXT, fork_sequence INTEGER) STRICT;
+      CREATE TABLE events (session_id TEXT NOT NULL, sequence INTEGER NOT NULL, timestamp INTEGER NOT NULL, role TEXT NOT NULL, message TEXT NOT NULL CHECK(json_valid(message)), PRIMARY KEY(session_id, sequence)) STRICT;
+      INSERT INTO sessions VALUES ('00000000-0000-4000-8000-000000000001', 1, NULL, NULL);
+      INSERT INTO events VALUES ('00000000-0000-4000-8000-000000000001', 1, 10, 'user', '{"role":"user","content":"legacy backfill needle","timestamp":10}');
+    `);
+  }
+  const legacy = yield* openSessionStore(legacyPath);
+  assert.deepEqual(
+    yield* legacy.query("SELECT sequence, text FROM events_fts WHERE events_fts MATCH ?", [
+      "needle",
+    ]),
+    [{ sequence: 1, text: "legacy backfill needle" }],
   );
   const nested = yield* store.open(yield* store.fork(child, 4));
   assert.deepEqual(nested.context.entries.slice(0, 2), fork.context.entries.slice(0, 2));

@@ -17,7 +17,7 @@ declare const history: {
   schema(): Promise<{sessionId: string, sql: string}>
   query(sql: string, params?: (string | number | null)[]): Promise<Record<string, Json>[]>
 }`,
-    details: `Use one read-only SQLite statement with ? parameters. Results are limited to 1 MiB and 3 seconds. Use json_extract(message, '$.content') for message content. Execution notices have role 'notice'. Check list() for live executions before using an ID from history.`,
+    details: `Use one read-only SQLite statement with ? parameters. Results are limited to 1 MiB and 3 seconds. Call history.schema() for tables, the messages view (normalized text across string and block-array content, compactions and sections), and the events_fts full-text index (MATCH + snippet/bm25). Execution notices have role 'notice'. Check list() for live executions before using an ID from history.`,
   },
   {
     names: ["apply_patch"],

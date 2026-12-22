@@ -1,14 +1,14 @@
 import type { UserMessage } from "@earendil-works/pi-ai";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { SessionError } from "@waykr/client/contract";
 import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../input.js";
 import { makeCatalog } from "./catalog.js";
-import { rowsOrError, tables } from "./history.js";
+import { historyIndexes, rowsOrError, tables } from "./history.js";
 import type { parameters } from "./history.js";
 import { claimSession } from "./owner.js";
 import { makeRunStore } from "./runs.js";
@@ -18,31 +18,146 @@ import { transcript } from "./transcript.js";
 
 const isSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 
+interface ReaderWorker {
+  readonly send: (payload: string) => Promise<string>;
+  readonly dispose: () => Promise<void>;
+  readonly alive: () => boolean;
+}
+
 const makeReader = Effect.fnUntraced(function* (path: string) {
-  const spawn = yield* ChildProcessSpawner.ChildProcessSpawner;
   const pool = yield* Semaphore.make(2);
   const script = fileURLToPath(new URL("./query.js", import.meta.url));
+  const idle: Array<ReaderWorker> = [];
+  const active = new Set<ReaderWorker>();
+  let closed = false;
+
+  function launch(): ReaderWorker {
+    const child = spawn(process.execPath, [script, path], {
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    let exited = false;
+    let buffer = "";
+    let pending: PromiseWithResolvers<string> | undefined;
+    const done = Promise.withResolvers<void>();
+
+    function fail(message: string) {
+      if (pending) {
+        const current = pending;
+        pending = undefined;
+        current.reject(invalid(message));
+      }
+    }
+
+    child.stdin.on("error", () => {
+      fail("History reader exited unexpectedly");
+    });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buffer += chunk;
+      const newline = buffer.indexOf("\n");
+      if (newline >= 0 && pending) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        const current = pending;
+        pending = undefined;
+        current.resolve(line);
+      }
+    });
+    child.once("error", () => {
+      exited = true;
+      fail("History reader failed to start");
+      done.resolve();
+    });
+    child.once("exit", () => {
+      exited = true;
+      const index = idle.indexOf(worker);
+      if (index >= 0) {
+        idle.splice(index, 1);
+      }
+      fail("History reader exited unexpectedly");
+      done.resolve();
+    });
+
+    const worker: ReaderWorker = {
+      alive: () => !exited,
+      send(payload) {
+        if (exited || closed) {
+          return Promise.reject(invalid("History reader closed"));
+        }
+        pending = Promise.withResolvers<string>();
+        const promise = pending.promise;
+        child.stdin.write(payload + "\n", (error) => {
+          if (error) {
+            fail("History reader exited unexpectedly");
+          }
+        });
+        return promise;
+      },
+      dispose() {
+        if (!exited) {
+          exited = true;
+          fail("History reader closed");
+          child.stdin.end();
+          child.kill("SIGKILL");
+        }
+        return done.promise;
+      },
+    };
+    return worker;
+  }
+
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      closed = true;
+      const workers = [...idle.splice(0), ...active];
+      active.clear();
+      await Promise.all(workers.map((worker) => worker.dispose()));
+    }),
+  );
+
   const read = Effect.fnUntraced(function* (sql: string, params: typeof parameters.Type) {
-    const input = JSON.stringify({ path, sql, params });
-    const child = yield* spawn.spawn(
-      ChildProcess.make(process.execPath, [script], {
-        stdin: Stream.make(new TextEncoder().encode(input)),
-        stderr: "inherit",
-        forceKillAfter: "100 millis",
+    if (closed) {
+      return yield* invalid("History store closed");
+    }
+    let reusable = false;
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const worker = yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            let candidate = idle.pop();
+            while (candidate && !candidate.alive()) {
+              candidate = idle.pop();
+            }
+            const acquired = candidate ?? launch();
+            active.add(acquired);
+            return acquired;
+          }),
+          (worker) => {
+            active.delete(worker);
+            if (reusable && worker.alive() && !closed && idle.length < 2) {
+              idle.push(worker);
+              return Effect.void;
+            }
+            return Effect.promise(() => worker.dispose());
+          },
+        );
+        const input = JSON.stringify({ sql, params });
+        const response = yield* Effect.tryPromise({
+          try: () => worker.send(input),
+          catch: asInputError,
+        }).pipe(Effect.timeout("3 seconds"));
+        const rows = yield* rowsOrError(response);
+        reusable = true;
+        if (typeof rows === "string") {
+          return yield* invalid(rows);
+        }
+        return rows;
       }),
     );
-    const response = yield* child.stdout.pipe(Stream.decodeText(), Stream.mkString);
-    if ((yield* child.exitCode) !== 0) {
-      return yield* invalid("History reader exited unexpectedly");
-    }
-    const rows = yield* rowsOrError(response);
-    if (typeof rows === "string") {
-      return yield* invalid(rows);
-    }
-    return rows;
   });
+
   return (sql: string, params: typeof parameters.Type = []) =>
-    Effect.scoped(read(sql, params)).pipe(Effect.timeout("3 seconds"), pool.withPermits(1));
+    pool.withPermits(1)(read(sql, params));
 });
 
 export const openSessionStore = Effect.fn("openSessionStore")(function* (filename?: string) {
@@ -60,11 +175,16 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
       () => Effect.void,
     ),
   );
-  const sql = yield* SqliteClient.make({ filename: path, busyTimeout: "100 millis" }).pipe(
+  const sql = yield* SqliteClient.make({ filename: path, busyTimeout: "1000 millis" }).pipe(
     Effect.provide(Reactivity.layer),
   );
+  // Allow concurrent non-blocking history reads alongside live session writes.
+  yield* sql.unsafe("PRAGMA journal_mode = WAL");
   for (const table of tables) {
     yield* sql.unsafe(table);
+  }
+  for (const statement of historyIndexes) {
+    yield* sql.unsafe(statement);
   }
   // Turn boundaries follow inherited history. Run diagnostics stay with the source.
   yield* sql`CREATE TABLE IF NOT EXISTS turn_ends (
