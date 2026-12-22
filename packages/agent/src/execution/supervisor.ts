@@ -486,6 +486,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       const entry = entries.get(id);
       const children = Array.from(Iterable.take(entry?.runningChildren ?? [], limit), (child) => ({
         id: child.identity.id,
+        ...(child.identity.label !== undefined && { label: child.identity.label }),
         ...outputKind(child.execution),
       }));
       const mcpReplies = entry?.attachments?.replies(limit) ?? [];

@@ -19,9 +19,12 @@ export function execDescription({ raw, reservedSlotTimeoutMs, mcp, images }: Opt
   const reserve = raw
     ? 'start with // @exec: {"useReservedSlot":true}'
     : "set useReservedSlot to true";
+  const follow = raw
+    ? 'To wait longer on a running job, set waitMs on the outer exec call:\n    // @exec: {"waitMs":30000}\n    return execution(42)'
+    : 'To wait longer on a running job, set waitMs on the outer exec call: {"code":"return execution(42)","waitMs":30000}.';
   return [
     format,
-    "Each exec runs an async function body in a fresh QuickJS context without Node.js or timers. Use Bash, Python and JavaScript in any combination. Start independent work together. Jobs survive across calls.",
+    "Each exec runs an async function body in a fresh QuickJS context without Node.js or timers. Use Bash, Python and JavaScript in any combination. Read workspace files directly with file(path).text() or file(path).json() without starting a shell. Start independent work together. Jobs survive across calls.",
     "Return native values directly, including maps, sets, binary data and image(source). A returned job shows its output and status. Return intermediate data for later scripts. They can reuse the full result even if the preview is clipped.",
     "",
     "    const [rows, config] = await Promise.all([",
@@ -51,7 +54,7 @@ export function execDescription({ raw, reservedSlotTimeoutMs, mcp, images }: Opt
     String.raw`    return await reader.readLine() // "2\n"`,
     "",
     ...(!images ? ["This model accepts text only. Describe images in text for this turn."] : []),
-    `waitMs (0 to ${maxWaitMs}, default 1000 adapting up to 5000) limits observation. Resume with continueWith. If all slots are busy, ${reserve} to find and cancel jobs. This slot has the same API and a ${reservedSlotTimeoutMs} ms runtime limit. Children queue for normal slots. Timeout cancels queued launches and leaves started jobs running.`,
+    `waitMs (0 to ${maxWaitMs}, default 1000 adapting up to 5000) limits observation. Resume with continueWith. ${follow} If all slots are busy, ${reserve} to find and cancel jobs. This slot has the same API and a ${reservedSlotTimeoutMs} ms runtime limit. Children queue for normal slots. Timeout cancels queued launches and leaves started jobs running.`,
     "",
     "```ts",
     declarations,

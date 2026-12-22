@@ -9,6 +9,8 @@ import { runScenario, testHarness, testRuntime } from "./setup.js";
 function checkGuide(tools: unknown, timeoutMs: number) {
   const text = JSON.stringify(tools);
   assert.match(text, /Bash, Python and JavaScript in any combination/);
+  assert.match(text, /file\(path\)\.text\(\)/);
+  assert.match(text, /waitMs\\":30000/);
   assert.match(text, new RegExp(`useReservedSlot.*${timeoutMs} ms`));
   assert.doesNotMatch(text, /\\u2019|declare function text\(/);
   assert.match(text, /declare function lookup\(label/);

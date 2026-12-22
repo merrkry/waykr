@@ -28,6 +28,7 @@ export function makeTools(
     const base = { role: "toolResult" as const, toolName: call.name, toolCallId: call.id };
     const output = modelOutput(batch);
     const rawMode = isRaw();
+    let startedId: number | undefined;
     try {
       signal.throwIfAborted();
       const { waitMs, ...script } = parseExec(call, rawMode);
@@ -35,7 +36,13 @@ export function makeTools(
       const budgetMs = explicit ? waitMs : defaultWait.next();
       const startedAt = performance.now();
       const deadline = startedAt + budgetMs;
-      const start = runtime.evaluate(script, bindings, toolCallId, runId);
+      const start = runtime.evaluate(script, bindings, toolCallId, runId).pipe(
+        Effect.tap((id) =>
+          Effect.sync(() => {
+            startedId = id;
+          }),
+        ),
+      );
       const { content, executionId, timedOut, woken } = await Effect.runPromise(
         start.pipe(Effect.flatMap((id) => observe(id, deadline, batch, output))),
         { signal },
@@ -58,10 +65,14 @@ export function makeTools(
         text = "Reserved slot busy. Retry when the script using it ends.";
       }
       if (signal.aborted) {
-        text = "Observation interrupted. Check list() before repeating work.";
+        text =
+          startedId !== undefined
+            ? `Observation of execution ${startedId} interrupted. Check list() or return execution(${startedId}) before repeating work.`
+            : "Observation interrupted. Check list() before repeating work.";
       }
       output.failure(text);
       return {
+        ...(startedId !== undefined && { executionId: startedId }),
         message: {
           ...base,
           isError: true,

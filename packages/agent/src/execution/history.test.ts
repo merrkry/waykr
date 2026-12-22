@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
-import { makeHistory } from "./history.js";
+import { fixedOutput, makeHistory } from "./history.js";
 
 it.effect("replays data immediately, then wakes independent readers on append and EOF", () =>
   Effect.gen(function* () {
@@ -78,4 +78,36 @@ it("rejects oversized references without changing the existing history", () => {
   log.append(Uint8Array.of(1));
   expect(() => log.appendRecord({ path: "x".repeat(16) })).toThrow(/exceeds/);
   expect(log.readPage(0, 100)).toEqual({ data: Uint8Array.of(1), next: 1 });
+});
+
+it("reads trailing raw bytes without including atomic records or rescanning older pages", () => {
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const log = makeHistory(8 * 1024 * 1024)();
+  expect(log.readTail(64)).toEqual(new Uint8Array());
+  expect(log.readTail(0)).toEqual(new Uint8Array());
+
+  log.append(enc.encode("a".repeat(2 * 1024 * 1024)));
+  log.append(enc.encode("before-"));
+  log.appendRecord({ type: "image", mimeType: "image/png" });
+  log.append(enc.encode("middle-"));
+  log.appendRecord({ type: "image", mimeType: "image/png" });
+  log.append(enc.encode("tail"));
+  log.appendRecord({ type: "image", mimeType: "image/png" });
+
+  expect(dec.decode(log.readTail(18))).toBe("before-middle-tail");
+  expect(dec.decode(log.readTail(11))).toBe("middle-tail");
+  expect(dec.decode(log.readTail(4))).toBe("tail");
+
+  const fixed = fixedOutput([
+    "alpha-",
+    { type: "image", mimeType: "image/png" },
+    "omega",
+    { type: "image", mimeType: "image/png" },
+  ]);
+  expect(dec.decode(fixed.readTail(64))).toBe("alpha-omega");
+  expect(dec.decode(fixed.readTail(5))).toBe("omega");
+
+  const recordsOnly = fixedOutput([{ type: "image", mimeType: "image/png" }]);
+  expect(recordsOnly.readTail(64)).toEqual(new Uint8Array());
 });

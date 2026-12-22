@@ -18,7 +18,9 @@ function render(item: ExecutionInfo): SessionUpdate {
   const capabilities = status === "running" ? { cancel: {} } : null;
   if (item.kind === "process") {
     const bytes = stderr?.length
-      ? Buffer.concat([output, Buffer.from("\n[stderr]\n"), stderr])
+      ? output.length
+        ? Buffer.concat([output, Buffer.from("\n[stderr]\n"), stderr])
+        : Buffer.concat([Buffer.from("[stderr]\n"), stderr])
       : Buffer.from(output);
     return {
       sessionUpdate: "terminal_update",
@@ -36,7 +38,7 @@ function render(item: ExecutionInfo): SessionUpdate {
     toolCallId: idFor(item),
     name: "exec",
     kind: "execute",
-    title: "QuickJS #" + item.id,
+    title: item.label ? `QuickJS #${item.id} (${item.label})` : "QuickJS #" + item.id,
     status: status === "running" ? "in_progress" : status === "succeeded" ? "completed" : status,
     capabilities,
     content: output.length
@@ -111,7 +113,9 @@ export function trackExecutions(
             sessionUpdate: "tool_call_update",
             toolCallId: "launch:" + item.id,
             name: "spawn",
-            title: "Started process #" + item.id,
+            title: item.label
+              ? `Started process #${item.id} (${item.label})`
+              : "Started process #" + item.id,
             kind: "execute",
             status: "completed",
             content: [{ type: "terminal", terminalId: id }],

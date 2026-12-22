@@ -4,7 +4,10 @@ import { invalid } from "../input.js";
 import type { History } from "./history.js";
 
 export type ByteStream = Stream.Stream<Uint8Array, PlatformError.PlatformError>;
-export type ByteReader = Pick<History, "info" | "read" | "readPage" | "waitFor" | "stream">;
+export type ByteReader = Pick<
+  History,
+  "info" | "read" | "readPage" | "readTail" | "waitFor" | "stream"
+>;
 
 export interface ByteWriter {
   write(bytes: Uint8Array, last?: boolean): Effect.Effect<void, PlatformError.PlatformError>;

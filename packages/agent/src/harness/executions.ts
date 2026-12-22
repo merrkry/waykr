@@ -1,15 +1,9 @@
 import type { ExecutionInfo } from "@waykr/client/contract";
 import { Effect } from "effect";
-import type { ByteReader } from "../execution/io.js";
 import type { Runtime } from "../runtime.js";
 import type { Batch } from "./presentation.js";
 
 const previewBytes = 4096;
-
-function tail(stream: ByteReader) {
-  const { start, bytes } = stream.info();
-  return stream.read(Math.max(start, bytes - previewBytes), previewBytes);
-}
 
 export function executionControls(
   getRuntime: Runtime | (() => Runtime),
@@ -33,20 +27,19 @@ export function executionControls(
               foreground,
               command: preview,
               ...execution.exit,
-              output: tail(execution.output),
-              ...(execution.output.stderr && { stderr: tail(execution.output.stderr) }),
+              output: execution.output.readTail(previewBytes),
+              ...(execution.output.stderr && {
+                stderr: execution.output.stderr.readTail(previewBytes),
+              }),
             };
           }
-          // QuickJS output can contain atomic image references. Only expose
-          // the leading text, never an encoded reference or a partial record.
-          const { start } = output.info();
           return {
             ...identity,
             status,
             kind,
             foreground,
             ...(toolCallId && { toolCallId }),
-            output: output.readPage(start, previewBytes, true).data,
+            output: output.readTail(previewBytes),
           };
         },
       );

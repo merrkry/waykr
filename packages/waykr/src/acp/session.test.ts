@@ -59,3 +59,71 @@ it("delivers a committed message once when replay overtakes live events", async 
   await current.close();
   expect(updates.at(-1)).toMatchObject({ state: "idle", stopReason: "error" });
 });
+
+it("includes execution labels in ACP titles and formats stderr without leading newline", async () => {
+  const updates: Array<SessionUpdate> = [];
+  const current = session(
+    {
+      cwd: "/",
+      sessionId: "s",
+      async *transcript(): AsyncIterable<TranscriptEvent> {},
+      async submit() {
+        return { messageId: "1", runId: "r" };
+      },
+      abort() {},
+      async executions() {
+        return [
+          {
+            id: 7,
+            label: "build",
+            kind: "quickjs" as const,
+            status: "running" as const,
+            foreground: false,
+            output: new TextEncoder().encode("compiling"),
+          },
+          {
+            id: 8,
+            parentId: 7,
+            label: "tsc",
+            kind: "process" as const,
+            status: "running" as const,
+            foreground: false,
+            command: "tsc",
+            output: new Uint8Array(),
+            stderr: new TextEncoder().encode("warn"),
+          },
+        ];
+      },
+      async cancelExecution() {
+        return true;
+      },
+      async close() {},
+    },
+    async (update) => {
+      updates.push(update);
+    },
+  );
+  await current.resume(false);
+  expect(updates).toContainEqual(
+    expect.objectContaining({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "quickjs:7",
+      title: "QuickJS #7 (build)",
+    }),
+  );
+  expect(updates).toContainEqual(
+    expect.objectContaining({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "launch:8",
+      title: "Started process #8 (tsc)",
+    }),
+  );
+  expect(updates).toContainEqual(
+    expect.objectContaining({
+      sessionUpdate: "terminal_update",
+      terminalId: "process:8",
+      output: { data: Buffer.from("[stderr]\nwarn").toString("base64") },
+    }),
+  );
+  await current.close(true);
+});

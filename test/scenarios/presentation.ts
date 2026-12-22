@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Effect, FileSystem } from "effect";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { makeObserver } from "#agent/harness/observe.js";
+import { executionControls } from "#agent/harness/executions.js";
 import { modelOutput, newBatch, textBudget } from "#agent/harness/presentation.js";
 import { runScenario, testRuntime } from "./setup.js";
 
@@ -217,5 +218,45 @@ const scenario = Effect.gen(function* () {
   assert.ok(small.bytes >= 0);
   assert.equal(small.held, 0);
   assert.equal(pictures(next.content).length, 0);
+
+  // QuickJS live preview skips atomic image records and returns the trailing 4 KiB of text,
+  // and running child references include labels when present.
+  const controls = executionControls(host, () => undefined);
+  const previewed = yield* host.evaluate({
+    input: path,
+    code: `
+      displayImage(file(input));
+      text("A".repeat(5000) + "TAIL_MARKER");
+      const child = await connect(["cat"], { label: "named-worker" });
+      await child.result();
+    `,
+  });
+  // Wait for both output and the labeled child to appear.
+  let foundLabel = false;
+  for (let i = 0; i < 100; i++) {
+    const refs = host.references(previewed, 4);
+    if (refs.children?.length) {
+      assert.partialDeepStrictEqual(refs.children[0], {
+        label: "named-worker",
+        kind: "process",
+        streams: "separate",
+      });
+      foundLabel = true;
+      break;
+    }
+    yield* Effect.sleep("10 millis");
+  }
+  assert.ok(foundLabel);
+  const live = yield* Effect.promise(() => controls.executions([previewed]));
+  const selfInfo = live.find((item) => item.id === previewed);
+  assert.ok(selfInfo);
+  const previewText = new TextDecoder().decode(selfInfo.output);
+  assert.ok(previewText.endsWith("TAIL_MARKER"), previewText.slice(-30));
+  assert.equal(selfInfo.output.byteLength, 4096);
+  for (const job of yield* host.list()) {
+    if (job.status === "running") {
+      yield* host.cancel(job.id);
+    }
+  }
 });
 await runScenario(scenario);

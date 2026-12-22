@@ -96,6 +96,58 @@ function pageReader(pages: ReadonlyArray<Segment>, info: () => { start: number; 
   };
 }
 
+// Walk retained segments from the end, skipping atomic JSON records, to read
+// at most maxBytes of trailing raw bytes without rescanning older history.
+function tailReader(pages: ReadonlyArray<Segment>) {
+  return function readTail(maxBytes: number): Uint8Array {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+      throw invalid("Invalid output range");
+    }
+    if (maxBytes === 0 || !pages.length) {
+      return new Uint8Array();
+    }
+    const slices: Array<Uint8Array> = [];
+    let remaining = maxBytes;
+
+    function take(page: Segment, from: number, to: number) {
+      if (to <= from || remaining === 0) {
+        return;
+      }
+      const start = Math.max(from, to - remaining);
+      const slice = page.data.subarray(start - page.offset, to - page.offset);
+      slices.push(slice);
+      remaining -= slice.length;
+    }
+
+    for (let i = pages.length - 1; i >= 0 && remaining > 0; i--) {
+      const page = Arr.getUnsafe(pages, i);
+      let cursor = page.offset + page.used;
+      const records = page.records;
+      if (records) {
+        for (let j = records.length - 1; j >= 0 && remaining > 0; j--) {
+          const record = Arr.getUnsafe(records, j);
+          take(page, record.offset + record.size, cursor);
+          cursor = record.offset;
+        }
+      }
+      take(page, page.offset, cursor);
+    }
+
+    const total = maxBytes - remaining;
+    if (!total) {
+      return new Uint8Array();
+    }
+    const data = new Uint8Array(total);
+    let offset = 0;
+    for (let i = slices.length - 1; i >= 0; i--) {
+      const slice = Arr.getUnsafe(slices, i);
+      data.set(slice, offset);
+      offset += slice.length;
+    }
+    return data;
+  };
+}
+
 // A completed reply needs no spare page capacity or per-stream waiters.
 // Its segments have the same offsets and atomic records as live output.
 export function fixedOutput(blocks: Iterable<string | Schema.JsonObject>) {
@@ -116,7 +168,12 @@ export function fixedOutput(blocks: Iterable<string | Schema.JsonObject>) {
     bytes += data.length;
   }
   const info = () => ({ bytes, start: 0, eof: true });
-  return { info, readPage: pageReader(pages, info), waitFor: () => Effect.void };
+  return {
+    info,
+    readPage: pageReader(pages, info),
+    readTail: tailReader(pages),
+    waitFor: () => Effect.void,
+  };
 }
 
 // Charge allocated pages, including partially filled ones, to a single supervisor.
@@ -217,6 +274,7 @@ export function makeHistory(capacity = 64 * 1024 * 1024, shared?: Resources["his
     const info = () => ({ bytes, start: pages[0]?.offset ?? bytes, eof });
 
     const readPage = pageReader(pages, info);
+    const readTail = tailReader(pages);
 
     function read(offset: number, length: number) {
       const page = readPage(offset, length);
@@ -260,7 +318,7 @@ export function makeHistory(capacity = 64 * 1024 * 1024, shared?: Resources["his
       }
     }
 
-    return { append, appendRecord, end, info, readPage, read, waitFor, stream, dispose };
+    return { append, appendRecord, end, info, readPage, readTail, read, waitFor, stream, dispose };
   }
 
   return Object.assign(open, { reserve, allocatedBytes: () => allocated });

@@ -4,7 +4,9 @@ import type { Schema } from "effect";
 import { invalid } from "../input.js";
 import type { History } from "./history.js";
 
-export type Output = Pick<History, "info" | "readPage" | "waitFor"> & { readonly stderr?: Output };
+export type Output = Pick<History, "info" | "readPage" | "readTail" | "waitFor"> & {
+  readonly stderr?: Output;
+};
 
 export interface ReadOptions {
   waitMs?: number;
