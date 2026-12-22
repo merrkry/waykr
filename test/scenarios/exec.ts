@@ -6,6 +6,12 @@ import { Effect } from "effect";
 import { response } from "./response.js";
 import { runScenario, testHarness } from "./setup.js";
 
+function checkGuide(tools: unknown) {
+  const text = JSON.stringify(tools);
+  assert.match(text, /Bash, Python and JavaScript in any combination/);
+  assert.doesNotMatch(text, /\\u2019/);
+}
+
 const forkRequests = Effect.fnUntraced(function* () {
   const models = createModels();
   models.setProvider(opencodeGoProvider());
@@ -76,6 +82,7 @@ const forkRequests = Effect.fnUntraced(function* () {
   const prefix = original.messages.slice(0, -1);
   assert.equal(prefix.length, 3);
   assert.deepEqual(fork.tools, original.tools);
+  checkGuide(fork.tools);
   assert.partialDeepStrictEqual(fork.tools, [
     {
       type: "function",
@@ -140,6 +147,7 @@ const scenario = Effect.gen(function* () {
   assert.ok(notice?.role === "system" || notice?.role === "developer");
   assert.ok(JSON.stringify(notice).includes(original.sessionId));
   assert.match(JSON.stringify(tool), /Send JavaScript directly/);
+  checkGuide(tool);
   assert.equal(tool.format.syntax, "lark");
   const input = requests[1]!.input;
   assert.equal(input.find((i) => i.type === "custom_tool_call")?.input, source);
