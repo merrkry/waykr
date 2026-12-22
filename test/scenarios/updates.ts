@@ -57,17 +57,17 @@ const scenario = Effect.gen(function* () {
     const display = p.content.reader()
     const waiting = r.read()
     const notice = display.read()
-    await write(p.id,"go\n")
+    await p.stdin.write("go\n")
     const err = await p.stderr.textReader().read()
     const diagnostic = await notice
     const follow = p.content.reader({cursor:display.cursor})
-    await write(p.id,"go\n")
+    await p.stdin.write("go\n")
     const text = await waiting
     const message = await follow.read()
     const live = await p.status()
     const resumed = p.stdout.textReader({cursor:r.cursor})
     const idle = await resumed.read({waitMs:0})
-    await close(p.id)
+    await p.stdin.close()
     await p.result()
     const bytes = [...first.data]
     for await (const chunk of raw) bytes.push(...chunk)
@@ -106,10 +106,10 @@ const scenario = Effect.gen(function* () {
       return value
     }
     const first = await readThrough(7)
-    await write(p.id, "go\n")
+    await p.stdin.write("go\n")
     const rest = await readThrough(10) + decoder.decode()
     const live = await p.status()
-    await close(p.id)
+    await p.stdin.close()
     await p.result()
     const encoder = new TextEncoder()
     const target = new Uint8Array(3)
@@ -143,12 +143,12 @@ const scenario = Effect.gen(function* () {
     const reader = p.output.byteReader()
     const first = await reader.read()
     const prefix = await p.output.snapshot()
-    await write(p.id, "continue\\n")
+    await p.stdin.write("continue\\n")
     const second = await reader.read()
     const end = await reader.read({waitMs: 1000})
     const content = await p.content.reader().read()
     const state = await p.status()
-    await write(p.id, "finish\\n")
+    await p.stdin.write("finish\\n")
     await p.result()
     const replay = await bash("cat", {stdin: prefix})
     const full = await bash("cat", {stdin: p.output})
@@ -211,7 +211,7 @@ const scenario = Effect.gen(function* () {
     const job=execution(input.id)
     const waiting=job.content.reader({cursor:input.cursor}).read()
     const bytes=job.stdout.byteReader({cursor:5}).read()
-    await write(input.id, "error")
+    await job.stdin.write("error")
     const chunk=(await waiting).parts[0].text
     if (chunk!=="error" || String.fromCharCode(...(await bytes).data)!==chunk)
       throw Error("wrong chunk: "+chunk)
@@ -229,8 +229,8 @@ const scenario = Effect.gen(function* () {
     const p = execution(input.id)
     const reader = p.content.reader({cursor:input.cursor})
     const before = await reader.read({waitMs:0})
-    await write(p.id,"abcdef")
-    await close(p.id)
+    await p.stdin.write("abcdef")
+    await p.stdin.close()
     await p.result()
     const [a,b] = await Promise.all([reader.read({maxBytes:3}),reader.read({maxBytes:3})])
     const r=p.stdout.byteReader({cursor:5})
@@ -248,7 +248,7 @@ const scenario = Effect.gen(function* () {
   );
 
   const display = yield* runtime.evaluate({
-    code: 'text("中");image(file("pixel"));text("two");return 3',
+    code: 'text("中");displayImage(file("pixel"));text("two");return 3',
   });
   yield* runtime.result(display);
   assert.deepEqual(

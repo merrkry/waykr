@@ -29,6 +29,7 @@ export type WorkerMessage =
   | { type: "image"; turnId: number; source: Schema.Json }
   | { type: "suspended"; turnId: number }
   | { type: "reference"; turnId: number; id: number }
+  | { type: "structured"; turnId: number; metadata: string; data: Uint8Array }
   | { type: "complete"; turnId: number; value: Schema.Json | Uint8Array }
   | { type: "failure"; turnId: number; name?: string; message: string }
   | { type: "cancelled"; turnId: number }

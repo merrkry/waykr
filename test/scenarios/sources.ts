@@ -19,14 +19,14 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* run(`
     const p = await spawn({runtime:"process", executable:"cat", stdin:{type:"interactive"}})
-    await write(p.id, "[1")
+    await p.stdin.write("[1")
     const reader = p.content.reader()
     const first = await reader.read()
     const prefix = await p.stdout.snapshot()
     const pending = p.stdout.json()
     const partial = await prefix.json().catch(e => e.name)
-    await write(p.id, ",2]")
-    await close(p.id)
+    await p.stdin.write(",2]")
+    await p.stdin.close()
     const parsed = await pending
     await p.result()
     return [first.parts[0].text, await prefix.text(), partial, parsed, await p.stdout.text(),
@@ -55,9 +55,9 @@ const scenario = Effect.gen(function* () {
     const first = await r.read()
     const end = await r.read()
     const live = p.output.textReader({cursor:r.cursor})
-    await write(p.id,"go\n")
+    await p.stdin.write("go\n")
     const next = await live.read()
-    await close(p.id)
+    await p.stdin.close()
     await p.result()
     const final = await p.output.snapshot()
     const saved = byteSource(JSON.parse(JSON.stringify(cut)))
@@ -75,7 +75,7 @@ const scenario = Effect.gen(function* () {
       const p=await bash("printf '\\"+input.toString(8)+"'; read -r line",{stdin:{type:"interactive"}})
       await p.output.byteReader().read()
       const cut=await p.output.snapshot()
-      await close(p.id)
+      await p.stdin.close()
       await p.result()
       const final=await p.output.snapshot()
       const read=s=>Promise.all([s.text().catch(e=>e.name),s.textReader().read().then(v=>v.status,e=>e.name)])

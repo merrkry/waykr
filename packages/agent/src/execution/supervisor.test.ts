@@ -47,7 +47,7 @@ it.effect("discovers work after its launcher fails and an observation is interru
     if (!report) {
       throw new Error("Missing execution");
     }
-    expect(report).toMatchObject({ label: "report", kind: "task", status: "running" });
+    expect(report).toMatchObject({ preview: "report", kind: "task", status: "running" });
     const waiter = yield* Effect.scoped(
       Effect.forkScoped(s.observe(report.id, { waitMs: 1000 }), { startImmediately: true }),
     );
@@ -405,5 +405,64 @@ it.effect(
       yield* s.cancel(c);
       yield* s.result(c);
       expect(yield* s.start("new", task(Effect.never))).toBe(c + 1);
+    }),
+);
+
+it.effect(
+  "holds names across completion, frees them on release or eviction and never rebinds an ID",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* makeSupervisor({ maxRecords: 1 });
+      const run = task(Effect.succeed(json(null)));
+      const start = () => s.start("python3", run, "normal", { label: "build" });
+      const first = yield* start();
+      yield* s.result(first);
+      expect(yield* s.lookupLabel("build")).toBe(first);
+      expect(yield* s.status(first)).toMatchObject({ label: "build", preview: "python3" });
+      expect(String(yield* Effect.flip(start()))).toContain(`execution ${first}`);
+      yield* s.release(first);
+      const second = yield* start();
+      expect(second).not.toBe(first);
+      yield* s.result(second);
+      const third = yield* s.start("python3", run);
+      yield* s.result(third);
+      expect(String(yield* Effect.flip(s.lookupLabel("build")))).toContain(
+        "Unknown execution label",
+      );
+      const fourth = yield* start();
+      expect(yield* s.lookupLabel("build")).toBe(fourth);
+      expect(yield* Effect.flip(s.cancel(second))).toBeInstanceOf(ExecutionExpired);
+    }),
+);
+
+it.effect(
+  "claims a label before waiting for a slot and releases it on rejection or interruption",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* makeSupervisor({ maxRunning: 1 });
+      const parent = yield* s.start("parent", task(Effect.never));
+      let prepared = 0;
+      const run = () => {
+        prepared++;
+        return task(Effect.succeed(json(null)))();
+      };
+      const named = () => s.start("build", run, "normal", { label: "build" });
+      const queued = yield* Effect.forkChild(
+        s.start("child", run, { parent }, { label: "build" }),
+        { startImmediately: true },
+      );
+      expect(String(yield* Effect.flip(s.lookupLabel("build")))).toContain("still queued");
+      expect(String(yield* Effect.flip(named()))).toContain("already in use");
+      yield* Fiber.interrupt(queued);
+      expect(yield* Effect.flip(named())).toBeInstanceOf(CapacityExceeded);
+      expect(prepared).toBe(0);
+      yield* s.cancel(parent);
+      yield* s.result(parent);
+      const ids = yield* Effect.all([Effect.option(named()), Effect.option(named())], {
+        concurrency: "unbounded",
+      });
+      expect(ids.filter((id) => id._tag === "Some")).toHaveLength(1);
+      expect(prepared).toBe(1);
+      expect(yield* s.lookupLabel("build")).toBe(parent + 1);
     }),
 );

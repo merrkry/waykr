@@ -1,5 +1,5 @@
 import type { Cause, Redacted } from "effect";
-import { Effect, Queue, Stream } from "effect";
+import { Effect, Queue, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { invalid } from "../input.js";
 import type { ByteReader, ByteStream, ByteWriter } from "../execution/io.js";
@@ -36,17 +36,30 @@ export interface Command {
   readonly stdin?: ByteStream | "interactive" | undefined;
 }
 
-function requireOpen(accepted: boolean) {
-  return accepted ? Effect.void : Effect.fail(invalid("stdin is closed"));
-}
-
 function writer(input: Queue.Queue<Uint8Array, Cause.Done>): ByteWriter {
+  // Different scripts can write the same pipe. Keep a final offer and EOF
+  // together even when the offer has to wait for queue space.
+  const serialize = Semaphore.makeUnsafe(1).withPermits(1);
+  const close = Effect.asVoid(Queue.end(input));
   return {
-    write: (data) =>
-      data.length > 65_536
-        ? Effect.fail(invalid("stdin writes are limited to 65536 bytes"))
-        : Effect.flatMap(Queue.offer(input, new Uint8Array(data)), requireOpen),
-    close: Effect.flatMap(Queue.end(input), requireOpen),
+    write: (data, last = false) => {
+      if (data.length > 65_536) {
+        return Effect.fail(invalid("stdin writes are limited to 65536 bytes"));
+      }
+      const offer = Queue.offer(input, new Uint8Array(data));
+      return serialize(
+        Effect.uninterruptibleMask((restore) =>
+          Effect.flatMap(restore(offer), (accepted) => {
+            if (!accepted) {
+              return Effect.fail(invalid("stdin is closed"));
+            }
+            // A fast peer may have consumed the final chunk and exited already.
+            return last ? close : Effect.void;
+          }),
+        ),
+      );
+    },
+    close: serialize(close),
   };
 }
 

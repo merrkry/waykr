@@ -327,16 +327,14 @@ it("resumes a closure across out-of-order replies and a subsequent call", async 
 
 it.each([
   ["throw new Error('guest failure')", /guest failure/],
+  ["return {fn: () => {}}", /function.*\$\.fn/],
+  ["return Object(Symbol())", /symbol.*\$/],
+  ["return {entries:new Set().values()}", /Cannot return.*Iterator.*\$\.entries/],
+  ["return [Symbol()]", /symbol.*\$\[0\]/],
+  ["return {cache:new WeakMap()}", /Cannot return.*\$\.cache/],
   ["return new Promise(()=>{})", /no pending host calls/],
-  ["return {exitCode:7,signal:undefined}", /JSON.*\$\.signal.*undefined.*null/],
-  ["return {rows:[{}, {x:Infinity}]}", /JSON.*\$\.rows\[1\]\.x.*Infinity/],
-  [
-    'return {rows:[{}, {"a.b":Promise.resolve(2)}]}',
-    /JSON.*\$\.rows\[1\]\["a\.b"\].*Promise.*await/i,
-  ],
+  ['return {rows:[{}, {"a.b":Promise.resolve(2)}]}', /Promise.*\$\.rows\[1\]\["a\.b"\].*await/i],
   ["text([new Promise(()=>{})])", /JSON.*\$\[0\].*Promise.*await/i],
-  ["return {'raw.data':new Uint8Array([42])}", /JSON.*\$\["raw\.data"\].*Uint8Array.*Array\.from/],
-  ["return 1n", /[Bb]ig[Ii]nt/],
 ])("reports guest failure for %s", async (code, message) => {
   await expect(runVm(wasm, { code }, noCalls())).rejects.toThrow(message);
 });
@@ -358,15 +356,13 @@ it("awaits the top-level result and keeps JSON object serialization single-pass"
       nested: {toJSON() { return "ok" }},
       [Symbol.toStringTag]: "Promise"
     }
-    return Promise.resolve([obj, new Map(), new Set(), new Error("x"), /x/, new Date(0)])
+    const custom = Object.create({kind:"record"})
+    Object.defineProperty(custom, "next", {get() { return ++reads }, enumerable:true})
+    return Promise.resolve([obj,custom])
   `;
   await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
     { label: 1, nested: "ok" },
-    {},
-    {},
-    {},
-    {},
-    "1970-01-01T00:00:00.000Z",
+    { next: 2 },
   ]);
 });
 

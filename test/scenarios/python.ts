@@ -109,7 +109,7 @@ const scenario = Effect.gen(function* () {
     assert.equal((yield* log).split("tools/call").length - 1, 1);
     const processes = (yield* runtime.list()).filter((x) => x.kind === "process");
     assert.deepEqual(
-      processes.map((x) => x.label),
+      processes.map((x) => x.preview),
       ["python3"],
     );
   }

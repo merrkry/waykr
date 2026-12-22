@@ -4,13 +4,20 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { Effect } from "effect";
 import { response } from "./response.js";
-import { runScenario, testHarness } from "./setup.js";
+import { runScenario, testHarness, testRuntime } from "./setup.js";
 
 function checkGuide(tools: unknown, timeoutMs: number) {
   const text = JSON.stringify(tools);
   assert.match(text, /Bash, Python and JavaScript in any combination/);
   assert.match(text, new RegExp(`useReservedSlot.*${timeoutMs} ms`));
-  assert.doesNotMatch(text, /\\u2019/);
+  assert.doesNotMatch(text, /\\u2019|declare function text\(/);
+  assert.match(text, /declare function lookup\(label/);
+  assert.match(text, /const r = p\.stdout\.reader\(\)/);
+  assert.match(text, /await \w+\.checkpoint\(\)/);
+  assert.match(text, /\.reader\(\{cursor:\s*\w+\.cursor\}\)/);
+  assert.match(text, /await Promise\.all\(\[.*execution\(\d+\)\.result\(\)/);
+  assert.match(text, /await spawn\(\{runtime:/);
+  assert.match(text, /declare function image\(/);
 }
 
 const forkRequests = Effect.fnUntraced(function* () {
@@ -94,6 +101,7 @@ const forkRequests = Effect.fnUntraced(function* () {
           type: "object",
           properties: {
             code: { type: "string" },
+            label: { type: "string", maxLength: 256 },
             waitMs: { type: "integer", minimum: 0, maximum: 1_800_000 },
             useReservedSlot: { type: "boolean" },
           },
@@ -116,7 +124,7 @@ const scenario = Effect.gen(function* () {
   const source =
     '// @exec: {"useReservedSlot":true,"waitMs":1800000}\r\nreturn `patch is ${typeof apply_patch}, session ${(await history.schema()).sessionId}`';
   const requests: Array<{
-    tools: Array<{ name: string; type: string; format: { syntax: string } }>;
+    tools: Array<{ name: string; type: string; description: string; format: { syntax: string } }>;
     input: Array<{ type: string; role?: string; input?: string; output?: string }>;
   }> = [];
   const original = yield* testHarness({
@@ -150,6 +158,32 @@ const scenario = Effect.gen(function* () {
   assert.ok(JSON.stringify(notice).includes(original.sessionId));
   assert.match(JSON.stringify(tool), /Send JavaScript directly/);
   checkGuide(tool, 2000);
+
+  // The example should find a child even when its original reader consumed the line.
+  const example = tool.description.split("\n\n").find((block) => block.includes(".checkpoint()"));
+  assert.ok(example);
+  for (const merged of [false, true]) {
+    const runtime = yield* testRuntime();
+    const start = yield* runtime.evaluate({
+      code: String.raw`
+        const options = {stdin:{type:"interactive"}}
+        if (!input) options.stderr = "separate"
+        const child = await bash("printf 'é\\n'; read -r line", options)
+        const out = input ? child.output : child.stdout
+        return await out.reader().readLine()
+      `,
+      input: merged,
+    });
+    assert.deepEqual(yield* runtime.result(start), {
+      status: "succeeded",
+      value: { type: "json", value: "é\n" },
+    });
+    const exampleId: number = yield* runtime.evaluate({ code: example });
+    assert.deepEqual(yield* runtime.result(exampleId), {
+      status: "succeeded",
+      value: { type: "json", value: { text: "é\n", cursor: 3, byteLength: 3, eof: false } },
+    });
+  }
   assert.equal(tool.format.syntax, "lark");
   const input = requests[1]!.input;
   assert.equal(input.find((i) => i.type === "custom_tool_call")?.input, source);

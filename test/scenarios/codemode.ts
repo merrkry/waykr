@@ -16,19 +16,25 @@ const scenario = Effect.gen(function* () {
   assert.match(String(yield* run('return api("bash")')), /Promise<ProcessJob>/);
   assert.match(String(yield* run('return api("Output")')), /interface Output/);
   const content = String(yield* run('return api("ContentReader.read()")'));
-  assert.match(content, /Promise<ContentChunk>/);
+  assert.match(content, /Promise<ContentChunk<R>>/);
   assert.doesNotMatch(content, /Uint8Array|read\(stream/);
   const bytes = String(yield* run('return api("Reader.read")'));
-  assert.match(bytes, /Reader<Uint8Array>/);
+  assert.match(bytes, /readExactly\(length:number/);
   assert.doesNotMatch(bytes, /ContentChunk|read\(stream/);
-  assert.match(String(yield* run('return api("Output.byteReader")')), /cursor\?: number/);
+  assert.match(String(yield* run('return api("Output.byteReader")')), /cursor\?:C/);
   assert.match(String(yield* run('return api("Content.reader")')), /cursor\?: string/);
-  assert.match(String(yield* run('return api("reader")')), /interface ContentReader/);
+  assert.match(String(yield* run('return api("reader")')), /Content\.reader.*Readable\.reader/);
+  assert.match(String(yield* run('return api("RecordReader.readLine")')), /TimeoutError/);
+  assert.match(String(yield* run('return api("Reader.readUntil")')), /delimiter:string/);
+  assert.match(String(yield* run('return api("FileSource.reader")')), /RecordReader/);
+  assert.match(String(yield* run('return api("lookup")')), /original ID/);
+  assert.match(String(yield* run('return api("Sink.end")')), /last chunk/);
+  assert.match(String(yield* run('return api("return")')), /BigInt/);
   assert.match(String(yield* run('return api("Reader")')), /interface Reader/);
   assert.match(String(yield* run('return api("read")')), /ContentReader\.read/);
   assert.match(String(yield* run('return api("ProcessJob.content")')), /interface Content/);
   assert.match(String(yield* run('return api("FileSource.text")')), /text\(\): Promise<string>/);
-  assert.match(String(yield* run('return api("Output.textReader")')), /Reader<string>/);
+  assert.match(String(yield* run('return api("Output.textReader")')), /Reader<string,C>/);
   assert.match(String(yield* run('return api("unknown.bash")')), /No matching/);
 
   const self = `
@@ -60,9 +66,9 @@ const scenario = Effect.gen(function* () {
   assert.equal(
     yield* run(`
     const {id} = (await list()).find(x=>x.kind==="process")
-    await write(id, "hello")
-    await close(id)
-    const job=execution(id)
+    const job = execution(id)
+    await job.stdin.write("hello")
+    await job.stdin.close()
     await job.result()
     return (await job.content.reader().read()).parts[0].text
   `),
@@ -92,6 +98,39 @@ const scenario = Effect.gen(function* () {
     [9, "a", "中b", [101, 114, 114], { exitCode: 9 }],
   );
 
+  const named = yield* runtime.evaluate({
+    label: "group",
+    code: `
+      const child = await spawn({runtime:"quickjs", label:"subtask", code:"return 42"})
+      await spawn({runtime:"process", label:"worker", executable:"cat", stdin:{type:"interactive"}})
+      await bash("printf first", {label:"log"})
+      return [(await lookup("group")).id, child.id]
+    `,
+  });
+  assert.equal((yield* runtime.result(named)).status, "succeeded");
+  assert.deepEqual(
+    yield* run(`
+    const worker = await lookup("worker")
+    const old = await lookup("log")
+    const [parent, child] = await (await lookup("group")).result()
+    const value = await (await lookup("subtask")).result()
+    const preview = (await worker.status()).preview
+    await worker.cancel()
+    const outcome = await worker.outcome()
+    let duplicate = false
+    try { await bash("printf duplicate", {label:"log"}) }
+    catch (error) { duplicate = error.message.includes("already in use") }
+    const original = await old.output.text()
+    await old.result()
+    await old.release()
+    const next = await bash("printf second", {label:"log"})
+    return [parent, child === (await lookup("subtask")).id, value, preview, outcome.status,
+            duplicate, original, old.id !== next.id, next.id === (await lookup("log")).id,
+            (await list()).some(x => x.preview === "printf duplicate")]
+  `),
+    [named, true, 42, "cat", "cancelled", true, "first", true, true, false],
+  );
+
   const large = yield* runtime.evaluate({
     code: `
     const p = await bash("printf '%060000d' 0")
@@ -110,7 +149,7 @@ const scenario = Effect.gen(function* () {
 
   const invalid = yield* runtime.evaluate({ code: 'await bash("false", { waitMs: 0 })' });
   assert.equal((yield* runtime.result(invalid)).status, "failed");
-  assert.equal(yield* run('return (await list()).some(p => p.label === "false")'), false);
+  assert.equal(yield* run('return (await list()).some(p => p.preview === "false")'), false);
 
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
@@ -124,7 +163,7 @@ const scenario = Effect.gen(function* () {
     String(
       yield* run(`
     const p = await bash("printf x")
-    try { image(p.output) } catch (error) { return error.message }
+    try { displayImage(p.output) } catch (error) { return error.message }
   `),
     ),
     /snapshot/,
@@ -136,8 +175,8 @@ const scenario = Effect.gen(function* () {
     const p = await bash("cat", {stdin:file(input)})
     await p.result()
     text("before")
-    image(await p.output.snapshot())
-    image(file(input))
+    displayImage(await p.output.snapshot())
+    displayImage(file(input))
     text("after")
     return p.id
   `,
@@ -212,7 +251,7 @@ const scenario = Effect.gen(function* () {
     const child = await spawn({runtime:"quickjs",input,code:"return new Uint8Array(input)"})
     const source = {type:"result", id:child.id}
     const size = await bash("wc -c", {stdin:source})
-    image(source)
+    displayImage(source)
     return Number(await size.output.text())
   `,
   });
@@ -229,7 +268,7 @@ const scenario = Effect.gen(function* () {
   yield* tiny.result(producer);
   const preview = yield* tiny.evaluate({
     input: producer,
-    code: 'image({type:"result", id:input})',
+    code: 'displayImage({type:"result", id:input})',
   });
   yield* tiny.result(preview);
   const retained = (yield* tiny.observe(preview)).output?.reference;

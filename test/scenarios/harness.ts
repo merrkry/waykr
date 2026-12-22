@@ -192,7 +192,7 @@ const lookup = Effect.fnUntraced(function* () {
   assert.notEqual(child, id);
   assert.match(index, /spawn/);
   assert.match(miss, /No matching/);
-  assert.match(help, /read\(options.*Promise<ContentChunk>/);
+  assert.match(help, /read\(options.*Promise<ContentChunk<R>>/);
   assert.match(help, /omittedBytes/);
   assert.doesNotMatch(help, /declare function bash/);
 });
@@ -439,8 +439,8 @@ const scenario = Effect.gen(function* () {
     calls(
       exec(`
     const p = execution(${ready.id})
-    await write(p.id,"done")
-    await close(p.id)
+    await p.stdin.write("done")
+    await p.stdin.close()
     await p.result()
     const page = await p.content.reader().read()
     if (page.parts[0].text !== "readydone") throw Error("missing script output")
@@ -471,7 +471,7 @@ const scenario = Effect.gen(function* () {
     input: [...Buffer.from(png, "base64")],
   });
   yield* h.runtime.result(pixels);
-  const pixel = `image({type:"result", id:${pixels}})`;
+  const pixel = `displayImage({type:"result", id:${pixels}})`;
   faux.setResponses([calls(exec(`${pixel};text("between");${pixel}`), exec(pixel)), capture]);
   yield* prompt("compare images");
   const shown = requests
@@ -495,7 +495,7 @@ const scenario = Effect.gen(function* () {
     path,
     Buffer.concat([Buffer.from(png, "base64"), Buffer.alloc(2 * 1024 * 1024)]),
   );
-  const largeImage = `image(file(${JSON.stringify(path)}))`;
+  const largeImage = `displayImage(file(${JSON.stringify(path)}))`;
   faux.setResponses([calls(exec(largeImage), exec(largeImage)), capture]);
   yield* prompt("compare large images");
   const pair = requests.at(-1)!.slice(-2);

@@ -3,6 +3,7 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { application } from "@waykr/agent/platform";
+import { pixel, plot, response } from "./response.js";
 import { openHost } from "waykr";
 import { builtInModels, requestOptions } from "#agent/providers.js";
 
@@ -154,4 +155,68 @@ for (const target of [
   assert.equal(headers.get("x-opencode-client"), null);
   assert.ok(!("prompt_cache_key" in body));
 }
+
+// Collect the next request after a real script has returned a picture.
+for (const target of [
+  { provider: "openai", id: "gpt-6.1-terra" },
+  deepseek,
+  { provider: "opencode-go", id: "deepseek-v4-pro" },
+]) {
+  const mock = capture();
+  const responses = target.provider === "openai";
+  const label = "plot";
+  let sent = false;
+  const fetch: NonNullable<SimpleStreamOptions["fetch"]> = async (url, init) => {
+    if (sent) {
+      return mock.inference.fetch(url, init);
+    }
+    sent = true;
+    if (responses) {
+      return response(`// @exec: {"label":"${label}","waitMs":3000}\n${plot}`);
+    }
+    const call = {
+      index: 0,
+      id: "call_123",
+      type: "function",
+      function: { name: "exec", arguments: JSON.stringify({ code: plot, label, waitMs: 3000 }) },
+    };
+    const event = {
+      choices: [
+        {
+          index: 0,
+          delta: { role: "assistant", tool_calls: [call] },
+          finish_reason: "tool_calls",
+        },
+      ],
+    };
+    return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  await using session = await host.createSession({
+    model: target,
+    inference: { ...mock.inference, fetch },
+  });
+  const outcome = await session.run("plot");
+  assert.equal(outcome.reason, "completed", JSON.stringify(outcome));
+  assert.equal(mock.calls.length, 1);
+  const body = mock.calls[0]!.body;
+  const requestText = JSON.stringify(body);
+  assert.ok(requestText.includes("small plot"));
+  const delivered = requestText.split(pixel).length - 1;
+  if (target.id === "deepseek-v4-pro") {
+    assert.equal(delivered, 0);
+    assert.match(requestText, /This model accepts text only/);
+    assert.match(requestText, /Model accepts text only/);
+  } else {
+    assert.doesNotMatch(requestText, /This model accepts text only/);
+    assert.equal(delivered, 1);
+    assert.ok(requestText.includes("data:image/png;base64," + pixel));
+    assert.ok(
+      requestText.includes(responses ? '"type":"custom_tool_call_output"' : '"role":"tool"'),
+    );
+    assert.ok(requestText.includes(responses ? '"type":"input_image"' : '"type":"image_url"'));
+  }
+}
+
 console.log(process.versions.bun ? "bun" : "node");

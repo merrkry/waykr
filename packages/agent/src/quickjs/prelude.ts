@@ -1,3 +1,5 @@
+import { streamPrelude } from "./streams.js";
+import { valuePrelude } from "./values.js";
 import { urlPrelude } from "./url.js";
 
 // Serialize arguments in the guest so getters cannot re-enter the VM during a host call.
@@ -73,6 +75,14 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
     globalThis[name] = (...args) => invoke(name, ...args)
   }
 
+  class McpReply {
+    constructor({isError, source}) {
+      this.isError = isError
+      this.source = byteSource(source)
+      Object.freeze(this)
+    }
+    json() { return this.source.json() }
+  }
   if (bindings.includes("mcp.call")) {
     globalThis.mcpCatalog = Object.freeze({
       servers: (...args) => invoke("mcpCatalog.servers", ...args),
@@ -82,14 +92,6 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
     })
     // Promise resolution and JSON serialization probe these names implicitly.
     const available = key => typeof key === "string" && key !== "then" && key !== "toJSON"
-    class McpReply {
-      constructor({isError, source}) {
-        this.isError = isError
-        this.source = byteSource(source)
-        Object.freeze(this)
-      }
-      json() { return this.source.json() }
-    }
     const callTool = async (...args) => new McpReply(await invoke("mcp.call", ...args))
     globalThis.mcp = new Proxy(callTool, {
       get(_, server) {
@@ -116,69 +118,12 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
     text() { return invoke("execution.collect", this, "text") }
     async json() { return parse(await this.text()) }
   }
-  globalThis.file = path => new ByteSource({ type: "file", path })
   const handles = new WeakSet()
+  const endpoints = new WeakMap()
   if (bindings.includes("execution.cancel")) {
-    class Reader {
-      #read
-      #cursor
-      #pending = NativePromise.resolve()
-      constructor(read, cursor) {
-        this.#read = read
-        this.#cursor = cursor
-      }
-      get cursor() { return this.#cursor }
-      read(options = {}) {
-        const reading = this.#pending.then(async () => {
-          const { next, ...item } = await this.#read(this.#cursor, options)
-          this.#cursor = next
-          return item
-        })
-        this.#pending = reading.then(() => {}, () => {})
-        return reading
-      }
-    }
-    class StreamReader extends Reader {
-      async *[Symbol.asyncIterator]() {
-        for (;;) {
-          const item = await this.read()
-          if (item.status === "eof") return
-          yield item.data
-        }
-      }
-    }
-    class Readable extends ByteSource {
-      byteReader({ cursor = 0 } = {}) {
-        return new StreamReader((offset, options) => invoke("execution.read", this, offset, options, "bytes"), cursor)
-      }
-      textReader({ cursor = 0 } = {}) {
-        return new StreamReader((offset, options) => invoke("execution.read", this, offset, options, "text"), cursor)
-      }
-    }
-    class Output extends Readable {
-      async snapshot() { return new Readable(await invoke("execution.snapshot", this)) }
-    }
+  ${streamPrelude}
     class ReplySource extends Readable {
       get content() { return new Content(this.id, this.attachment) }
-    }
-    class Content {
-      #id
-      #attachment
-      constructor(id, attachment = null) {
-        this.#id = id
-        this.#attachment = attachment
-      }
-      reader({ cursor = null } = {}) {
-        return new Reader(async (position, options) => {
-          const chunk = await invoke("execution.content", this.#id, this.#attachment, position, options)
-          for (const part of chunk.parts) {
-            if (part.type === "reference" && part.reference.source) {
-              part.reference.source = byteSource(part.reference.source)
-            }
-          }
-          return chunk
-        }, cursor)
-      }
     }
     class Execution {
       constructor(id) {
@@ -190,12 +135,14 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
       get stdout() { return new Output({ type: "output", id: this.id, stream: "stdout" }) }
       get stderr() { return new Output({ type: "output", id: this.id, stream: "stderr" }) }
       get output() { return new Output({ type: "output", id: this.id, stream: "output" }) }
+      get stdin() { return sink(this.id) }
       get content() { return new Content(this.id) }
       status() { return invoke("execution.status", this.id) }
       async outcome() {
         const reply = await invoke("execution.outcome", this.id)
         const { status } = reply
-        const data = reply.executionId === undefined ? reply.data : new Execution(reply.executionId)
+        const data = reply.structured ? restore(reply.structured,reply.data)
+          : reply.executionId === undefined ? reply.data : new Execution(reply.executionId)
         if (status === "succeeded") return { status, value: data }
         if (status === "failed") return { status, error: data }
         return { status }
@@ -215,17 +162,32 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
     globalThis.byteSource = ref => {
       if (ref.type === "reply") return new ReplySource(ref)
       if (ref.type === "output") return new Output(ref)
-      if (ref.type === "snapshot" || ref.type === "attachment") return new Readable(ref)
-      return new ByteSource(ref)
+      return new Readable(ref)
     }
     globalThis.execution = id => new Execution(id)
-    if (bindings.includes("bash")) globalThis.bash = async (...args) => new Execution(await invoke("bash", ...args))
-    if (bindings.includes("execution.spawn")) globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", spec))
+    globalThis.lookup = async label => new Execution(await invoke("execution.lookup", label))
+    if (bindings.includes("execution.spawn")) {
+      globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", processOptions(spec)))
+    }
+    if (bindings.includes("bash")) {
+      globalThis.bash = async (command, ...args) =>
+        new Execution(await invoke("bash", command, ...args.map(processOptions)))
+      globalThis.connect = async (command, options = {}) => {
+        if ("stdin" in options) throw new TypeError("connect opens interactive stdin")
+        const stdin = {type:"interactive"}
+        if (typeof command === "string") return bash(command, {...options, stdin, stderr:"separate"})
+        if (!Array.isArray(command) || !command.length)
+          throw new TypeError("Expected a shell command string or a nonempty argument array")
+        const [executable, ...args] = command
+        return spawn({...options, stdin, runtime:"process", executable, args})
+      }
+    }
   }
 
-  globalThis.image = source => {
+  ${valuePrelude}
+  globalThis.displayImage = source => {
     if (source?.type === "output")
-      throw new TypeError("Use image(await stream.snapshot()) for process output")
+      throw new TypeError("Use displayImage(await stream.snapshot()) for process output")
     output(encode(source), "image")
   }
   globalThis.notify = message => {
@@ -248,10 +210,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
       // while keeping arguments[0] and the script's directive prologue.
       body = new AsyncFunction(code)
     }
-    const value = await body(parse(input))
-    if (handles.has(value)) return value.id
-    if (value instanceof NativeUint8Array) return value.slice().buffer
-    return value === undefined ? "null" : encode(value)
+    return publish(await body(parse(input)))
   })()
   return { main, settle }
 })`;

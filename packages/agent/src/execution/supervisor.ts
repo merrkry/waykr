@@ -1,4 +1,4 @@
-import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope } from "effect";
+import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope, Schema } from "effect";
 import type { Fiber } from "effect";
 import { makeAttachments, AttachmentExpired } from "./attachments.js";
 import type { Part } from "./attachments.js";
@@ -8,7 +8,7 @@ import { CapacityExceeded, ReservedSlotBusy, makeAdmission } from "./admission.j
 import type { Admission, CapacityPressure } from "./admission.js";
 import { readContent, readDisplay, waitForOutput } from "./consumer.js";
 import type { Output, ReadOptions, Position } from "./consumer.js";
-import { asInputError, invalid } from "../input.js";
+import { asInputError, invalid, Label } from "../input.js";
 import { makeHistory } from "./history.js";
 import type { History } from "./history.js";
 import { storeResult } from "./result.js";
@@ -65,11 +65,17 @@ type State =
     }
   | { status: StoredResult["status"]; error?: DeliveryError };
 
-interface Entry<B extends Execution> {
+export interface Identity {
+  label?: string;
+  toolCallId?: string | undefined;
+}
+
+const validLabel = Schema.is(Label);
+
+interface Entry<B extends Execution> extends Identity {
   id: number;
-  label: string;
+  preview: string;
   execution: B;
-  toolCallId: string | undefined;
   channels: Array<History>;
   attachments?: ReturnType<typeof makeAttachments>;
   state: State;
@@ -100,6 +106,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
     const scope = yield* Scope.fork(yield* Effect.scope);
     const open = makeHistory(limits.historyBytes, resources.history);
     const entries = new Map<number, Entry<B>>();
+    // null reserves a name while a child waits for a slot. Only forget() frees
+    // an admitted name, even if its result has already expired.
+    const labels = new Map<string, number | null>();
     // Both queues are ordered by completion. Looking up a result never extends its lifetime.
     const completed = new Set<number>();
     const results = new Map<number, { stored: StoredResult; release: () => void }>();
@@ -135,6 +144,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       entry.attachments?.dispose();
       dropResult(id);
       completed.delete(id);
+      if (entry.label !== undefined) {
+        labels.delete(entry.label);
+      }
       entries.delete(id);
     }
 
@@ -220,11 +232,11 @@ export const makeSupervisor = <B extends Execution = Execution>(
       };
     }
 
-    const start = Effect.fnUntraced(function* (
-      label: string,
+    const launch = Effect.fnUntraced(function* (
+      preview: string,
       prepare: Prepare<B>,
-      mode: Admission = "normal",
-      toolCallId?: string,
+      mode: Admission,
+      { label, toolCallId }: Identity,
     ) {
       if (closed()) {
         return yield* new SupervisorClosed();
@@ -285,20 +297,60 @@ export const makeSupervisor = <B extends Execution = Execution>(
       const entry: Entry<B> = {
         id,
         // A substring can keep the entire source program alive.
-        label: Array.from(label.slice(0, 256)).join(""),
+        preview: Array.from(preview.slice(0, 256)).join(""),
+        ...(label !== undefined && { label }),
         execution,
         toolCallId,
         channels,
         state: { status: "running", fiber, done: Deferred.makeUnsafe() },
       };
       entries.set(id, entry);
+      if (label !== undefined) {
+        labels.set(label, id);
+      }
       fiber.addObserver(onExit(entry, mode, onSettled));
       return id;
+    });
+
+    const start = Effect.fnUntraced(function* (
+      preview: string,
+      prepare: Prepare<B>,
+      mode: Admission = "normal",
+      identity: Identity = {},
+    ) {
+      const { label } = identity;
+      if (label === undefined) {
+        return yield* launch(preview, prepare, mode, identity);
+      }
+      if (!validLabel(label)) {
+        return yield* invalid("Expected a nonblank label of at most 256 characters");
+      }
+      const owner = labels.get(label);
+      if (owner !== undefined) {
+        const existing = owner === null ? "a queued launch" : `execution ${owner}`;
+        return yield* invalid(`Label ${JSON.stringify(label)} is already in use by ${existing}`);
+      }
+      labels.set(label, null);
+      return yield* launch(preview, prepare, mode, identity).pipe(
+        Effect.onError(() => Effect.sync(() => labels.delete(label))),
+      );
     }, Effect.uninterruptible);
 
-    const summary = ({ id, label, execution, state }: Entry<B>) => ({
+    const lookupLabel = Effect.fnUntraced(function* (label: string) {
+      const id = labels.get(label);
+      if (id === undefined) {
+        return yield* invalid(`Unknown execution label ${JSON.stringify(label)}`);
+      }
+      if (id === null) {
+        return yield* invalid(`Execution ${JSON.stringify(label)} is still queued`);
+      }
+      return id;
+    });
+
+    const summary = ({ id, label, preview, execution, state }: Entry<B>) => ({
       id,
-      label,
+      ...(label !== undefined && { label }),
+      preview,
       kind: execution.kind,
       ...(execution.kind === "process" && {
         streams: execution.output?.stderr ? "separate" : "merged",
@@ -467,22 +519,24 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     return {
       start,
+      lookupLabel,
       reservedSlotTimeoutMs: limits.reservedSlotTimeoutMs,
       // Take one synchronous snapshot so disposal cannot race the output reads.
       inspect<A>(
         watch: ReadonlySet<number>,
         project: (entry: {
           id: number;
-          label: string;
+          preview: string;
+          label: string | undefined;
           execution: B;
           status: State["status"];
           toolCallId: string | undefined;
         }) => A,
       ) {
         const view: Array<A> = [];
-        for (const { id, label, execution, state, toolCallId } of entries.values()) {
+        for (const { id, label, preview, execution, state, toolCallId } of entries.values()) {
           if (state.status === "running" || watch.has(id)) {
-            view.push(project({ id, label, execution, status: state.status, toolCallId }));
+            view.push(project({ id, label, preview, execution, status: state.status, toolCallId }));
           }
         }
         return view;

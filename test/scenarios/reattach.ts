@@ -71,7 +71,7 @@ export async function reattach(
   const start = await exec(
     owner,
     `
-    const p = await bash("echo started >> launches; printf ready; read line; printf finished", {stdin:{type:"interactive"}})
+    const p = await bash("echo started >> launches; printf ready; read line; printf finished", {label:"build",stdin:{type:"interactive"}})
     const reader = p.content.reader()
     const first = await reader.read()
     return [p.id, reader.cursor, first.parts[0].text, await file("marker").text()]
@@ -85,6 +85,7 @@ export async function reattach(
   const running = await owner.executions();
   assert.equal(running.length, 1);
   assert.equal(running[0]?.id, id);
+  assert.equal(running[0]?.label, "build");
   assert.equal(running[0]?.foreground, false);
   assert.equal(new TextDecoder().decode(running[0]?.output), "ready");
   await detach();
@@ -94,10 +95,10 @@ export async function reattach(
   const after = await exec(
     next,
     `
-    const p = execution(${id})
+    const p = await lookup("build")
     const status = (await p.status()).status
     const expired = await execution(${old.id}).result().catch(e=>e.name)
-    await write(p.id,"go\\n")
+    await p.stdin.end("go\\n")
     await p.result()
     const page = await p.content.reader({cursor:${JSON.stringify(cursor)}}).read()
     return [status, expired, await file("marker").text(), page.parts.map(part=>part.text)]
@@ -106,6 +107,7 @@ export async function reattach(
   assert.deepEqual(after.result.value, ["running", "ResultExpired", "new", ["finished"]]);
   const [finished] = await next.executions([id]);
   assert.equal(finished?.exitCode, 0);
+  assert.equal(finished?.label, "build");
   assert.equal(new TextDecoder().decode(finished?.output), "readyfinished");
   assert.equal(await next.cancelExecution(id), false);
   const child = await exec(

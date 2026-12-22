@@ -8,6 +8,7 @@ export const ExecutionInfo = Schema.Struct({
   foreground: Schema.Boolean,
   toolCallId: Schema.optionalKey(Schema.String),
   command: Schema.optionalKey(Schema.String),
+  label: Schema.optionalKey(Schema.String),
   exitCode: Schema.optionalKey(Schema.Int),
   signal: Schema.optionalKey(Schema.String),
   output: Schema.Uint8ArrayFromBase64,

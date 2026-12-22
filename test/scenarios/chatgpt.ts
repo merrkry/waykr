@@ -7,6 +7,7 @@ import { openCredentials } from "#agent/auth/store.js";
 import { directScope, issuer, resource } from "#agent/auth/tokens.js";
 import type { Http } from "#agent/auth/tokens.js";
 import { openLocalHost } from "#agent/host.js";
+import { pixel, plot, response } from "./response.js";
 import { openHost } from "waykr";
 import { builtInModels } from "#agent/providers.js";
 
@@ -211,6 +212,23 @@ assert.deepEqual(
   (await reopened.getRequests(rejected.runId)).map((r) => r.lastHttpStatus),
   [401],
 );
+// The ChatGPT plan uses a different Responses encoding from an API key.
+await using vision = await host.createSession({
+  model: { provider: "openai", id: "gpt-6.1-terra" },
+});
+replies.push(response(`// @exec: {"label":"plot","waitMs":3000}\n${plot}`), answer("plotted"));
+const plotted = await vision.run("plot");
+assert.equal(plotted.reason, "completed", JSON.stringify(plotted));
+assert.equal(plotted.text, "plotted");
+const sent = requests.at(-1)!;
+assert.equal(sent.bearer, "Bearer second");
+const encoded = JSON.stringify(sent.body);
+assert.match(encoded, /small plot/);
+assert.match(encoded, /"type":"custom_tool_call_output"/);
+assert.match(encoded, /"type":"input_image"/);
+assert.equal(encoded.split(pixel).length - 1, 1);
+assert.ok(encoded.includes("data:image/png;base64," + pixel));
+
 const before = requests.length;
 const explicit = await host.createSession({
   auth: { type: "api-key" },
