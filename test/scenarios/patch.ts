@@ -80,5 +80,52 @@ const scenario = Effect.gen(function* () {
   yield* fs.writeFile(script, new Uint8Array([0xff, 0x0a]));
   yield* reject(`*** Update File: ${script}\n@@\n+more`, /UTF-8/);
   assert.deepEqual(Array.from(yield* fs.readFile(script)), [0xff, 0x0a]);
+
+  // Same-path Delete + Add atomically replaces an existing regular file while
+  // preserving permissions, and a failing later hunk leaves no stray directories.
+  const replaced = dir + "/replace-me.ts";
+  const neverCreatedDir = dir + "/never-created";
+  const templateText = "const s = `hello ${name}\\n\\\\path`;\n";
+  yield* fs.writeFileString(replaced, "original content\n");
+  yield* fs.chmod(replaced, 0o750);
+  yield* reject(
+    `*** Add File: ${neverCreatedDir}/nested/file.txt
++hello
+*** Delete File: ${replaced}
+*** Add File: ${replaced}
++should not commit
+*** Update File: ${dest}
+@@
+-missing context
++nope`,
+    /missing context/,
+  );
+  assert.equal(yield* fs.exists(neverCreatedDir), false);
+  assert.equal(yield* fs.readFileString(replaced), "original content\n");
+
+  const replacedResult = yield* run(
+    `*** Delete File: ${replaced}\n*** Add File: ${replaced}\n+${templateText.trimEnd()}`,
+  );
+  assert.equal(replacedResult.status, "succeeded", JSON.stringify(replacedResult));
+  assert.deepEqual(replacedResult.value, { type: "json", value: [`M ${replaced}`] });
+  assert.equal(yield* fs.readFileString(replaced), templateText);
+  assert.equal((yield* fs.stat(replaced)).mode & 0o777, 0o750);
+
+  // Reject missing targets, symlinks, reversed Add+Delete, and triple repeats.
+  yield* reject(
+    `*** Delete File: ${dir}/missing\n*** Add File: ${dir}/missing\n+x`,
+    /NotFound|ENOENT|No such file/i,
+  );
+  const link = dir + "/link";
+  yield* fs.symlink(replaced, link);
+  yield* reject(`*** Delete File: ${link}\n*** Add File: ${link}\n+x`, /not a regular file/);
+  yield* reject(
+    `*** Add File: ${dir}/fresh\n+a\n*** Delete File: ${dir}/fresh`,
+    /Repeated patch path/,
+  );
+  yield* reject(
+    `*** Delete File: ${replaced}\n*** Add File: ${replaced}\n+a\n*** Add File: ${replaced}\n+b`,
+    /Repeated patch path/,
+  );
 });
 await runScenario(scenario);

@@ -32,6 +32,7 @@ declare const history: {
 // *** End Patch`,
     details: `Wrap the patch in *** Begin Patch and *** End Patch. Use a space for context, - for removed lines and + for additions. Edit UTF-8 files and return one change summary per file. Updates read up to ${maxPatchFileMiB} MiB per file.
 Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with one or more @@ hunks in file order.
+To atomically replace an existing file's entire contents while preserving permissions, pair *** Delete File: path with *** Add File: path in the same patch.
 To rename, put *** Move to: new/path immediately after the Update File line. Add and move destinations must be new.
 If context does not match, read the current file before retrying.`,
   },

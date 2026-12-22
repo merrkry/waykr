@@ -32,6 +32,48 @@ function edit(bytes: Uint8Array, op: Update) {
   return bom + (crlf ? result.after.replaceAll("\n", "\r\n") : result.after);
 }
 
+type PlannedOp =
+  | { kind: "delete"; path: string; source: string }
+  | {
+      kind: "write";
+      create: boolean;
+      target: string;
+      content: string;
+      mode?: number;
+      removeSource?: string;
+      change: string;
+    };
+
+type NormalizedOp = PatchOperation | { kind: "replace"; path: string; content: string };
+
+function normalizeOps(
+  ops: ReadonlyArray<PatchOperation>,
+  resolve: (name: string) => string,
+): Array<NormalizedOp> {
+  const seen = new Map<string, { index: number; kind: NormalizedOp["kind"] }>();
+  const result: Array<NormalizedOp> = [];
+  for (const op of ops) {
+    const move = op.kind === "update" ? op.moveTo : undefined;
+    const key = resolve(op.path);
+    const existing = seen.get(key);
+    // Recognize a same-path delete/add pair as one atomic replacement of an existing file.
+    if (op.kind === "add" && existing?.kind === "delete") {
+      result[existing.index] = { kind: "replace", path: op.path, content: op.content };
+      seen.set(key, { index: existing.index, kind: "replace" });
+      continue;
+    }
+    for (const name of move === undefined ? [op.path] : [op.path, move]) {
+      const resolved = resolve(name);
+      if (seen.has(resolved)) {
+        throw invalid(`Repeated patch path ${name}. Use one section per file.`);
+      }
+      seen.set(resolved, { index: result.length, kind: op.kind });
+    }
+    result.push(op);
+  }
+  return result;
+}
+
 export const makePatch = Effect.fnUntraced(function* (resolve: (name: string) => string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -41,24 +83,21 @@ export const makePatch = Effect.fnUntraced(function* (resolve: (name: string) =>
     if (patch.includes("\0")) {
       return yield* invalid("Patch text cannot contain NUL bytes");
     }
-    const ops = yield* Effect.try({ try: () => parsePatch(patch), catch: asInputError });
-    if (!ops.length) {
+    const raw = yield* Effect.try({ try: () => parsePatch(patch), catch: asInputError });
+    if (!raw.length) {
       return yield* invalid("Empty patch");
     }
-    const paths = new Set<string>();
-    const changes: Array<string> = [];
-    const commits: Array<Effect.Effect<void, Error>> = [];
+    const ops = yield* Effect.try({
+      try: () => normalizeOps(raw, resolve),
+      catch: asInputError,
+    });
+
+    // Phase 1: validate targets and compute all outputs before touching the filesystem.
+    const planned: Array<PlannedOp> = [];
     for (const op of ops) {
       const move = op.kind === "update" ? op.moveTo : undefined;
       const source = resolve(op.path);
       const target = resolve(move ?? op.path);
-      for (const name of move === undefined ? [op.path] : [op.path, move]) {
-        const key = resolve(name);
-        if (paths.has(key)) {
-          return yield* invalid(`Repeated patch path ${name}. Use one section per file.`);
-        }
-        paths.add(key);
-      }
       const create = op.kind === "add" || move !== undefined;
       if (create) {
         const exists = yield* fs.lstat(target).pipe(
@@ -73,48 +112,74 @@ export const makePatch = Effect.fnUntraced(function* (resolve: (name: string) =>
         }
       }
 
-      let content: string;
-      let mode: number | undefined;
       if (op.kind === "add") {
-        content = op.content;
-      } else {
-        const info = yield* fs.lstat(source);
-        if (info.type !== "File") {
-          return yield* invalid(`${op.path} is not a regular file`);
-        }
-        if (op.kind === "delete") {
-          commits.push(fs.remove(source));
-          changes.push(`D ${op.path}`);
-          continue;
-        }
-        mode = info.mode & 0o777;
-        const bytes = yield* collectBytes(
-          fs.stream(source),
-          maxPatchFileMiB * 1024 * 1024,
-          op.path,
-        );
-        content = yield* Effect.try({ try: () => edit(bytes, op), catch: asInputError });
+        planned.push({
+          kind: "write",
+          create: true,
+          target,
+          content: op.content,
+          change: `A ${op.path}`,
+        });
+        continue;
       }
 
-      // Stage on the destination filesystem. A stale hunk in a later file must
-      // leave all original files intact. Installing each file is atomic.
-      const directory = path.dirname(target);
-      if (create) {
+      const info = yield* fs.lstat(source);
+      if (info.type !== "File") {
+        return yield* invalid(`${op.path} is not a regular file`);
+      }
+      if (op.kind === "delete") {
+        planned.push({ kind: "delete", path: op.path, source });
+        continue;
+      }
+      const mode = info.mode & 0o777;
+      if (op.kind === "replace") {
+        planned.push({
+          kind: "write",
+          create: false,
+          target,
+          content: op.content,
+          mode,
+          change: `M ${op.path}`,
+        });
+        continue;
+      }
+      const bytes = yield* collectBytes(fs.stream(source), maxPatchFileMiB * 1024 * 1024, op.path);
+      const content = yield* Effect.try({ try: () => edit(bytes, op), catch: asInputError });
+      planned.push({
+        kind: "write",
+        create,
+        target,
+        content,
+        mode,
+        ...(move !== undefined && { removeSource: source }),
+        change: move !== undefined ? `R ${op.path} -> ${move}` : `M ${op.path}`,
+      });
+    }
+
+    // Phase 2: stage on the destination filesystem and install atomically.
+    const changes: Array<string> = [];
+    const commits: Array<Effect.Effect<void, Error>> = [];
+    for (const op of planned) {
+      if (op.kind === "delete") {
+        commits.push(fs.remove(op.source));
+        changes.push(`D ${op.path}`);
+        continue;
+      }
+      const directory = path.dirname(op.target);
+      if (op.create) {
         yield* fs.makeDirectory(directory, { recursive: true });
       }
       const stage = yield* fs.makeTempDirectoryScoped({ directory, prefix: ".waykr-" });
       const temp = path.join(stage, "file");
-      yield* fs.writeFileString(temp, content);
-      if (mode !== undefined) {
-        yield* fs.chmod(temp, mode);
+      yield* fs.writeFileString(temp, op.content);
+      if (op.mode !== undefined) {
+        yield* fs.chmod(temp, op.mode);
       }
-      commits.push(create ? fs.link(temp, target) : fs.rename(temp, target));
-      if (move !== undefined) {
-        commits.push(fs.remove(source));
+      commits.push(op.create ? fs.link(temp, op.target) : fs.rename(temp, op.target));
+      if (op.removeSource !== undefined) {
+        commits.push(fs.remove(op.removeSource));
       }
-      changes.push(
-        move !== undefined ? `R ${op.path} -> ${move}` : `${create ? "A" : "M"} ${op.path}`,
-      );
+      changes.push(op.change);
     }
 
     yield* Effect.all(commits, { discard: true }).pipe(
