@@ -18,6 +18,13 @@ await runScenario(
     const clean = resources.usage();
     const a = yield* testRuntime({ resources });
     const b = yield* testRuntime({ resources });
+    const reserved = yield* a.evaluate({ code: "while(true){}", useReservedSlot: true });
+    assert.equal(resources.usage().reservedSlotInUse, true);
+    const busy = yield* Effect.flip(b.evaluate({ code: "return 1", useReservedSlot: true }));
+    assert.ok(Predicate.isTagged(busy, "ReservedSlotBusy"));
+    yield* a.cancel(reserved);
+    yield* a.result(reserved);
+    assert.equal(resources.usage().reservedSlotInUse, false);
     const gate = yield* Deferred.make<number>();
     const parked = yield* a.evaluate(
       { code: "return await gate()" },
@@ -50,8 +57,11 @@ await runScenario(
     assert.ok(
       Predicate.isTagged(yield* Effect.flip(a.evaluate({ code: "return 0" })), "CapacityExceeded"),
     );
-    const manager = yield* b.manage(`await execution(${spin}).cancel();return 5`);
-    assert.deepEqual(yield* b.result(manager), { status: "succeeded", value: json(5) });
+    const recovery = yield* b.evaluate({
+      code: `await execution(${spin}).cancel();return 5`,
+      useReservedSlot: true,
+    });
+    assert.deepEqual(yield* b.result(recovery), { status: "succeeded", value: json(5) });
     assert.deepEqual(yield* a.result(parked), { status: "succeeded", value: json(42) });
     assert.equal((yield* b.result(spin)).status, "cancelled");
     assert.equal(resources.usage().snapshotBytes, 0);

@@ -112,16 +112,17 @@ An interactive write queues input. If a later read fails, retry the read without
     await close(p.id)
     return {before, after, status: await p.result()}`;
 
-export function execDescription(raw: boolean) {
+export function execDescription(raw: boolean, reservedSlotTimeoutMs: number) {
   const input = raw
-    ? `Send JavaScript directly, without a JSON wrapper or Markdown fences. Optionally put this comment on the first line to set the maximum wait (0 to ${maxWaitMs} ms, default 1000).
+    ? `Send JavaScript directly, without a JSON wrapper or Markdown fences. Optional first line for waitMs (0 to ${maxWaitMs} ms, default 1000).
 
     // @exec: {"waitMs": 3000}
 
-If normal slots are full, use // @exec: {"management": true} on the first line. This reserved, time-limited slot can inspect, cancel or release existing work but cannot launch new work.`
-    : `Set waitMs on exec to wait up to ${maxWaitMs} ms (30 minutes) for a reply. The default is 1000 ms.`;
+If normal slots are full, use // @exec: {"useReservedSlot": true} on the first line.`
+    : `waitMs ranges from 0 to ${maxWaitMs} ms (default 1000). If normal slots are full, set useReservedSlot to true.`;
   return [
     input,
+    `The reserved slot has the same API and a ${reservedSlotTimeoutMs} ms runtime limit independent of waitMs. Use await list() and await execution(id).cancel() to free capacity. bash and spawn need normal slots. Timeout cancels queued launches. Started jobs keep running.`,
     "",
     guide,
     "",

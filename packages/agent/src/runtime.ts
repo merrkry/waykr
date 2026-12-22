@@ -14,7 +14,7 @@ import type { Command, ProcessExecution } from "./process/backend.js";
 import { binding, quickjs } from "./quickjs/backend.js";
 import type { QuickJSExecution, Bindings } from "./quickjs/backend.js";
 import { makeQuickJSPool } from "./quickjs/pool.js";
-import { executionBindings, managementBindings } from "./quickjs/executions.js";
+import { executionBindings } from "./quickjs/executions.js";
 import { makeResources } from "./resources.js";
 import type { Resources } from "./resources.js";
 import type { Program } from "./quickjs/vm.js";
@@ -139,7 +139,11 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const catalog = mcp && catalogBindings(mcp);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
-  function evaluate(program: Program, extra?: Bindings, toolCallId?: string) {
+  function evaluate(
+    { useReservedSlot, ...program }: Program & { useReservedSlot?: boolean },
+    extra?: Bindings,
+    toolCallId?: string,
+  ) {
     const { memoryLimit } = program;
     function start(child: Program, parent?: number): Effect.Effect<number, Error> {
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
@@ -156,24 +160,20 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
           ...executionBindings(host, id, (spec) => start(spec, id), tools.spawn),
         });
       };
+      // Only the top-level script can take the reserved slot. Its children
+      // queue for normal capacity and run independently once admitted.
+      const slot = parent === undefined && useReservedSlot ? "reserved" : "normal";
       return host.start(
         child.code,
-        quickjs(pool, vm, bind, notify),
-        parent === undefined ? "normal" : { parent },
+        quickjs(pool, vm, bind, notify, slot),
+        parent === undefined ? slot : { parent },
         parent === undefined ? toolCallId : undefined,
       );
     }
     return start(program);
   }
 
-  const manage = (code: string, toolCallId?: string) =>
-    host.start(
-      code,
-      quickjs(pool, { code }, (id) => withApi(managementBindings(host, id)), notify, "management"),
-      "management",
-      toolCallId,
-    );
-  return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate, manage };
+  return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate };
 });
 
 export type Runtime = Effect.Success<ReturnType<typeof makeRuntime>>;

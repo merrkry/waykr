@@ -36,7 +36,10 @@ const scenario = Effect.gen(function* () {
     const errors = await Promise.all([job.result(), job.outcome()].map(p => p.catch(e => e.message)))
     return [(await job.status()).status, ...errors]
   `;
-  for (const start of [runtime.evaluate({ code: self }), runtime.manage(self)]) {
+  for (const start of [
+    runtime.evaluate({ code: self }),
+    runtime.evaluate({ code: self, useReservedSlot: true }),
+  ]) {
     const id = yield* start;
     const outcome = yield* runtime.result(id).pipe(Effect.timeout(2000));
     assert.equal(outcome.status, "succeeded");

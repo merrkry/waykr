@@ -82,12 +82,6 @@ export function executionBindings(
           return yield* decodeText(data, ref.type !== "snapshot" || ref.eof);
         }),
     ),
-    ...managementBindings(host, caller),
-  };
-}
-
-export function managementBindings(host: Host, caller: number): Bindings {
-  return {
     "execution.outcome": binding(IdArgs, ([id]) =>
       Effect.map(
         host.storedResult(id, caller),

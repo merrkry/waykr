@@ -98,6 +98,24 @@ const scenario = Effect.gen(function* () {
     .filter((m) => m.role === "toolResult");
   assert.deepEqual(stored, observed);
 
+  const inspect = yield* runtime.evaluate({
+    useReservedSlot: true,
+    code: `
+    const saved = await execution(${owner.id}).result()
+    const source = byteSource(saved.reply.source)
+    const {parts} = await source.content.reader({cursor:saved.cursor}).read()
+    const picture = parts[0].reference.source
+    const chunk = await picture.byteReader().read({maxBytes:4})
+    return [typeof mcp, (await source.json()).structuredContent, [...chunk.data],
+      (await picture.bytes()).length, (await api("byteSource")).includes("AttachmentRef")]
+  `,
+  });
+  assert.deepEqual(yield* runtime.result(inspect), {
+    status: "succeeded",
+    value: { type: "json", value: ["function", { code: 37 }, [137, 80, 78, 71], data.size, true] },
+  });
+  assert.equal(yield* calls, 1);
+
   const second = yield* run(
     `
    const saved=await execution(input).result()

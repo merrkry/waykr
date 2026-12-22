@@ -22,8 +22,8 @@ function provider() {
   return { faux, model: faux.getModel(), models };
 }
 
-const exec = (code: string, waitMs = 3000, management = false) =>
-  fauxToolCall("exec", { code, waitMs, management });
+const exec = (code: string, waitMs = 3000, useReservedSlot = false) =>
+  fauxToolCall("exec", { code, waitMs, useReservedSlot });
 const calls = (...items: Array<ReturnType<typeof exec>>) => reply(items, { stopReason: "toolUse" });
 function blocks(messages: Array<Message>) {
   return messages
@@ -574,7 +574,7 @@ const scenario = Effect.gen(function* () {
     capture,
   ]);
   yield* prompt("recover");
-  assert.match(JSON.stringify(requests.at(-1)), /management: true/);
+  assert.match(JSON.stringify(requests.at(-1)), /useReservedSlot: true/);
   assert.equal(blocks(requests.at(-1)!.slice(-1)).at(-1).result.value, 5);
   assert.deepEqual(yield* h.runtime.result(busy.id), { status: "cancelled" });
   yield* h.runtime.cancel(other);

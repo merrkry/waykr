@@ -164,6 +164,7 @@ async function shared() {
   await using second = await connect({ socket });
   assert.equal(first.status.pid, pid);
   assert.deepEqual(first.status.resourceUsage, embedded.resourceUsage());
+  assert.equal(first.status.resourceUsage?.reservedSlotInUse, false);
   assert.equal(first.status.dataDir, dataDir);
   assert.equal(first.status.configPath, configPath);
   assert.deepEqual(JSON.parse(invoke(["status", ...flags], true)), first.status);
@@ -276,7 +277,7 @@ const other = createServer((socket) => {
 other.listen(wrong);
 await once(other, "listening");
 try {
-  await assert.rejects(connect({ socket: wrong }), /protocol 8.*protocol 99/);
+  await assert.rejects(connect({ socket: wrong }), /protocol 9.*protocol 99/);
 } finally {
   other.close();
 }

@@ -241,14 +241,14 @@ async function scored(cwd: string) {
   assert.equal(denied.reason, "completed");
   assert.match(denied.text, /not authorized|prohibited/i);
   faux.setResponses([
-    reply(fauxToolCall("exec", { ...edit.arguments, management: "false" }), {
+    reply(fauxToolCall("exec", { ...edit.arguments, useReservedSlot: "false" }), {
       stopReason: "toolUse",
     }),
     ({ messages }) => reply(JSON.stringify(messages.at(-1))),
   ]);
   const invalid = await replay.run("Invalid tool arguments");
   assert.equal(invalid.reason, "completed");
-  assert.match(invalid.text, /management/);
+  assert.match(invalid.text, /useReservedSlot/);
   assert.match(invalid.text, /"isError":true/);
   assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
 }

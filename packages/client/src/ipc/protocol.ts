@@ -9,7 +9,7 @@ import { ExecutionInfo } from "../session/executions.js";
 import { SessionInfo } from "../session/list.js";
 
 // This is the local Waykr protocol. It evolves independently of ACP.
-export const protocolVersion = 8;
+export const protocolVersion = 9;
 const maxBufferSize = 16 * 1024 * 1024;
 export const framing = RpcSerialization.layerNdjsonWith({ maxBufferSize });
 
@@ -34,7 +34,7 @@ const status = Schema.Struct({
   resourceUsage: Schema.optionalKey(
     Schema.Struct({
       running: Schema.Int,
-      managing: Schema.Boolean,
+      reservedSlotInUse: Schema.Boolean,
       waitingVMs: Schema.Int,
       activeVmBytes: Schema.Int,
       snapshotBytes: Schema.Int,

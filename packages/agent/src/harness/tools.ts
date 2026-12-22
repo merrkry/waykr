@@ -18,11 +18,9 @@ export function makeTools(runtime: Runtime, bindings: Bindings, raw: boolean, im
     const base = { role: "toolResult" as const, toolName: call.name, toolCallId: call.id };
     try {
       signal.throwIfAborted();
-      const { code, management, waitMs = 1000 } = parseExec(call, raw);
+      const { waitMs = 1000, ...script } = parseExec(call, raw);
       const deadline = performance.now() + waitMs;
-      const start = management
-        ? runtime.manage(code, toolCallId)
-        : runtime.evaluate({ code }, bindings, toolCallId);
+      const start = runtime.evaluate(script, bindings, toolCallId);
       const { content, executionId } = await Effect.runPromise(
         start.pipe(Effect.flatMap((id) => observe(id, deadline, batch))),
         { signal },
@@ -32,10 +30,10 @@ export function makeTools(runtime: Runtime, bindings: Bindings, raw: boolean, im
       let text = error instanceof Error ? error.message : String(error);
       if (Predicate.isTagged(error, "CapacityExceeded")) {
         text = raw
-          ? 'Capacity full. Start exec with // @exec: {"management":true} to list or cancel executions.'
-          : "Capacity full. Use exec with management: true to list or cancel executions.";
-      } else if (Predicate.isTagged(error, "ManagementBusy")) {
-        text = "Management slot busy. Retry after the current management execution ends.";
+          ? 'Capacity full. Start exec with // @exec: {"useReservedSlot":true} to list or cancel executions.'
+          : "Capacity full. Use exec with useReservedSlot: true to list or cancel executions.";
+      } else if (Predicate.isTagged(error, "ReservedSlotBusy")) {
+        text = "Reserved slot busy. Retry when the script using it ends.";
       }
       if (signal.aborted) {
         text = "Observation interrupted. Check list() before repeating work.";

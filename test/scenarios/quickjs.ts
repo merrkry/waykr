@@ -196,7 +196,7 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* freshRuntime.result(badInput)).status, "failed");
   yield* freshRuntime.shutdown;
 
-  // Management must finish within the runtime's default timeout while every
+  // The reserved script must finish within its default timeout while every
   // normal slot is still occupied, including time to start a new worker.
   const saturated = yield* testRuntime({ limits: { maxRunning: 8 } });
   yield* saturated.result(yield* saturated.evaluate({ code: "return 1" }));
@@ -217,8 +217,8 @@ const scenario = Effect.gen(function* () {
     );
   }
   yield* Deferred.await(allLoopsStarted);
-  const managed = yield* saturated.manage("return 42");
-  assert.deepEqual(yield* saturated.result(managed), { status: "succeeded", value: json(42) });
+  const reserved = yield* saturated.evaluate({ code: "return 42", useReservedSlot: true });
+  assert.deepEqual(yield* saturated.result(reserved), { status: "succeeded", value: json(42) });
   assert.equal((yield* saturated.usage()).running, 8);
   yield* saturated.shutdown;
 
@@ -253,7 +253,7 @@ const scenario = Effect.gen(function* () {
   }
   yield* burst.shutdown;
 
-  const heavyHold = yield* testRuntime({ limits: { managementTimeoutMs: 120 } });
+  const heavyHold = yield* testRuntime({ limits: { reservedSlotTimeoutMs: 120 } });
   const held = yield* Deferred.make<void>();
   const bigVm = yield* heavyHold.evaluate(
     {
@@ -263,9 +263,9 @@ const scenario = Effect.gen(function* () {
   );
   yield* Deferred.await(held);
   yield* Effect.sleep("5 millis");
-  const fastManage = yield* heavyHold.manage("return 42");
+  const immediate = yield* heavyHold.evaluate({ code: "return 42", useReservedSlot: true });
   const fastNormal = yield* heavyHold.evaluate({ code: "return 43" });
-  assert.deepEqual(yield* heavyHold.result(fastManage), { status: "succeeded", value: json(42) });
+  assert.deepEqual(yield* heavyHold.result(immediate), { status: "succeeded", value: json(42) });
   assert.deepEqual(yield* heavyHold.result(fastNormal), { status: "succeeded", value: json(43) });
   yield* heavyHold.cancel(bigVm);
   yield* heavyHold.shutdown;

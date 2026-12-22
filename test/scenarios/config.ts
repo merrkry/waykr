@@ -49,6 +49,7 @@ for (const [input, field] of [
   ['{"version":1,\n}', /line 2, column 1/],
   ['{"version":1,"discovery":{"skills":"private-value"}}', /discovery.*skills/],
   ['{"version":1,"limits":{"maxRunning":0}}', /limits.*maxRunning/],
+  ['{"version":1,"limits":{"reservedSlotTimeoutMs":0}}', /limits.*reservedSlotTimeoutMs/],
   ['{"version":1,"model":{"id":"m","provider":"p","endpoint":"private-value"}}', /model.*endpoint/],
 ] as const) {
   await writeFile(configPath, input);

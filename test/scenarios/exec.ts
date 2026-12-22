@@ -6,9 +6,10 @@ import { Effect } from "effect";
 import { response } from "./response.js";
 import { runScenario, testHarness } from "./setup.js";
 
-function checkGuide(tools: unknown) {
+function checkGuide(tools: unknown, timeoutMs: number) {
   const text = JSON.stringify(tools);
   assert.match(text, /Bash, Python and JavaScript in any combination/);
+  assert.match(text, new RegExp(`useReservedSlot.*${timeoutMs} ms`));
   assert.doesNotMatch(text, /\\u2019/);
 }
 
@@ -21,6 +22,7 @@ const forkRequests = Effect.fnUntraced(function* () {
   const options = {
     model: { ...model, promptCache: { short: 300, long: 300 } },
     models,
+    limits: { reservedSlotTimeoutMs: 1250 },
     inference: {
       apiKey: "test",
       fetch: async (_, init) => {
@@ -82,7 +84,7 @@ const forkRequests = Effect.fnUntraced(function* () {
   const prefix = original.messages.slice(0, -1);
   assert.equal(prefix.length, 3);
   assert.deepEqual(fork.tools, original.tools);
-  checkGuide(fork.tools);
+  checkGuide(fork.tools, 1250);
   assert.partialDeepStrictEqual(fork.tools, [
     {
       type: "function",
@@ -93,7 +95,7 @@ const forkRequests = Effect.fnUntraced(function* () {
           properties: {
             code: { type: "string" },
             waitMs: { type: "integer", minimum: 0, maximum: 1_800_000 },
-            management: { type: "boolean" },
+            useReservedSlot: { type: "boolean" },
           },
           required: ["code"],
           additionalProperties: false,
@@ -112,7 +114,7 @@ const scenario = Effect.gen(function* () {
   models.setProvider(openaiProvider());
   const model = models.getModel("openai", "gpt-5.2")!;
   const source =
-    '// @exec: {"management":true,"waitMs":1800000}\r\nreturn `patch is ${typeof apply_patch}`';
+    '// @exec: {"useReservedSlot":true,"waitMs":1800000}\r\nreturn `patch is ${typeof apply_patch}, session ${(await history.schema()).sessionId}`';
   const requests: Array<{
     tools: Array<{ name: string; type: string; format: { syntax: string } }>;
     input: Array<{ type: string; role?: string; input?: string; output?: string }>;
@@ -137,7 +139,7 @@ const scenario = Effect.gen(function* () {
       },
     },
   });
-  yield* Effect.promise(() => h.run("Inspect the management slot"));
+  yield* Effect.promise(() => h.run("Inspect the reserved slot"));
   assert.equal(requests.length, 2);
   const [tool] = requests[0]!.tools;
   assert.equal(tool?.name, "exec");
@@ -147,13 +149,13 @@ const scenario = Effect.gen(function* () {
   assert.ok(notice?.role === "system" || notice?.role === "developer");
   assert.ok(JSON.stringify(notice).includes(original.sessionId));
   assert.match(JSON.stringify(tool), /Send JavaScript directly/);
-  checkGuide(tool);
+  checkGuide(tool, 2000);
   assert.equal(tool.format.syntax, "lark");
   const input = requests[1]!.input;
   assert.equal(input.find((i) => i.type === "custom_tool_call")?.input, source);
   assert.match(
     JSON.stringify(input.find((i) => i.type === "custom_tool_call_output")?.output),
-    /patch is undefined/,
+    new RegExp("patch is function, session " + h.sessionId),
   );
 });
 await runScenario(scenario);

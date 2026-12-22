@@ -1,7 +1,7 @@
 import { Data, Deferred, Effect, Option } from "effect";
 
 export class CapacityExceeded extends Data.TaggedError("CapacityExceeded") {}
-export class ManagementBusy extends Data.TaggedError("ManagementBusy") {}
+export class ReservedSlotBusy extends Data.TaggedError("ReservedSlotBusy") {}
 
 export interface CapacityPressure {
   type: "capacityPressure";
@@ -9,11 +9,11 @@ export interface CapacityPressure {
   waiting: Array<number>;
 }
 
-export type Admission = "normal" | "management" | { parent: number };
+export type Admission = "normal" | "reserved" | { parent: number };
 
 export function makeAdmission(limit: number, onPressure: (event: CapacityPressure) => void) {
   let running = 0;
-  let managing = false;
+  let reservedSlotInUse = false;
   let reported = false;
   const waiting = new Map<Deferred.Deferred<void>, number>();
 
@@ -29,11 +29,11 @@ export function makeAdmission(limit: number, onPressure: (event: CapacityPressur
   // The head keeps its place until it takes the slot or is interrupted.
   // Normal submissions cannot jump ahead of children already in the queue.
   const acquire = Effect.fnUntraced(function* (mode: Admission) {
-    if (mode === "management") {
-      if (managing) {
-        return yield* new ManagementBusy();
+    if (mode === "reserved") {
+      if (reservedSlotInUse) {
+        return yield* new ReservedSlotBusy();
       }
-      managing = true;
+      reservedSlotInUse = true;
       return;
     }
     if (running < limit && !waiting.size) {
@@ -66,13 +66,13 @@ export function makeAdmission(limit: number, onPressure: (event: CapacityPressur
   });
 
   function release(mode: Admission) {
-    if (mode === "management") {
-      managing = false;
+    if (mode === "reserved") {
+      reservedSlotInUse = false;
     } else {
       running--;
       wake();
     }
   }
 
-  return { acquire, release, managing: () => managing };
+  return { acquire, release, reservedSlotInUse: () => reservedSlotInUse };
 }

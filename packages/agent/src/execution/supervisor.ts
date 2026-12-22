@@ -4,7 +4,7 @@ import { makeAttachments, AttachmentExpired } from "./attachments.js";
 import type { Part } from "./attachments.js";
 import type { RetainedSource } from "./source.js";
 import { makeResources } from "../resources.js";
-import { CapacityExceeded, ManagementBusy, makeAdmission } from "./admission.js";
+import { CapacityExceeded, ReservedSlotBusy, makeAdmission } from "./admission.js";
 import type { Admission, CapacityPressure } from "./admission.js";
 import { readContent, readDisplay, waitForOutput } from "./consumer.js";
 import type { Output, ReadOptions, Position } from "./consumer.js";
@@ -48,7 +48,7 @@ export type Prepare<B extends Execution> = (
 
 const defaults = {
   maxRunning: 32,
-  managementTimeoutMs: 2000,
+  reservedSlotTimeoutMs: 2000,
   maxRecords: 1024,
   maxResultBytes: 8 * 1024 * 1024,
   resultBytes: 64 * 1024 * 1024,
@@ -165,7 +165,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
     });
 
     function releaseSlot(mode: Admission) {
-      resources.release(mode === "management");
+      resources.release(mode === "reserved");
       slots.release(mode);
     }
 
@@ -231,9 +231,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
       yield* slots.acquire(mode);
       // Do not wait on another session while holding a local slot.
-      if (!resources.acquire(mode === "management")) {
+      if (!resources.acquire(mode === "reserved")) {
         slots.release(mode);
-        return yield* mode === "management" ? new ManagementBusy() : new CapacityExceeded();
+        return yield* mode === "reserved" ? new ReservedSlotBusy() : new CapacityExceeded();
       }
       if (closed()) {
         releaseSlot(mode);
@@ -264,7 +264,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       const { execution, run, onSettled } = prepared.value;
       const task = Effect.scoped(run);
       const fiber = yield* Effect.forkIn(
-        mode === "management" ? Effect.timeout(task, limits.managementTimeoutMs) : task,
+        mode === "reserved" ? Effect.timeout(task, limits.reservedSlotTimeoutMs) : task,
         workers,
       );
       if (closed()) {
@@ -277,8 +277,8 @@ export const makeSupervisor = <B extends Execution = Execution>(
         });
         return yield* new SupervisorClosed();
       }
-      // Reserve space for the management record even when all other records are live.
-      const records = limits.maxRecords + Number(slots.managing());
+      // The reserved slot needs its own record when every normal job is live.
+      const records = limits.maxRecords + Number(slots.reservedSlotInUse());
       while (entries.size >= records) {
         forget(Iterable.headUnsafe(completed));
       }
@@ -467,6 +467,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     return {
       start,
+      reservedSlotTimeoutMs: limits.reservedSlotTimeoutMs,
       // Take one synchronous snapshot so disposal cannot race the output reads.
       inspect<A>(
         watch: ReadonlySet<number>,

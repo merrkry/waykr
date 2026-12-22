@@ -9,10 +9,9 @@ const options = Schema.Struct({
       description: "Maximum observation time in ms, default 1000. Waiting never cancels work.",
     }),
   ),
-  management: Schema.optionalKey(
+  useReservedSlot: Schema.optionalKey(
     Schema.Boolean.annotate({
-      description:
-        "If normal slots are full, set true to use a reserved, time-limited slot. It can inspect, cancel or release existing work but cannot launch new work.",
+      description: "Use the time-limited slot for recovery when normal slots are full.",
     }),
   ),
 });
@@ -46,7 +45,7 @@ export function parseExecSource(code: string): typeof parameters.Type {
   try {
     return { code, ...pragma(match[1]) };
   } catch (error) {
-    throw new Error(`Invalid @exec options (waitMs, management): ${String(error)}`, {
+    throw new Error(`Invalid @exec options (waitMs, useReservedSlot): ${String(error)}`, {
       cause: error,
     });
   }

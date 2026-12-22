@@ -116,7 +116,7 @@ Separate stdout and stderr are decoded independently and tagged by stream. Their
     requires: "execution.spawn",
     declarations: `// The child script receives input as a local variable.
 declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
-// Both launch immediately. Return a handle to display output and exit status.
+// Both wait for normal capacity. Return a handle to display output and exit status.
 type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
 declare function bash(command: string, options: Options & {stderr: "separate"}): Promise<ProcessJob>
 declare function bash(command: string, options?: Options): Promise<BashJob>
