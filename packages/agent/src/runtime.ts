@@ -70,12 +70,19 @@ const makeHost = Effect.fnUntraced(function* (
     return { log, until, start, eof };
   });
 
-  const source = Effect.fnUntraced(function* (ref: ByteSource) {
+  const source = Effect.fnUntraced(function* (ref: ByteSource, caller?: number) {
     if (ref.type === "file") {
       return environment.readFile(ref.path);
     }
     if (ref.type === "result") {
-      const result = yield* supervisor.result(ref.id);
+      const source = yield* supervisor.execution(ref.id);
+      if (source.kind === "process") {
+        const stream = source.output.stderr ? "stdout or stderr" : "output";
+        return yield* invalid(
+          `Process ${ref.id} returns an exit status. Read its ${stream} for bytes.`,
+        );
+      }
+      const result = yield* supervisor.result(ref.id, caller);
       if (result.status !== "succeeded" || result.value.type !== "bytes") {
         return yield* invalid("Expected a byte result");
       }
@@ -146,7 +153,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
           ),
           ...(mcp && { "mcp.call": mcpBinding(mcp, host, id) }),
           ...processBindings(tools),
-          ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
+          ...executionBindings(host, id, (spec) => start(spec, id), tools.spawn),
         });
       };
       return host.start(
@@ -162,7 +169,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const manage = (code: string, toolCallId?: string) =>
     host.start(
       code,
-      quickjs(pool, { code }, () => withApi(managementBindings(host)), notify, "management"),
+      quickjs(pool, { code }, (id) => withApi(managementBindings(host, id)), notify, "management"),
       "management",
       toolCallId,
     );

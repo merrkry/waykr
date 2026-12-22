@@ -430,7 +430,10 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
     });
 
-    const storedResult = Effect.fnUntraced(function* (id: number) {
+    const storedResult = Effect.fnUntraced(function* (id: number, caller?: number) {
+      if (id === caller) {
+        return yield* invalid(`A script cannot wait for its own result (execution ${id})`);
+      }
       const { state } = yield* lookup(id);
       if (state.status === "running") {
         return yield* Deferred.await(state.done);
@@ -489,7 +492,8 @@ export const makeSupervisor = <B extends Execution = Execution>(
       retain,
       readAttachment,
       storedResult,
-      result: (id: number) => Effect.map(storedResult(id), (stored) => stored.read()),
+      result: (id: number, caller?: number) =>
+        Effect.map(storedResult(id, caller), (stored) => stored.read()),
       cancel,
       release,
       shutdown,

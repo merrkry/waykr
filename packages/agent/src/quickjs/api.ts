@@ -35,7 +35,7 @@ If context does not match, read the current file before retrying.`,
 declare function list(): Promise<Summary[]>
 declare function execution(id: number): Job | ProcessJob | BashJob`,
     details: `Call api() for an index or pass a name such as "Job.content" for its declaration.
-Find earlier work with return await list(). Use execution(id) for any listed process or script, even after it finishes. Its handle stays valid while the execution is retained.`,
+Find earlier work with return await list(). The list includes the calling script. Use execution(id) to access a job while it is retained.`,
   },
   {
     names: [
@@ -57,7 +57,7 @@ type Outcome<T> =
   | {status: "failed", error: unknown}
   | {status: "cancelled"}`,
     details: `A script returns its published value, including a handle if it returned one. A process delivers {exitCode} or {signal}, including nonzero exits. Output remains separate.
-Use await execution(42).outcome() to inspect failure or cancellation as data. Both result() and outcome() can throw if the result expired.
+Use await execution(42).outcome() to inspect failure or cancellation as data. Both result() and outcome() reject for the calling script or an expired result.
 cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result and output for everyone.`,
   },
   {
@@ -186,7 +186,7 @@ Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact byt
 declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "output"}): Output
 declare function byteSource(ref: {type: "snapshot", id: number, stream: "stdout" | "stderr" | "output", until: number, eof: boolean}): Snapshot`,
     details:
-      "byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a byte result.",
+      "byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a script returning bytes. For a process use its output streams.",
   },
   {
     names: ["text", "image", "notify"],

@@ -31,6 +31,19 @@ const scenario = Effect.gen(function* () {
   assert.match(String(yield* run('return api("Output.textReader")')), /Reader<string>/);
   assert.match(String(yield* run('return api("unknown.bash")')), /No matching/);
 
+  const self = `
+    const job = execution((await list()).at(-1).id)
+    const errors = await Promise.all([job.result(), job.outcome()].map(p => p.catch(e => e.message)))
+    return [(await job.status()).status, ...errors]
+  `;
+  for (const start of [runtime.evaluate({ code: self }), runtime.manage(self)]) {
+    const id = yield* start;
+    const outcome = yield* runtime.result(id).pipe(Effect.timeout(2000));
+    assert.equal(outcome.status, "succeeded");
+    const error = "Waykr.input: A script cannot wait for its own result (execution " + id + ")";
+    assert.deepEqual(outcome.value, json(["running", error, error]));
+  }
+
   const lost = yield* runtime.evaluate({
     code: `
     const p = await bash("cat", {stdin: {type:"interactive"}})
