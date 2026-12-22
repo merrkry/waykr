@@ -58,7 +58,7 @@ await execution(id).status() checks one job immediately. In text(p) or nested JS
 
 ## Use an earlier result
 
-Use text(value) for progress. Use return for reusable JSON, a Uint8Array or a handle. A trailing expression alone is discarded. In JSON, omit undefined fields or use null. Locals stay in the script.
+Use text(value) for progress. Use return for reusable JSON, a Uint8Array or a handle. A trailing expression alone is discarded. In JSON, await promises and omit undefined fields or use null. Locals stay in the script.
 
 execution(id).result() gets the full result even after a preview. Run independent work while waiting for it.
 
