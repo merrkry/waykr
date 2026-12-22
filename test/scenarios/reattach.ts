@@ -85,6 +85,8 @@ export async function reattach(
   const running = await owner.executions();
   assert.equal(running.length, 1);
   assert.equal(running[0]?.id, id);
+  assert.equal(running[0]?.parentId, start.id);
+  assert.equal(running[0]?.toolCallId, undefined);
   assert.equal(running[0]?.label, "build");
   assert.equal(running[0]?.foreground, false);
   assert.equal(new TextDecoder().decode(running[0]?.output), "ready");
@@ -107,6 +109,7 @@ export async function reattach(
   assert.deepEqual(after.result.value, ["running", "ResultExpired", "new", ["finished"]]);
   const [finished] = await next.executions([id]);
   assert.equal(finished?.exitCode, 0);
+  assert.equal(finished?.parentId, start.id);
   assert.equal(finished?.label, "build");
   assert.equal(new TextDecoder().decode(finished?.output), "readyfinished");
   assert.equal(await next.cancelExecution(id), false);

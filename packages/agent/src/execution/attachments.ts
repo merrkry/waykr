@@ -1,4 +1,4 @@
-import { Data } from "effect";
+import { Data, Iterable } from "effect";
 import type { Schema } from "effect";
 import type { Output } from "./consumer.js";
 import { invalid } from "../input.js";
@@ -87,5 +87,20 @@ export function makeAttachments(
       group.dispose();
     }
   }
-  return { retain, get: (attachment: number) => groups.get(attachment), dispose };
+  // Only enumerate retained replies. Attachment numbers can have gaps after eviction.
+  function replies(limit: number) {
+    return Array.from(Iterable.take(groups.keys(), limit), (attachment) => ({
+      type: "reply" as const,
+      id,
+      attachment,
+    }));
+  }
+
+  return {
+    retain,
+    get: (attachment: number) => groups.get(attachment),
+    replies,
+    size: () => groups.size,
+    dispose,
+  };
 }

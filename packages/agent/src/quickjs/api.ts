@@ -72,14 +72,15 @@ cancel() requests cancellation. Wait for outcome() before release(). Releasing c
     names: [
       "list",
       "Job.status",
-      ...members("Summary", "id label preview kind streams resultAvailable status"),
+      ...members("Summary", "id parentId label preview kind streams resultAvailable status"),
     ],
     declarations: `type Summary = {
-  id: number, label?: string, preview: string, kind: "quickjs" | "process", resultAvailable: boolean
+  id: number, parentId?: number, label?: string, preview: string, kind: "quickjs" | "process", resultAvailable: boolean
   streams?: "merged" | "separate"
   status: "running" | "succeeded" | "failed" | "cancelled"
 }`,
-    details: `Use await execution(42).status() to inspect one job. Output may remain unread after a job finishes. A process may also close its output before it exits.`,
+    details: `Use await execution(42).status() to inspect one job. Tool output can show a few running children. Find all retained direct children with (await list()).filter(j => j.parentId === 42). The creator's ID stays the same even if its own record expires.
+Output may remain unread after a job finishes. A process may also close its output before it exits.`,
   },
   {
     names: [

@@ -20,7 +20,7 @@ function decodeInput(chunk: string | typeof InlineBytes.Type) {
   return bytes.toString("base64") === chunk.base64 ? bytes : invalid("Invalid byte input");
 }
 
-export function processTools(runtime: Host, parent?: number) {
+export function processTools(runtime: Host, parentId?: number) {
   const snapshot = Effect.fnUntraced(function* (ref: Extract<Output, { type: "output" }>) {
     const { until, eof } = yield* runtime.output(ref);
     return { ...ref, type: "snapshot" as const, until, eof };
@@ -68,7 +68,7 @@ export function processTools(runtime: Host, parent?: number) {
       return yield* invalid("Expected a numeric offset");
     }
     if (ref.type === "result") {
-      const request = runtime.resultSource(ref.id, parent);
+      const request = runtime.resultSource(ref.id, parentId);
       const ready =
         waitMs === undefined
           ? Option.some(yield* request)
@@ -129,7 +129,7 @@ export function processTools(runtime: Host, parent?: number) {
     }
     return yield* runtime.spawn(
       { executable, args, cwd, stdin: feed, merged },
-      { preview, parent, label },
+      { preview, parentId, label },
     );
   });
 

@@ -3,7 +3,7 @@ import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { asInputError, invalid } from "./input.js";
 import { makeSupervisor, OutputExpired } from "./execution/supervisor.js";
-import type { Limits } from "./execution/supervisor.js";
+import type { Limits, Origin } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
 import type { Environment } from "./environment.js";
 import type { Registry } from "./mcp/registry.js";
@@ -39,19 +39,18 @@ const makeHost = Effect.fnUntraced(function* (
     command: Command,
     {
       preview = command.executable,
-      parent,
+      parentId,
       label,
     }: {
       preview?: string;
-      parent?: number | undefined;
+      parentId?: number | undefined;
       label?: string | undefined;
     } = {},
   ) {
     return yield* supervisor.start(
       preview,
       yield* environment.prepareProcess(command),
-      parent === undefined ? "normal" : { parent },
-      label === undefined ? {} : { label },
+      parentId === undefined ? { label } : { parentId, label },
     );
   });
   const output = Effect.fnUntraced(function* (ref: OutputSource) {
@@ -166,7 +165,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
     const { memoryLimit } = program;
     function start(
       { label, ...child }: Program & { label?: string },
-      parent?: number,
+      origin: Origin,
     ): Effect.Effect<number, Error> {
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
       const bind = (id: number) => {
@@ -179,23 +178,15 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
           ),
           ...(mcp && { "mcp.call": mcpBinding(mcp, host, id) }),
           ...processBindings(tools),
-          ...executionBindings(host, id, (spec) => start(spec, id), tools.spawn),
+          ...executionBindings(host, id, (spec) => start(spec, { parentId: id }), tools.spawn),
         });
       };
-      // Only the top-level script can take the reserved slot. Its children
-      // queue for normal capacity and run independently once admitted.
-      const slot = parent === undefined && useReservedSlot ? "reserved" : "normal";
-      return host.start(
-        child.code,
-        quickjs(pool, vm, bind, notify, slot),
-        parent === undefined ? slot : { parent },
-        {
-          ...(label !== undefined && { label }),
-          toolCallId: parent === undefined ? toolCallId : undefined,
-        },
-      );
+      return host.start(child.code, quickjs(pool, vm, bind, notify, origin.slot), {
+        ...origin,
+        label,
+      });
     }
-    return start(program);
+    return start(program, { slot: useReservedSlot ? "reserved" : "normal", toolCallId });
   }
 
   return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate };

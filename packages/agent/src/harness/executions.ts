@@ -18,16 +18,15 @@ export function executionControls(runtime: Runtime, batch: () => Batch | undefin
     async executions(watch: ReadonlyArray<number> = []): Promise<ReadonlyArray<ExecutionInfo>> {
       return runtime.inspect(
         new Set(watch),
-        ({ id, execution, status, label, preview, toolCallId }) => {
-          const foreground = batch()?.observing.has(id) ?? false;
+        ({ identity, execution, status, preview, toolCallId }) => {
+          const foreground = batch()?.observing.has(identity.id) ?? false;
           const { kind, output } = execution;
           if (execution.kind === "process") {
             return {
-              id,
+              ...identity,
               status,
               kind,
               foreground,
-              ...(label !== undefined && { label }),
               command: preview,
               ...execution.exit,
               output: tail(execution.output),
@@ -38,11 +37,10 @@ export function executionControls(runtime: Runtime, batch: () => Batch | undefin
           // the leading text, never an encoded reference or a partial record.
           const { start } = output.info();
           return {
-            id,
+            ...identity,
             status,
             kind,
             foreground,
-            ...(label !== undefined && { label }),
             ...(toolCallId && { toolCallId }),
             output: output.readPage(start, previewBytes, true).data,
           };

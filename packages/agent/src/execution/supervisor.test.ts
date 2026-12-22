@@ -359,6 +359,55 @@ it.effect("finishes cleanup before delivery and rejects invalid JSON without sto
   }),
 );
 
+it.effect("indexes direct running children without tying their lifetime to the parent", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor();
+    const start = (parentId: number) => s.start("child", task(Effect.never), { parentId });
+    expect(yield* Effect.flip(start(1))).toBeInstanceOf(UnknownExecution);
+    const root = yield* s.start("root", task(Effect.never), { label: "build" });
+    const first = yield* start(root);
+    const next = yield* start(root);
+    const leaf = yield* start(first);
+    expect(yield* s.status(root)).not.toHaveProperty("parentId");
+    expect(s.references(root, 1)).toEqual({
+      children: [{ id: first, kind: "task" }],
+      moreChildren: true,
+    });
+    yield* s.cancel(first);
+    yield* s.result(first);
+    expect(s.references(root, 1)).toEqual({ children: [{ id: next, kind: "task" }] });
+    expect(s.references(first, 1)).toEqual({ children: [{ id: leaf, kind: "task" }] });
+    expect(String(yield* Effect.flip(start(first)))).toContain("already finished");
+    yield* s.release(first);
+    expect(s.references(first, 1)).toEqual({});
+    expect(yield* s.status(leaf)).toMatchObject({ parentId: first, status: "running" });
+    yield* s.cancel(root);
+    yield* s.result(root);
+    yield* s.release(root);
+    const replacement = yield* s.start("new root", task(Effect.never), { label: "build" });
+    expect(s.references(replacement, 4)).toEqual({});
+    expect(yield* s.status(next)).toMatchObject({ parentId: root, status: "running" });
+  }),
+);
+
+it.effect("references only the retained replies of the observed execution", () =>
+  Effect.gen(function* () {
+    const s = yield* makeSupervisor({ historyBytes: 2048 });
+    const id = yield* s.start("owner", task(Effect.never));
+    const other = yield* s.start("other", task(Effect.never));
+    for (let i = 1; i <= 3; i++) {
+      yield* s.retain(id, Uint8Array.of(i), []);
+    }
+    expect(s.references(other, 4)).toEqual({});
+    expect(s.references(id, 1)).toEqual({
+      mcpReplies: [{ type: "reply", id, attachment: 2 }],
+      moreMcpReplies: true,
+    });
+    yield* s.retain(other, Uint8Array.of(4), []);
+    expect(s.references(id, 4)).toEqual({ mcpReplies: [{ type: "reply", id, attachment: 3 }] });
+  }),
+);
+
 it.effect("admits a burst of internal launches in order as a slot becomes available", () =>
   Effect.gen(function* () {
     const s = yield* makeSupervisor({ maxRunning: 4 });
@@ -366,13 +415,17 @@ it.effect("admits a burst of internal launches in order as a slot becomes availa
     const blocker = yield* s.start("busy", task(Effect.never));
     const burst = parents.flatMap((id) => Array<number>(64).fill(id));
     const requests = yield* Effect.forEach(burst, (parent) =>
-      Effect.forkChild(s.start("child", task(Effect.succeed(json(null))), { parent }), {
+      Effect.forkChild(s.start("child", task(Effect.succeed(json(null))), { parentId: parent }), {
         startImmediately: true,
       }),
     );
     yield* s.cancel(blocker);
     const ids = yield* Effect.forEach(requests, Fiber.join);
     expect(ids).toEqual(burst.map((_, i) => blocker + i + 1));
+    yield* s.result(ids.at(-1)!);
+    for (const id of parents) {
+      expect(s.references(id, 1)).toEqual({});
+    }
   }),
 );
 
@@ -381,24 +434,28 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const events: Array<unknown> = [];
-      const s = yield* makeSupervisor({ maxRunning: 1 }, (event) => events.push(event));
+      const s = yield* makeSupervisor({ maxRunning: 3 }, (event) => events.push(event));
+      const p = yield* s.start("p", task(Effect.never));
+      const q = yield* s.start("q", task(Effect.never));
       const a = yield* s.start("a", task(Effect.never));
       const enqueue = (parent: number) =>
-        Effect.forkChild(s.start("child", task(Effect.never), { parent }), {
+        Effect.forkChild(s.start("child", task(Effect.never), { parentId: parent }), {
           startImmediately: true,
         });
-      const first = yield* enqueue(10);
-      const second = yield* enqueue(20);
+      const first = yield* enqueue(p);
+      const second = yield* enqueue(q);
       yield* TestClock.adjust(999);
       expect(events).toEqual([]);
       yield* TestClock.adjust(5000);
-      expect(events).toEqual([{ type: "capacityPressure", limit: 1, waiting: [10, 20] }]);
+      expect(events).toEqual([{ type: "capacityPressure", limit: 3, waiting: [p, q] }]);
       yield* s.cancel(a);
       const b = yield* Fiber.join(first);
-      expect((yield* s.list()).map((x) => x.status)).toEqual(["cancelled", "running"]);
+      expect((yield* s.status(a)).status).toBe("cancelled");
+      expect(yield* s.status(b)).toMatchObject({ status: "running", parentId: p });
       yield* s.cancel(b);
       const c = yield* Fiber.join(second);
-      const abandoned = yield* enqueue(30);
+      expect(yield* s.status(c)).toMatchObject({ status: "running", parentId: q });
+      const abandoned = yield* enqueue(p);
       yield* Fiber.interrupt(abandoned);
       yield* TestClock.adjust(2000);
       expect(events).toHaveLength(1);
@@ -414,7 +471,7 @@ it.effect(
     Effect.gen(function* () {
       const s = yield* makeSupervisor({ maxRecords: 1 });
       const run = task(Effect.succeed(json(null)));
-      const start = () => s.start("python3", run, "normal", { label: "build" });
+      const start = () => s.start("python3", run, { label: "build" });
       const first = yield* start();
       yield* s.result(first);
       expect(yield* s.lookupLabel("build")).toBe(first);
@@ -446,12 +503,13 @@ it.effect(
         prepared++;
         return task(Effect.succeed(json(null)))();
       };
-      const named = () => s.start("build", run, "normal", { label: "build" });
+      const named = () => s.start("build", run, { label: "build" });
       const queued = yield* Effect.forkChild(
-        s.start("child", run, { parent }, { label: "build" }),
+        s.start("child", run, { parentId: parent, label: "build" }),
         { startImmediately: true },
       );
       expect(String(yield* Effect.flip(s.lookupLabel("build")))).toContain("still queued");
+      expect(s.references(parent, 4)).toEqual({});
       expect(String(yield* Effect.flip(named()))).toContain("already in use");
       yield* Fiber.interrupt(queued);
       expect(yield* Effect.flip(named())).toBeInstanceOf(CapacityExceeded);

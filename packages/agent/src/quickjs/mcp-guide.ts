@@ -30,7 +30,7 @@ declare const mcp: {
 }
 ${sourceTypes}`;
 
-const replyGuide = `Check reply.isError. Use await reply.json() for the complete MCP result including content, structuredContent and _meta. Binary data is Base64 in JSON. To return a picture without copying its Base64 into JS, read ordered content.
+const replyGuide = `Check reply.isError. Use await reply.json() for the complete MCP result including content, structuredContent and _meta. Tool output can include retained references in mcpReplies. Read one with await byteSource(ref).json(). Binary data is Base64 in JSON. To return a picture without copying its Base64 into JS, read ordered content.
 
     const reply = await mcp.plots.render({format:"png"})
     const reader = reply.source.content.reader()

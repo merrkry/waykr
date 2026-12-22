@@ -110,6 +110,16 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* runtime.result(named)).status, "succeeded");
   assert.deepEqual(
     yield* run(`
+      const root = await lookup("group")
+      const children = (await list()).filter(job => job.parentId === root.id)
+      const parents = await Promise.all(children.map(async job =>
+        (await execution(job.id).status()).parentId))
+      return ["parentId" in await root.status(), children.map(job => job.label), parents]
+    `),
+    [false, ["subtask", "worker", "log"], [named, named, named]],
+  );
+  assert.deepEqual(
+    yield* run(`
     const worker = await lookup("worker")
     const old = await lookup("log")
     const [parent, child] = await (await lookup("group")).result()

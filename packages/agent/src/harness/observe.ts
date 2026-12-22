@@ -8,6 +8,8 @@ import type { Runtime } from "../runtime.js";
 import { continuationBytes, modelOutput, prefix, size, textBudget } from "./presentation.js";
 import type { Batch, ModelOutput } from "./presentation.js";
 
+const referenceLimit = 4;
+
 function describe(error: unknown) {
   return error instanceof Error ? error.message || error.name : String(error);
 }
@@ -246,7 +248,18 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
           append({ id, kind, status, output: "Consumed by a concurrent observation" });
           break;
         }
-        append(update);
+        // Show live work and retained replies once per observation. Never
+        // displace output or its continuation to make room for references.
+        if (kind === "quickjs" && !readMore) {
+          const linked = { ...update, ...runtime.references(id, referenceLimit) };
+          const bytes = size(linked);
+          const fits =
+            bytes <= budget &&
+            (!image || output.fitsImage(image.data.length, bytes + continuationBytes));
+          append(fits ? linked : update);
+        } else {
+          append(update);
+        }
         if (image) {
           output.image(image);
         }

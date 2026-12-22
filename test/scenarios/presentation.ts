@@ -134,14 +134,14 @@ const scenario = Effect.gen(function* () {
     [png],
   );
 
-  // The model has seen no child ID. While parent and child occupy all
-  // normal slots, a later script can finish the frame by name.
+  // While both normal slots are full, recover an unnamed worker and the
+  // stored reply using only the references in the model's observation.
   const full = yield* testRuntime({ limits: { maxRunning: 2, reservedSlotTimeoutMs: 2000 } });
   const parent = yield* full.evaluate({
     label: "report",
     input: image.length,
     code: String.raw`
-    const worker=await connect(["cat"],{label:"plot-stream"})
+    const worker=await connect(["cat"])
     await worker.stdin.write(input+"\n")
     const reader=worker.stdout.reader()
     const size=Number(await reader.readLine())
@@ -155,16 +155,42 @@ const scenario = Effect.gen(function* () {
     { type: "text", text: "waiting for body" },
   ]);
   assert.equal((yield* full.usage()).running, 2);
+  for (let i = 1; i <= 6; i++) {
+    yield* full.retain(parent, new TextEncoder().encode(JSON.stringify({ value: i })), []);
+  }
+  const view = makeObserver(full, true);
+  const tiny = text((yield* view(parent, 0, newBatch(128_000, 144))).content);
+  assert.partialDeepStrictEqual(JSON.parse(tiny), {
+    id: parent,
+    status: "running",
+    chunk: "waiting for body",
+    continueWith: `return execution(${parent})`,
+  });
+  assert.doesNotMatch(tiny, /children|mcpReplies/);
+  const update = text((yield* view(parent, 0, batch())).content);
+  const worker = (yield* full.list()).find((job) => job.parentId === parent);
+  assert.ok(worker);
+  assert.partialDeepStrictEqual(JSON.parse(update), {
+    children: [{ id: worker.id, kind: "process", streams: "separate" }],
+    mcpReplies: [1, 2, 3, 4].map((attachment) => ({ type: "reply", id: parent, attachment })),
+    moreMcpReplies: true,
+  });
+  assert.doesNotMatch(update, /waiting for body|"value"/);
   const finish = yield* full.evaluate({
     useReservedSlot: true,
-    input: image,
+    input: { update, image },
     code: `
-    const child=await lookup("plot-stream")
-    await child.stdin.end(new Uint8Array(input))
+    const {children, mcpReplies}=JSON.parse(input.update)
+    if (children.length !== 1 || mcpReplies.length !== 4) throw Error("unexpected references")
+    const reply = await byteSource(mcpReplies[3]).json()
+    if (reply.value !== 4) throw Error("wrong reply")
+    const child=execution(children[0].id)
+    await child.stdin.end(new Uint8Array(input.image))
     return await lookup("report")
   `,
   });
-  const reportResult = (yield* makeObserver(full, true)(finish, deadline(), batch())).content;
+  const reportResult = (yield* view(finish, deadline(), batch())).content;
+  assert.doesNotMatch(text(reportResult), /"children"/);
   assert.deepEqual(pictures(reportResult), [{ type: "image", mimeType: "image/png", data: png }]);
   assert.ok(
     text(reportResult).includes(`"cursor":${String(image.length).length + 1 + image.length}`),

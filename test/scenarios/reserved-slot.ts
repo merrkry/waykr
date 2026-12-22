@@ -108,6 +108,7 @@ const scenario = Effect.gen(function* () {
   });
   const replacement = (yield* runtime.list()).find((job) => job.status === "running");
   assert.equal(replacement?.kind, "process");
+  assert.equal(replacement.parentId, replace);
   assert.deepEqual((yield* runtime.content(replace, 0)).parts, [
     { type: "text", text: String(replacement.id) },
   ]);

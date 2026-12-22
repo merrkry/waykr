@@ -5,7 +5,7 @@ import type { Part } from "./attachments.js";
 import type { RetainedSource } from "./source.js";
 import { makeResources } from "../resources.js";
 import { CapacityExceeded, ReservedSlotBusy, makeAdmission } from "./admission.js";
-import type { Admission, CapacityPressure } from "./admission.js";
+import type { CapacityPressure, Slot } from "./admission.js";
 import { readContent, readDisplay, waitForOutput } from "./consumer.js";
 import type { Output, ReadOptions, Position } from "./consumer.js";
 import { asInputError, invalid, Label } from "../input.js";
@@ -65,20 +65,39 @@ type State =
     }
   | { status: StoredResult["status"]; error?: DeliveryError };
 
-export interface Identity {
-  label?: string;
-  toolCallId?: string | undefined;
-}
+export type Origin =
+  | { parentId: number; slot?: never; toolCallId?: never }
+  | { parentId?: never; slot?: Slot; toolCallId?: string | undefined };
+
+type StartOptions = Origin & { label?: string | undefined };
 
 const validLabel = Schema.is(Label);
 
-interface Entry<B extends Execution> extends Identity {
-  id: number;
+export interface ExecutionIdentity {
+  readonly id: number;
+  readonly parentId?: number;
+  readonly label?: string;
+}
+
+interface Entry<B extends Execution> {
+  readonly identity: ExecutionIdentity;
+  readonly toolCallId: string | undefined;
+  // A bounded index for observations. Only parentId survives release of the creator.
+  runningChildren?: Set<Entry<B>>;
   preview: string;
   execution: B;
   channels: Array<History>;
   attachments?: ReturnType<typeof makeAttachments>;
   state: State;
+}
+
+function outputKind(execution: Execution) {
+  return {
+    kind: execution.kind,
+    ...(execution.kind === "process" && {
+      streams: execution.output?.stderr ? "separate" : "merged",
+    }),
+  };
 }
 
 export interface Observation {
@@ -141,11 +160,12 @@ export const makeSupervisor = <B extends Execution = Execution>(
       for (const channel of entry.channels) {
         channel.dispose();
       }
+      entry.runningChildren?.clear();
       entry.attachments?.dispose();
       dropResult(id);
       completed.delete(id);
-      if (entry.label !== undefined) {
-        labels.delete(entry.label);
+      if (entry.identity.label !== undefined) {
+        labels.delete(entry.identity.label);
       }
       entries.delete(id);
     }
@@ -176,30 +196,34 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return yield* new UnknownExecution({ id });
     });
 
-    function releaseSlot(mode: Admission) {
-      resources.release(mode === "reserved");
-      slots.release(mode);
+    function releaseSlot(slot: Slot) {
+      resources.release(slot === "reserved");
+      slots.release(slot);
     }
 
-    function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, mode: Admission) {
+    function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, slot: Slot) {
       if (entry.state.status !== "running") {
         return;
       }
       const { done } = entry.state;
+      const { parentId, id } = entry.identity;
+      if (parentId !== undefined) {
+        entries.get(parentId)?.runningChildren?.delete(entry);
+      }
       // Closing a channel can immediately resume a waiting consumer. Publish
       // the terminal state and result before waking it.
       const closeChannels = () => {
-        releaseSlot(mode);
+        releaseSlot(slot);
         for (const channel of entry.channels) {
           channel.end();
         }
       };
-      if (!entries.has(entry.id)) {
+      if (!entries.has(id)) {
         closeChannels();
         Deferred.doneUnsafe(done, Effect.fail(new SupervisorClosed()));
         return;
       }
-      completed.add(entry.id);
+      completed.add(id);
       const stored = storeResult(exit, Math.min(limits.maxResultBytes, limits.resultBytes));
       if ("_tag" in stored) {
         entry.state = { status: Exit.isSuccess(exit) ? "succeeded" : "failed", error: stored };
@@ -211,8 +235,8 @@ export const makeSupervisor = <B extends Execution = Execution>(
       while (resultBytes + stored.size > limits.resultBytes) {
         dropResult(Iterable.headUnsafe(results.keys()));
       }
-      const release = resources.results.retain(stored.size, () => dropResult(entry.id));
-      results.set(entry.id, { stored, release });
+      const release = resources.results.retain(stored.size, () => dropResult(id));
+      results.set(id, { stored, release });
       resultBytes += stored.size;
       closeChannels();
       // Existing waiters receive this copy even if the registry evicts it before they resume.
@@ -221,38 +245,43 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     // Keep the observer outside start so it cannot retain the preparation
     // closure and its input for the lifetime of a suspended execution.
-    function onExit(entry: Entry<B>, mode: Admission, onSettled: Launch<B>["onSettled"]) {
+    function onExit(entry: Entry<B>, slot: Slot, onSettled: Launch<B>["onSettled"]) {
       return (exit: Exit.Exit<Payload, Error | Payload>) => {
         try {
           onSettled?.();
         } catch (error) {
           exit = Exit.die(error);
         }
-        settle(entry, exit, mode);
+        settle(entry, exit, slot);
       };
     }
 
     const launch = Effect.fnUntraced(function* (
       preview: string,
       prepare: Prepare<B>,
-      mode: Admission,
-      { label, toolCallId }: Identity,
+      { label, parentId, slot = "normal", toolCallId }: StartOptions,
     ) {
       if (closed()) {
         return yield* new SupervisorClosed();
       }
-      yield* slots.acquire(mode);
+      if (parentId !== undefined) {
+        const parent = yield* lookup(parentId);
+        if (parent.state.status !== "running") {
+          return yield* invalid(`Execution ${parentId} has already finished`);
+        }
+      }
+      yield* slots.acquire(slot, parentId);
       // Do not wait on another session while holding a local slot.
-      if (!resources.acquire(mode === "reserved")) {
-        slots.release(mode);
-        return yield* mode === "reserved" ? new ReservedSlotBusy() : new CapacityExceeded();
+      if (!resources.acquire(slot === "reserved")) {
+        slots.release(slot);
+        return yield* slot === "reserved" ? new ReservedSlotBusy() : new CapacityExceeded();
       }
       if (closed()) {
-        releaseSlot(mode);
+        releaseSlot(slot);
         return yield* new SupervisorClosed();
       }
       if (nextId > lastId) {
-        releaseSlot(mode);
+        releaseSlot(slot);
         return yield* new Cause.IllegalArgumentError("Execution ID range exhausted");
       }
       const id = nextId++;
@@ -270,13 +299,13 @@ export const makeSupervisor = <B extends Execution = Execution>(
         for (const channel of channels) {
           channel.dispose();
         }
-        releaseSlot(mode);
+        releaseSlot(slot);
         return yield* Effect.failCause(prepared.cause);
       }
       const { execution, run, onSettled } = prepared.value;
       const task = Effect.scoped(run);
       const fiber = yield* Effect.forkIn(
-        mode === "reserved" ? Effect.timeout(task, limits.reservedSlotTimeoutMs) : task,
+        slot === "reserved" ? Effect.timeout(task, limits.reservedSlotTimeoutMs) : task,
         workers,
       );
       if (closed()) {
@@ -284,7 +313,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
           for (const channel of channels) {
             channel.dispose();
           }
-          releaseSlot(mode);
+          releaseSlot(slot);
           onSettled?.();
         });
         return yield* new SupervisorClosed();
@@ -295,32 +324,39 @@ export const makeSupervisor = <B extends Execution = Execution>(
         forget(Iterable.headUnsafe(completed));
       }
       const entry: Entry<B> = {
-        id,
+        identity: {
+          id,
+          ...(parentId !== undefined && { parentId }),
+          ...(label !== undefined && { label }),
+        },
         // A substring can keep the entire source program alive.
         preview: Array.from(preview.slice(0, 256)).join(""),
-        ...(label !== undefined && { label }),
         execution,
         toolCallId,
         channels,
         state: { status: "running", fiber, done: Deferred.makeUnsafe() },
       };
       entries.set(id, entry);
+      // A child can finish before addObserver returns.
+      const parent = parentId === undefined ? undefined : entries.get(parentId);
+      if (parent) {
+        (parent.runningChildren ??= new Set()).add(entry);
+      }
       if (label !== undefined) {
         labels.set(label, id);
       }
-      fiber.addObserver(onExit(entry, mode, onSettled));
+      fiber.addObserver(onExit(entry, slot, onSettled));
       return id;
     });
 
     const start = Effect.fnUntraced(function* (
       preview: string,
       prepare: Prepare<B>,
-      mode: Admission = "normal",
-      identity: Identity = {},
+      options: StartOptions = {},
     ) {
-      const { label } = identity;
+      const { label } = options;
       if (label === undefined) {
-        return yield* launch(preview, prepare, mode, identity);
+        return yield* launch(preview, prepare, options);
       }
       if (!validLabel(label)) {
         return yield* invalid("Expected a nonblank label of at most 256 characters");
@@ -331,7 +367,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
         return yield* invalid(`Label ${JSON.stringify(label)} is already in use by ${existing}`);
       }
       labels.set(label, null);
-      return yield* launch(preview, prepare, mode, identity).pipe(
+      return yield* launch(preview, prepare, options).pipe(
         Effect.onError(() => Effect.sync(() => labels.delete(label))),
       );
     }, Effect.uninterruptible);
@@ -347,17 +383,28 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return id;
     });
 
-    const summary = ({ id, label, preview, execution, state }: Entry<B>) => ({
-      id,
-      ...(label !== undefined && { label }),
-      preview,
-      kind: execution.kind,
-      ...(execution.kind === "process" && {
-        streams: execution.output?.stderr ? "separate" : "merged",
-      }),
-      status: state.status,
-      resultAvailable: results.has(id),
+    const summary = (entry: Entry<B>) => ({
+      ...entry.identity,
+      ...outputKind(entry.execution),
+      preview: entry.preview,
+      status: entry.state.status,
+      resultAvailable: results.has(entry.identity.id),
     });
+
+    function references(id: number, limit: number) {
+      const entry = entries.get(id);
+      const children = Array.from(Iterable.take(entry?.runningChildren ?? [], limit), (child) => ({
+        id: child.identity.id,
+        ...outputKind(child.execution),
+      }));
+      const mcpReplies = entry?.attachments?.replies(limit) ?? [];
+      return {
+        ...(children.length && { children }),
+        ...(mcpReplies.length && { mcpReplies }),
+        ...((entry?.runningChildren?.size ?? 0) > limit && { moreChildren: true }),
+        ...((entry?.attachments?.size() ?? 0) > limit && { moreMcpReplies: true }),
+      };
+    }
 
     const observe = Effect.fnUntraced(function* (id: number, options: Observation = {}) {
       const { waitMs = 0, offset, maxBytes = 4096 } = options;
@@ -525,23 +572,24 @@ export const makeSupervisor = <B extends Execution = Execution>(
       inspect<A>(
         watch: ReadonlySet<number>,
         project: (entry: {
-          id: number;
+          identity: ExecutionIdentity;
           preview: string;
-          label: string | undefined;
           execution: B;
           status: State["status"];
           toolCallId: string | undefined;
         }) => A,
       ) {
         const view: Array<A> = [];
-        for (const { id, label, preview, execution, state, toolCallId } of entries.values()) {
-          if (state.status === "running" || watch.has(id)) {
-            view.push(project({ id, label, preview, execution, status: state.status, toolCallId }));
+        for (const entry of entries.values()) {
+          const { identity, preview, execution, state, toolCallId } = entry;
+          if (state.status === "running" || watch.has(identity.id)) {
+            view.push(project({ identity, preview, execution, status: state.status, toolCallId }));
           }
         }
         return view;
       },
       observe,
+      references,
       status: (id: number) => Effect.map(lookup(id), summary),
       content,
       retain,

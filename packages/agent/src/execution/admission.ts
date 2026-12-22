@@ -9,7 +9,7 @@ export interface CapacityPressure {
   waiting: Array<number>;
 }
 
-export type Admission = "normal" | "reserved" | { parent: number };
+export type Slot = "normal" | "reserved";
 
 export function makeAdmission(limit: number, onPressure: (event: CapacityPressure) => void) {
   let running = 0;
@@ -28,8 +28,8 @@ export function makeAdmission(limit: number, onPressure: (event: CapacityPressur
 
   // The head keeps its place until it takes the slot or is interrupted.
   // Normal submissions cannot jump ahead of children already in the queue.
-  const acquire = Effect.fnUntraced(function* (mode: Admission) {
-    if (mode === "reserved") {
+  const acquire = Effect.fnUntraced(function* (slot: Slot, parentId?: number) {
+    if (slot === "reserved") {
       if (reservedSlotInUse) {
         return yield* new ReservedSlotBusy();
       }
@@ -40,11 +40,11 @@ export function makeAdmission(limit: number, onPressure: (event: CapacityPressur
       running++;
       return;
     }
-    if (mode === "normal") {
+    if (parentId === undefined) {
       return yield* new CapacityExceeded();
     }
     const ready = Deferred.makeUnsafe<void>();
-    waiting.set(ready, mode.parent);
+    waiting.set(ready, parentId);
     yield* Effect.gen(function* () {
       const first = yield* Effect.interruptible(Effect.timeoutOption(Deferred.await(ready), 1000));
       if (Option.isNone(first)) {
@@ -65,8 +65,8 @@ export function makeAdmission(limit: number, onPressure: (event: CapacityPressur
     );
   });
 
-  function release(mode: Admission) {
-    if (mode === "reserved") {
+  function release(slot: Slot) {
+    if (slot === "reserved") {
       reservedSlotInUse = false;
     } else {
       running--;

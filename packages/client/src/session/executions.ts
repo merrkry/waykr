@@ -3,6 +3,8 @@ import { Schema } from "effect";
 // A bounded, non-consuming view. Execution IDs are scoped to one live session.
 export const ExecutionInfo = Schema.Struct({
   id: Schema.Int,
+  // The execution that started this job. Its own record may have expired.
+  parentId: Schema.optionalKey(Schema.Int),
   kind: Schema.Literals(["quickjs", "process"]),
   status: Schema.Literals(["running", "succeeded", "failed", "cancelled"]),
   foreground: Schema.Boolean,

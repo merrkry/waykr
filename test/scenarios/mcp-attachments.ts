@@ -84,6 +84,13 @@ const scenario = Effect.gen(function* () {
   assert.equal(yield* calls, 1);
   assert.equal(observed.length, 1);
   const shown = observed[0]!.content;
+  const updates = shown.flatMap((p) => (p.type === "text" ? [p.text] : []));
+  assert.equal(updates.filter((body) => body.includes('"mcpReplies"')).length, 1);
+  const update = updates.find((body) => body.includes('"mcpReplies"'))!;
+  assert.partialDeepStrictEqual(JSON.parse(update), {
+    id: owner.id,
+    mcpReplies: [{ type: "reply", id: owner.id, attachment: 1 }],
+  });
   assert.deepEqual(
     shown.filter((p) => p.type === "image"),
     [{ type: "image", mimeType: "image/png", data: png }],
