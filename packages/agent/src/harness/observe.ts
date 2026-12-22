@@ -14,7 +14,9 @@ function describe(error: unknown) {
   return error instanceof Error ? error.message || error.name : String(error);
 }
 
-export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
+export function makeObserver(runtime: Runtime, imagesSupported: boolean | (() => boolean)) {
+  const supportsImages =
+    typeof imagesSupported === "function" ? imagesSupported : () => imagesSupported;
   const consumer = makeOutputConsumer();
   const peek = Effect.fnUntraced(function* (id: number, maxBytes: number) {
     const { output } = yield* runtime.execution(id);
@@ -29,7 +31,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
     batch: Batch,
     waitMs: number,
   ) {
-    if (!imagesSupported) {
+    if (!supportsImages()) {
       return { error: "Model accepts text only" };
     }
     if (!output.fitsImage(1, continuationBytes)) {
@@ -78,7 +80,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
       output.result(view, id, field, 2 * continuationBytes);
       positions.set(stored, 0);
     }
-    if (!imagesSupported) {
+    if (!supportsImages()) {
       output.append({ id, imageError: "Model accepts text only", images: images.count });
       positions.set(stored, images.count);
       return;

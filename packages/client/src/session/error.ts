@@ -10,6 +10,8 @@ const messages = {
   queueFull: "Too many pending prompts",
   invalidCursor: "Invalid session cursor",
   invalidForkPoint: "Fork requires the end of a completed agent turn",
+  incompatibleModel:
+    "Target model cannot reuse the current conversation context; use an explicit handoff",
   missingModel: "Select a model in the session options or configuration file",
   unknownModel: "Unknown model",
 };

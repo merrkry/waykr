@@ -48,6 +48,7 @@ function failure(error: unknown, sessionId?: string): never {
       case "detached":
       case "detachLimit":
       case "busy":
+      case "incompatibleModel":
       case "unknownModel":
       case "missingModel":
         throw RequestError.internalError(undefined, error.message);

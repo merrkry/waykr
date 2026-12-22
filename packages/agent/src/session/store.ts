@@ -273,6 +273,17 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
       }),
     );
 
+  const allocateGeneration = Effect.fnUntraced(function* () {
+    const [allocated] = yield* sql<{ generation: number }>`
+      UPDATE allocator SET generation = generation + 1 WHERE id = 1
+      RETURNING generation - 1 AS generation
+    `;
+    if (!allocated) {
+      return yield* invalid("Missing supervisor allocator");
+    }
+    return allocated.generation;
+  });
+
   const load = (id: string, create: boolean) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -280,17 +291,17 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           yield* sql`INSERT INTO sessions VALUES (${id},${Date.now()},NULL,NULL)`;
         }
         let sequence = yield* latest(id);
-        // Only load the current window. A fork may have copied the covered
-        // messages without the later event that summarized them.
+        // Only load the current window after the latest compaction or handoff.
+        // A fork may have copied covered messages without a later replacement.
         const rows = yield* sql<{ sequence: number; message: string }>`
-          WITH latest AS (
-            SELECT sequence, json_extract(message, '$.throughSequence') AS cutoff
-            FROM events WHERE session_id = ${id} AND role = 'compaction'
+          WITH boundary AS (
+            SELECT sequence, role, json_extract(message, '$.throughSequence') AS cutoff
+            FROM events WHERE session_id = ${id} AND role IN ('compaction', 'handoff')
             ORDER BY sequence DESC LIMIT 1
           )
           SELECT sequence, message FROM events WHERE session_id = ${id} AND role != 'notice' AND (
-            (sequence > coalesce((SELECT cutoff FROM latest), 0) AND role != 'compaction')
-            OR sequence = (SELECT sequence FROM latest)
+            (sequence > coalesce((SELECT cutoff FROM boundary), 0) AND role NOT IN ('compaction', 'handoff'))
+            OR sequence = (SELECT sequence FROM boundary)
             OR sequence = (
               SELECT sequence FROM events WHERE session_id = ${id} AND role = 'system'
                 AND json_type(message, '$.toolsAdded') = 'array'
@@ -308,13 +319,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           },
           catch: asInputError,
         });
-        const [allocated] = yield* sql<{ generation: number }>`
-          UPDATE allocator SET generation = generation + 1 WHERE id = 1
-          RETURNING generation - 1 AS generation
-        `;
-        if (!allocated) {
-          return yield* invalid("Missing supervisor allocator");
-        }
+        const generation = yield* allocateGeneration();
         // A competing writer cannot silently merge a different continuation.
         const append = Effect.fnUntraced(function* (
           message: SessionEvent,
@@ -371,7 +376,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           get sequence() {
             return sequence;
           },
-          generation: allocated.generation,
+          generation,
         };
       }),
     );
@@ -408,7 +413,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     return { session: yield* load(id, existing === undefined), cwd };
   });
   const open = (existing?: string) => load(existing ?? randomUUID(), existing === undefined);
-  return { query, open, acquire, fork, runs, catalog };
+  return { query, open, acquire, fork, allocateGeneration, runs, catalog };
 });
 export type SessionStore = Effect.Success<ReturnType<typeof openSessionStore>>;
 export type Session = Effect.Success<ReturnType<SessionStore["open"]>>;

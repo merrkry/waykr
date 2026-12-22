@@ -1,8 +1,9 @@
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import type { Message } from "@earendil-works/pi-ai";
+import type { Api, Message, Model } from "@earendil-works/pi-ai";
+import { SessionError } from "@waykr/client/contract";
 import type { Outcome } from "@waykr/client/contract";
-import { Deferred, Effect, Predicate } from "effect";
+import { Deferred, Effect, Exit, Predicate, Scope } from "effect";
 import { summary as mcpSummary } from "../mcp/discovery.js";
 import { makeRegistry } from "../mcp/registry.js";
 import type { McpServer } from "../mcp/client.js";
@@ -10,6 +11,8 @@ import type { Resources } from "../resources.js";
 import type { Environment } from "../environment.js";
 import type { ExecutionActivity, Limits } from "../execution/supervisor.js";
 import { historyBindings } from "../quickjs/history.js";
+import { contextCompatibility, handoffNotice } from "../session/messages.js";
+import type { Handoff } from "../session/messages.js";
 import type { Session, SessionStore } from "../session/store.js";
 import { agentMessageId, toolId } from "../session/transcript.js";
 import { makeRuntime } from "../runtime.js";
@@ -26,6 +29,28 @@ import type { Provider } from "../providers.js";
 import { makeTools } from "./tools.js";
 import { makeRunControl, persist } from "./run.js";
 import type { Run } from "./run.js";
+
+export interface SwitchTarget {
+  model: Model<Api>;
+  chatGPT?: Provider["chatGPT"];
+  inference?: Provider["inference"];
+  /** Required when the target model cannot reuse the active context, or to start a fresh window. */
+  handoff?: boolean;
+  /** Keep the live supervisor across a handoff when true (default). Set false for a fresh supervisor. */
+  preserveSupervisor?: boolean;
+  reason?: string;
+}
+
+export interface SwitchOutcome {
+  readonly mode: "switched" | "handoff";
+  readonly supervisorTransferred: boolean;
+  readonly throughSequence?: number;
+}
+
+function supportsRaw(model: Model<Api>) {
+  const { compat } = model;
+  return !!(compat && "supportsOpenAIGrammarTools" in compat && compat.supportsOpenAIGrammarTools);
+}
 
 export interface AgentConfig extends Provider {
   systemPrompt?: string;
@@ -44,7 +69,8 @@ export interface HarnessOptions extends AgentConfig {
 }
 
 export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessOptions) {
-  const { store, session, environment, model } = options;
+  const { store, session, environment } = options;
+  const harnessScope = yield* Effect.scope;
   const bindings = historyBindings(store, session.id);
   const notices = makeNotices();
   let batch: Batch | undefined;
@@ -57,48 +83,72 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     options.mcpServers && Object.keys(options.mcpServers).length
       ? yield* makeRegistry(options.mcpServers, environment)
       : undefined;
-  const runtime = yield* makeRuntime({
-    mcp,
-    generation: session.generation,
-    resources: options.resources,
-    environment,
-    limits: options.limits,
-    onActivity: options.onActivity,
-    publish(event) {
-      notices.publish(event);
-      wake();
-    },
-  });
-  const { compat } = model;
-  const raw = !!(
-    compat &&
-    "supportsOpenAIGrammarTools" in compat &&
-    compat.supportsOpenAIGrammarTools
+  const openRuntime = (generation: number) =>
+    Effect.gen(function* () {
+      const childScope = yield* Scope.fork(harnessScope);
+      const next = yield* makeRuntime({
+        mcp,
+        generation,
+        resources: options.resources,
+        environment,
+        limits: options.limits,
+        onActivity: options.onActivity,
+        publish(event) {
+          notices.publish(event);
+          wake();
+        },
+      }).pipe(
+        Scope.provide(childScope),
+        Effect.onError((cause) => Scope.close(childScope, Exit.failCause(cause))),
+      );
+      return { runtime: next, scope: childScope };
+    });
+
+  let { runtime, scope: runtimeScope } = yield* openRuntime(session.generation);
+  let provider: Provider = {
+    model: options.model,
+    models: options.models,
+    chatGPT: options.chatGPT,
+    ...(options.inference !== undefined && { inference: options.inference }),
+  };
+  let raw = supportsRaw(provider.model);
+  let images = provider.model.input.includes("image");
+  let execute = makeTools(
+    runtime,
+    bindings,
+    () => raw,
+    () => images,
   );
-  const images = model.input.includes("image");
-  const execute = makeTools(runtime, bindings, raw, images);
   const previous = session.context.initial;
   const prompt = typeof previous?.content === "string" ? previous.content : systemPrompt;
-  const currentSystem = createInitialSystemMessage(options.systemPrompt ?? prompt, [
-    {
-      name: "exec",
-      parameters: execParameters,
-      description: execDescription({
-        raw,
-        images,
-        mcp: !!mcp,
-        reservedSlotTimeoutMs: runtime.reservedSlotTimeoutMs,
-      }),
-      constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
-    },
-  ]);
-  if (!currentSystem) {
-    return yield* Effect.fail(new Error("Missing system prompt"));
+
+  function buildSystem(targetModel: Model<Api>, reservedSlotTimeoutMs: number) {
+    const built = createInitialSystemMessage(options.systemPrompt ?? prompt, [
+      {
+        name: "exec",
+        parameters: execParameters,
+        description: execDescription({
+          raw: supportsRaw(targetModel),
+          images: targetModel.input.includes("image"),
+          mcp: !!mcp,
+          reservedSlotTimeoutMs,
+        }),
+        constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
+      },
+    ]);
+    if (!built) {
+      throw new Error("Missing system prompt");
+    }
+    return built;
   }
-  const readInitial = Effect.map(options.loadSections ?? Effect.succeed({}), (sections) =>
-    Object.keys(sections).length ? { ...currentSystem, sections } : currentSystem,
-  );
-  let initial = yield* readInitial;
+
+  const readSections = options.loadSections ?? Effect.succeed<Record<string, string>>({});
+  const readInitialFor = (targetModel: Model<Api>, reservedSlotTimeoutMs: number) =>
+    Effect.map(readSections, (sections) => {
+      const base = buildSystem(targetModel, reservedSlotTimeoutMs);
+      return Object.keys(sections).length ? { ...base, sections } : base;
+    });
+  let initial = yield* readInitialFor(provider.model, runtime.reservedSlotTimeoutMs);
   if (JSON.stringify(previous) !== JSON.stringify(initial)) {
     yield* session.append(initial);
   }
@@ -106,6 +156,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   function convertToLlm(messages: Array<Message>) {
     // Keep remote descriptions at data priority even when a provider allows
     // mid-conversation system instructions. History records the update's origin.
+    const { compat } = provider.model;
     const inline =
       compat && "supportsMidConvoSystemMessages" in compat && compat.supportsMidConvoSystemMessages;
     return messages.map((message): Message => {
@@ -125,9 +176,10 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   }
 
   function messages() {
-    const { compaction, entries } = session.context;
+    const { compaction, handoff, entries } = session.context;
     return convertToLlm([
       initial,
+      ...(handoff ? [handoffNotice(session.id, handoff)] : []),
       ...(compaction ? [summaryMessage(compaction)] : []),
       ...entries.map((e) => e.message),
     ]);
@@ -144,7 +196,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     const text = mcp ? mcpSummary(mcp) : "No MCP servers are configured.";
     if (
       previous === text ||
-      room(model, messages(), text) < Math.min(responseReserve, model.maxTokens)
+      room(provider.model, messages(), text) < Math.min(responseReserve, provider.model.maxTokens)
     ) {
       return;
     }
@@ -160,12 +212,18 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
 
   async function loop(run: Run): Promise<Outcome> {
     const { signal } = run;
+    const model = provider.model;
     let phase: "compaction_error" | "provider_error" = "provider_error";
-    const generate = makeGenerate(options, cache, run);
+    const generate = makeGenerate(provider, cache, run);
     async function replace(retryNotice?: string) {
       phase = "compaction_error";
       const replacement = await compact(
-        { model, generate, readInitial: () => Effect.runPromise(readInitial, { signal }) },
+        {
+          model,
+          generate,
+          readInitial: () =>
+            Effect.runPromise(readInitialFor(model, runtime.reservedSlotTimeoutMs), { signal }),
+        },
         session.context,
         messages(),
         retryNotice ?? notices.pending(),
@@ -280,13 +338,126 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     }
   }
 
-  const controls = yield* makeRunControl(session, model, store, loop, wake);
+  const { withExclusive, ...controls } = yield* makeRunControl(
+    session,
+    () => provider.model,
+    store,
+    loop,
+    wake,
+  );
+
+  function switchModel(target: SwitchTarget): Promise<SwitchOutcome> {
+    return withExclusive(async (isClosed) => {
+      const compatibility = contextCompatibility(session.context, target.model);
+      if (!compatibility.compatible && !target.handoff) {
+        throw new SessionError({ code: "incompatibleModel" });
+      }
+      const nextRaw = supportsRaw(target.model);
+      const nextImages = target.model.input.includes("image");
+      const nextInference = target.inference !== undefined ? target.inference : provider.inference;
+      const nextProvider: Provider = {
+        model: target.model,
+        models: provider.models,
+        chatGPT: target.chatGPT,
+        ...(nextInference !== undefined && { inference: nextInference }),
+      };
+      if (target.handoff) {
+        const preserveSupervisor = target.preserveSupervisor ?? true;
+        let nextRuntime = runtime;
+        let nextScope = runtimeScope;
+        if (!preserveSupervisor) {
+          if (isClosed()) {
+            throw new Error("Harness closed");
+          }
+          const generation = await Effect.runPromise(store.allocateGeneration());
+          if (isClosed()) {
+            throw new Error("Harness closed");
+          }
+          const opened = await Effect.runPromise(openRuntime(generation));
+          nextRuntime = opened.runtime;
+          nextScope = opened.scope;
+        }
+        let freshInitial;
+        let event: Handoff;
+        try {
+          freshInitial = await Effect.runPromise(
+            readInitialFor(target.model, nextRuntime.reservedSlotTimeoutMs),
+          );
+          if (isClosed()) {
+            throw new Error("Harness closed");
+          }
+          const reason =
+            target.reason ?? (!compatibility.compatible ? compatibility.reason : undefined);
+          event = {
+            role: "handoff",
+            timestamp: Date.now(),
+            throughSequence: session.sequence,
+            fromProvider: provider.model.provider,
+            fromModel: provider.model.id,
+            toProvider: target.model.provider,
+            toModel: target.model.id,
+            supervisorTransferred: preserveSupervisor,
+            ...(reason !== undefined && { reason }),
+          };
+          await persist(session.append(event, freshInitial));
+        } catch (error) {
+          if (!preserveSupervisor) {
+            await Effect.runPromise(Scope.close(nextScope, Exit.void));
+          }
+          throw error;
+        }
+        if (!preserveSupervisor) {
+          const previousScope = runtimeScope;
+          runtime = nextRuntime;
+          runtimeScope = nextScope;
+          execute = makeTools(
+            runtime,
+            bindings,
+            () => raw,
+            () => images,
+          );
+          await Effect.runPromise(Scope.close(previousScope, Exit.void));
+        }
+        provider = nextProvider;
+        raw = nextRaw;
+        images = nextImages;
+        initial = freshInitial;
+        return {
+          mode: "handoff",
+          supervisorTransferred: preserveSupervisor,
+          throughSequence: event.throughSequence,
+        };
+      }
+
+      const freshInitial = await Effect.runPromise(
+        readInitialFor(target.model, runtime.reservedSlotTimeoutMs),
+      );
+      if (isClosed()) {
+        throw new Error("Harness closed");
+      }
+      if (JSON.stringify(initial) !== JSON.stringify(freshInitial)) {
+        await persist(session.append(freshInitial));
+      }
+      provider = nextProvider;
+      raw = nextRaw;
+      images = nextImages;
+      initial = freshInitial;
+      return { mode: "switched", supervisorTransferred: true };
+    });
+  }
+
   return {
-    runtime,
+    get runtime() {
+      return runtime;
+    },
     store,
     sessionId: session.id,
     cacheStats: cache.snapshot,
-    ...executionControls(runtime, () => batch),
+    switchModel,
+    ...executionControls(
+      () => runtime,
+      () => batch,
+    ),
     ...controls,
   };
 });

@@ -51,4 +51,10 @@ export function openHost(options: HostOptions = {}) {
   return openLocalHost(options, builtInModels());
 }
 export type Host = Awaited<ReturnType<typeof openHost>>;
-export type { Agent, AttachmentOptions, DetachedOptions } from "./session/handles.js";
+export type { SwitchOutcome } from "./harness/agent.js";
+export type {
+  Agent,
+  AttachmentOptions,
+  DetachedOptions,
+  SwitchModelOptions,
+} from "./session/handles.js";

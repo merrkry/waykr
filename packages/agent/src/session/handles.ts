@@ -2,7 +2,21 @@ import { SessionError } from "@waykr/client/contract";
 import type { RequestRecord, RunRecord } from "@waykr/client/contract";
 import type { Effect } from "effect";
 import type { makeLocalAgent } from "../agent.js";
+import type { SwitchOutcome } from "../harness/agent.js";
+import type { Auth } from "@waykr/client/contract";
+import type { Provider } from "../providers.js";
 import type { Session } from "./store.js";
+
+export interface SwitchModelOptions {
+  model: { provider: string; id: string };
+  auth?: typeof Auth.Type;
+  inference?: Provider["inference"];
+  /** Explicitly start a fresh conversation window in the same session when context cannot transfer. */
+  handoff?: boolean;
+  /** Keep the live supervisor across a handoff (default true). Set false to start a fresh supervisor. */
+  preserveSupervisor?: boolean;
+  reason?: string;
+}
 
 export interface DetachedOptions {
   /** Maximum detached sessions including reservations, default 8. Zero disables detach. */
@@ -11,9 +25,10 @@ export interface DetachedOptions {
   idleTimeoutMs?: number;
 }
 
-type Live = Effect.Success<ReturnType<typeof makeLocalAgent>> & {
+type Live = Omit<Effect.Success<ReturnType<typeof makeLocalAgent>>, "switchModel"> & {
   cwd: string;
   transcript: Session["transcript"];
+  switchModel: (options: SwitchModelOptions) => Promise<SwitchOutcome>;
   getRun: (id: string) => Promise<RunRecord | undefined>;
   getRequests: (
     id: string,
@@ -33,6 +48,7 @@ export interface Agent
       | "submit"
       | "steer"
       | "abort"
+      | "switchModel"
       | "executions"
       | "cancelExecution"
       | "cacheStats"
@@ -108,6 +124,9 @@ export function makeHandles({ maxSessions = 8, idleTimeoutMs = 300_000 }: Detach
       },
       steer: (content: string) => current().steer(content),
       abort: (runId?: string) => current().abort(runId),
+      async switchModel(options) {
+        return current().switchModel(options);
+      },
       executions: (watch) => current().executions(watch),
       cancelExecution: (id) => current().cancelExecution(id),
       cacheStats: () => current().cacheStats(),

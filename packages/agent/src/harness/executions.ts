@@ -11,12 +11,16 @@ function tail(stream: ByteReader) {
   return stream.read(Math.max(start, bytes - previewBytes), previewBytes);
 }
 
-export function executionControls(runtime: Runtime, batch: () => Batch | undefined) {
+export function executionControls(
+  getRuntime: Runtime | (() => Runtime),
+  batch: () => Batch | undefined,
+) {
+  const runtime = typeof getRuntime === "function" ? getRuntime : () => getRuntime;
   return {
     /** All running work plus retained outcomes for the supplied IDs. Output is
      * a bounded preview independent of the model's observation cursor. */
     async executions(watch: ReadonlyArray<number> = []): Promise<ReadonlyArray<ExecutionInfo>> {
-      return runtime.inspect(
+      return runtime().inspect(
         new Set(watch),
         ({ identity, execution, status, preview, toolCallId }) => {
           const foreground = batch()?.observing.has(identity.id) ?? false;
@@ -49,7 +53,11 @@ export function executionControls(runtime: Runtime, batch: () => Batch | undefin
     },
     /** Accept cancellation of this execution only. Its final state arrives later. */
     async cancelExecution(id: number) {
-      return Effect.runPromise(runtime.cancel(id).pipe(Effect.catch(() => Effect.succeed(false))));
+      return Effect.runPromise(
+        runtime()
+          .cancel(id)
+          .pipe(Effect.catch(() => Effect.succeed(false))),
+      );
     },
   };
 }

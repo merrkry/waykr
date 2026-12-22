@@ -17,7 +17,7 @@ import type { Http } from "./auth/tokens.js";
 import { readConfig } from "./config.js";
 import type { PathOptions } from "./config.js";
 import { makeHandles } from "./session/handles.js";
-import type { AttachmentOptions, DetachedOptions } from "./session/handles.js";
+import type { AttachmentOptions, DetachedOptions, SwitchModelOptions } from "./session/handles.js";
 import type { ExecutionActivity } from "./execution/supervisor.js";
 import type { Discovery } from "./context.js";
 import type { AgentConfig } from "./harness/agent.js";
@@ -175,8 +175,33 @@ export async function openLocalHost(
           const record = await runtime.runPromise(store.runs.get(runId));
           return record?.sessionId === live.sessionId ? record : undefined;
         }
+        async function switchModel(target: SwitchModelOptions) {
+          const resolved = await runtime.runPromise(
+            Effect.gen(function* () {
+              const nextModel = models.getModel(target.model.provider, target.model.id);
+              if (!nextModel) {
+                return yield* new SessionError({ code: "unknownModel" });
+              }
+              const nextAuth = target.auth === undefined ? config?.auth : target.auth;
+              if (nextAuth !== undefined && !Schema.is(Auth)(nextAuth)) {
+                return yield* invalid("Unknown authentication settings");
+              }
+              return yield* prepareProvider(nextModel, target.inference, nextAuth, directory, http);
+            }),
+          );
+          return live.switchModel({
+            ...resolved,
+            ...(target.inference !== undefined && { inference: target.inference }),
+            ...(target.handoff !== undefined && { handoff: target.handoff }),
+            ...(target.preserveSupervisor !== undefined && {
+              preserveSupervisor: target.preserveSupervisor,
+            }),
+            ...(target.reason !== undefined && { reason: target.reason }),
+          });
+        }
         return {
           ...live,
+          switchModel,
           getRun,
           async getRequests(runId: string, after?: number, limit?: number) {
             if (!(await getRun(runId))) {

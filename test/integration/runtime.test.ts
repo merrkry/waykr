@@ -25,6 +25,7 @@ for (const scenario of [
   "mcp-http",
   "mcp-attachments",
   "harness",
+  "handoff",
   "compaction",
   "context",
   "config",

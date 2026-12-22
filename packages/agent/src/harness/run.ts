@@ -194,7 +194,7 @@ export type Run = ReturnType<typeof trackRun>;
 
 export const makeRunControl = Effect.fnUntraced(function* (
   session: Session,
-  model: Model<Api>,
+  getModel: () => Model<Api>,
   store: SessionStore,
   loop: (run: Run) => Promise<Outcome>,
   wake: () => void,
@@ -208,11 +208,12 @@ export const makeRunControl = Effect.fnUntraced(function* (
         detach: () => void;
       }
     | undefined;
+  let exclusive: Promise<void> | undefined;
   let closed = false;
   let onIdle: (() => void) | undefined;
   const submissions = makeSubmissions(
     (key) => persist(session.findPrompt(key)),
-    () => closed || !!active,
+    () => closed || !!active || !!exclusive,
     start,
     () => {
       onIdle?.();
@@ -234,9 +235,11 @@ export const makeRunControl = Effect.fnUntraced(function* (
       abort();
       try {
         await active?.done;
+        await exclusive;
       } finally {
         session.context.entries.length = 0;
         delete session.context.compaction;
+        delete session.context.handoff;
       }
     }),
   );
@@ -268,7 +271,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
       expire();
     }
     const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
-    const run = trackRun(session, model, store, signal, settings, submissions);
+    const run = trackRun(session, getModel(), store, signal, settings, submissions);
     function detach() {
       external?.removeEventListener("abort", cancel);
       run.stopObserving();
@@ -319,6 +322,26 @@ export const makeRunControl = Effect.fnUntraced(function* (
   }
   return {
     currentRun: () => active && { runId: active.run.runId, done: active.done },
+    async withExclusive<A>(
+      this: void,
+      action: (isClosed: () => boolean) => Promise<A>,
+    ): Promise<A> {
+      if (closed) {
+        throw new Error("Harness closed");
+      }
+      if (active || exclusive || submissions.hasPending()) {
+        throw new SessionError({ code: "runActive" });
+      }
+      const done = Promise.withResolvers<void>();
+      exclusive = done.promise;
+      try {
+        return await action(() => closed);
+      } finally {
+        exclusive = undefined;
+        done.resolve();
+        submissions.pump();
+      }
+    },
     detach(this: void, idle: () => void) {
       active?.detach();
       submissions.detach();
@@ -333,7 +356,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
       input: UserMessage["content"],
       settings: RunOptions = {},
     ): Promise<RunResult> {
-      if (closed || active || submissions.hasPending()) {
+      if (closed || active || exclusive || submissions.hasPending()) {
         throw closed ? new Error("Harness closed") : new SessionError({ code: "runActive" });
       }
       return start(snapshot(input), settings);

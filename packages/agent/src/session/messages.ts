@@ -1,4 +1,12 @@
-import type { AssistantMessage, Message, SystemMessage, ToolCall } from "@earendil-works/pi-ai";
+import type {
+  Api,
+  AssistantMessage,
+  Message,
+  Model,
+  SystemMessage,
+  ToolCall,
+  UserMessage,
+} from "@earendil-works/pi-ai";
 
 export interface Compaction {
   role: "compaction";
@@ -8,6 +16,18 @@ export interface Compaction {
   summary: string;
 }
 
+export interface Handoff {
+  role: "handoff";
+  timestamp: number;
+  throughSequence: number;
+  fromProvider: string;
+  fromModel: string;
+  toProvider: string;
+  toModel: string;
+  supervisorTransferred: boolean;
+  reason?: string;
+}
+
 // Only the provider adapter presents a notice as user-role input.
 export interface Notice {
   role: "notice";
@@ -15,7 +35,7 @@ export interface Notice {
   content: string;
 }
 
-export type SessionEvent = Message | Compaction | Notice;
+export type SessionEvent = Message | Compaction | Handoff | Notice;
 
 export interface ConversationEntry {
   sequence: number;
@@ -26,6 +46,7 @@ export interface ConversationEntry {
 export interface SessionContext {
   initial?: SystemMessage;
   compaction?: Compaction;
+  handoff?: Handoff;
   entries: Array<ConversationEntry>;
   pending?: { sequence: number; timestamp: number; calls: Array<ToolCall>; received: number };
 }
@@ -81,6 +102,13 @@ export function project(context: SessionContext, sequence: number, message: Sess
   }
   if (message.role === "compaction") {
     context.compaction = message;
+    if (context.handoff && message.throughSequence >= context.handoff.throughSequence) {
+      delete context.handoff;
+    }
+    context.entries = context.entries.filter((entry) => entry.sequence > message.throughSequence);
+  } else if (message.role === "handoff") {
+    delete context.compaction;
+    context.handoff = message;
     context.entries = context.entries.filter((entry) => entry.sequence > message.throughSequence);
   } else if (message.role === "system" && message.toolsAdded) {
     // The full initial prompt declares exec. Fork and MCP updates only supply sections.
@@ -107,6 +135,40 @@ export function forkNotice(source: string, sequence: number, timestamp: number):
         "The fork copied no files or running work. Execution IDs in the inherited history belong to a different supervisor. Check the current workspace before relying on earlier observations.",
     },
   };
+}
+
+export function handoffNotice(sessionId: string, event: Handoff): UserMessage {
+  const supervisor = event.supervisorTransferred
+    ? "You control the original execution supervisor. Use await list() to inspect running jobs and retained results."
+    : "This handoff started a fresh execution supervisor. Earlier execution IDs are no longer available.";
+  return {
+    role: "user",
+    timestamp: event.timestamp,
+    content:
+      `[Waykr session handoff, history through sequence ${event.throughSequence} in session ${sessionId}]\n` +
+      `Switched from ${event.fromProvider}/${event.fromModel} to ${event.toProvider}/${event.toModel}` +
+      (event.reason ? ` (${event.reason})` : "") +
+      `.\nPrevious conversation context was not carried forward. Use history.schema() and history.query() to retrieve earlier constraints and decisions through sequence ${event.throughSequence}.\n${supervisor}`,
+  };
+}
+
+export function contextCompatibility(
+  context: SessionContext,
+  target: Model<Api>,
+): { compatible: true } | { compatible: false; reason: string } {
+  if (!target.input.includes("image")) {
+    const hasImages = context.entries.some(
+      ({ message }) =>
+        Array.isArray(message.content) && message.content.some((block) => block.type === "image"),
+    );
+    if (hasImages) {
+      return {
+        compatible: false,
+        reason: "Current conversation includes images that the target model cannot read",
+      };
+    }
+  }
+  return { compatible: true };
 }
 
 // Only keep what the conversation needs. Provider diagnostics, private thinking,
@@ -145,6 +207,7 @@ export function encodeMessage(message: SessionEvent) {
 // Pi requires usage even for historical replies that incur no new charges.
 type StoredMessage =
   | Compaction
+  | Handoff
   | Notice
   | Exclude<Message, AssistantMessage>
   | Omit<AssistantMessage, "usage">;

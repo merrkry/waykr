@@ -21,6 +21,7 @@ const messagesView = `CREATE VIEW IF NOT EXISTS messages AS
     role,
     CASE
       WHEN role = 'compaction' THEN coalesce(json_extract(message, '$.summary'), '')
+      WHEN role = 'handoff' THEN 'Handoff ' || coalesce(json_extract(message, '$.fromProvider'), '') || '/' || coalesce(json_extract(message, '$.fromModel'), '') || ' -> ' || coalesce(json_extract(message, '$.toProvider'), '') || '/' || coalesce(json_extract(message, '$.toModel'), '') || coalesce(' (' || json_extract(message, '$.reason') || ')', '')
       WHEN role = 'system' THEN trim(
         coalesce(json_extract(message, '$.content'), '') ||
         CASE WHEN json_type(message, '$.sections') = 'object' THEN
@@ -82,6 +83,7 @@ const messageNotes = `-- Stored events.message JSON shapes by role:
 --   assistant:  {role, timestamp, api, provider, model, stopReason, content: ({type:'text',text} | {type:'toolCall',id,name,arguments})[]}
 --   toolResult: {role, timestamp, toolCallId, toolName, isError, content: ({type:'text',text} | {type:'image',mimeType,data})[]}
 --   compaction: {role, timestamp, fromSequence, throughSequence, summary}
+--   handoff:    {role, timestamp, throughSequence, fromProvider, fromModel, toProvider, toModel, supervisorTransferred, reason?}
 --   notice:     {role, timestamp, content: string}
 --   system:     {role, timestamp, content: string, sections?: Record<string,string>}
 -- Examples:
