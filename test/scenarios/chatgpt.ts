@@ -16,11 +16,13 @@ function stream(...events: Array<object>) {
     headers: { "content-type": "text/event-stream" },
   });
 }
+let messageId = 0;
 function answer(text: string) {
   const item = {
     type: "message",
-    id: "msg_0001",
+    id: "msg_" + ++messageId,
     role: "assistant",
+    phase: "final_answer",
     content: [{ type: "output_text", text }],
   };
   return stream(
@@ -213,9 +215,8 @@ assert.deepEqual(
   [401],
 );
 // The ChatGPT plan uses a different Responses encoding from an API key.
-await using vision = await host.createSession({
-  model: { provider: "openai", id: "gpt-6.1-terra" },
-});
+const terra = { provider: "openai", id: "gpt-6.1-terra" };
+await using vision = await host.createSession({ model: terra });
 replies.push(response(`// @exec: {"label":"plot","waitMs":3000}\n${plot}`), answer("plotted"));
 const plotted = await vision.run("plot");
 assert.equal(plotted.reason, "completed", JSON.stringify(plotted));
@@ -228,6 +229,19 @@ assert.match(encoded, /"type":"custom_tool_call_output"/);
 assert.match(encoded, /"type":"input_image"/);
 assert.equal(encoded.split(pixel).length - 1, 1);
 assert.ok(encoded.includes("data:image/png;base64," + pixel));
+
+// Restoring the conversation must preserve the visible Responses items, including
+// the IDs and phases of assistant messages sent with the original tool results.
+assert.equal((await vision.run("describe the plot")).reason, "completed");
+const live = requests.at(-1)!.body;
+assert.ok("input" in live && Array.isArray(live.input));
+assert.match(JSON.stringify(live.input), /"phase":"final_answer"/);
+await vision.close();
+await using restored = await host.resumeSession(plotted.sessionId, { model: terra });
+assert.equal((await restored.run("continue")).reason, "completed");
+const replay = requests.at(-1)!.body;
+assert.ok("input" in replay && Array.isArray(replay.input));
+assert.deepEqual(replay.input.slice(0, live.input.length), live.input);
 
 const before = requests.length;
 const explicit = await host.createSession({

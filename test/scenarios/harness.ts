@@ -91,7 +91,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
     async (ctx) => {
       received.resolve(ctx);
       await allowReply.promise;
-      return reply("received");
+      return reply([{ type: "text", text: "received", textSignature: "opaque signature" }]);
     },
   ]);
   const run = yield* Effect.forkChild(Effect.promise(() => harness.run("join", { onEvent })));
@@ -146,7 +146,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   );
   assert.match(String(history[6]?.message), /received/);
   assert.match(String(history[8]?.message), /done/);
-  assert.doesNotMatch(JSON.stringify(history), /thinking|test\\nplan/);
+  assert.doesNotMatch(JSON.stringify(history), /thinking|test\\nplan|opaque signature/);
   assert.deepEqual(history[5], {
     role: by === "notification" ? "notice" : "user",
     message: JSON.stringify({ ...messages[5], role: by === "notification" ? "notice" : "user" }),
