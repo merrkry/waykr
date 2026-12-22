@@ -50,6 +50,12 @@ await runScenario(
     assert.ok(
       Predicate.isTagged(yield* Effect.flip(b.spawn({ executable: "true" })), "CapacityExceeded"),
     );
+    // The session has room, but a reserved script cannot lend its slot to a child.
+    const launch = yield* b.evaluate({ code: 'return bash("true")', useReservedSlot: true });
+    assert.partialDeepStrictEqual(yield* b.result(launch), {
+      status: "failed",
+      error: { value: { name: "CapacityExceeded" } },
+    });
     yield* a.cancel(queued);
     assert.equal((yield* a.result(queued)).status, "cancelled");
     assert.equal(resources.usage().waitingVMs, 1);

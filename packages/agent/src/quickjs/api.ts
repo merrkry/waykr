@@ -116,7 +116,7 @@ Separate stdout and stderr are decoded independently and tagged by stream. Their
     requires: "execution.spawn",
     declarations: `// The child script receives input as a local variable. If shadowed, use arguments[0].
 declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
-// Both wait for normal capacity. Return a handle to display output and exit status.
+// Children use normal slots. Return a handle to display output and exit status.
 type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
 declare function bash(command: string, options: Options & {stderr: "separate"}): Promise<ProcessJob>
 declare function bash(command: string, options?: Options): Promise<BashJob>
@@ -131,7 +131,8 @@ interface ProcessJob extends Job<{exitCode: number} | {signal: string}> {
 interface BashJob extends Job<{exitCode: number} | {signal: string}> {
   output: Output                       // stdout and stderr share a pipe
 }`,
-    details: String.raw`spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
+    details: String.raw`bash and spawn queue when this session is full. If other sessions fill the host, a launch can fail with CapacityExceeded.
+spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
 For a process, stdin defaults to closed. A string or Source sends data then EOF. A source can fail after launch. Check await p.outcome() for input errors.
 With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id). Each write accepts up to 65536 UTF-8 bytes and waits for queue space. Only the receiving program can confirm that it processed the data.
 Use bash(command, {stderr:"separate"}) or spawn for separate stdout and stderr. Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
