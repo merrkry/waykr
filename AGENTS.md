@@ -4,7 +4,7 @@ This repository contains the TypeScript prototype for Waykr’s [Recursive Codem
 
 ## Project status
 
-Waykr is in the design stage. Favor the current design over compatibility with earlier drafts. When an interface changes, migrate its callers, update affected tests and any existing usage documentation, and remove obsolete paths.
+Waykr is in the design stage. Whenever design changes, break compatibility and rewrite for the new design.
 
 ## Dependencies
 
