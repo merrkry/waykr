@@ -50,7 +50,7 @@ interface Execution {
 }
 
 type Phase =
-  | { kind: "booting" }
+  | { kind: "booting"; since: number }
   | { kind: "idle"; since: number }
   | { kind: "busy" | "holding" | "evicting" | "dropping"; exec: Execution; since: number }
   | { kind: "stopping"; exec: Execution | undefined; reason: string };
@@ -127,6 +127,15 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
     }
   }
 
+  function hasLiveWorker(excluding: Slot) {
+    for (const other of slots) {
+      if (other !== excluding && other.phase.kind !== "stopping") {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // A stopping worker still owns its execution. Only exit releases either
   // one, even if cancellation or shutdown arrives after a transport error.
   function stop(slot: Slot, reason: string) {
@@ -137,7 +146,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
     slot.phase = { kind: "stopping", exec: "exec" in phase ? phase.exec : undefined, reason };
     interrupt(slot.slots, lastTurn);
     void slot.worker.terminate();
-    if (phase.kind === "booting") {
+    if (phase.kind === "booting" && !hasLiveWorker(slot)) {
       failQueue(reason);
     }
     schedule();
@@ -150,7 +159,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
       phase.kind === "stopping"
         ? phase.reason
         : `QuickJS worker exited before completion (${code})`;
-    if (phase.kind === "booting") {
+    if (phase.kind === "booting" && !hasLiveWorker(slot)) {
       failQueue(reason);
     } else if ("exec" in phase && phase.exec) {
       finish(phase.exec, failure(reason, slot.turnId));
@@ -161,10 +170,10 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
     schedule();
   }
 
-  function launch(modules: WasmModules) {
+  function launch(modules: WasmModules, now: number) {
     const slot: Slot = {
       ...launchWorker(modules),
-      phase: { kind: "booting" },
+      phase: { kind: "booting", since: now },
       turnId: 0,
       quantumStart: 0,
     };
@@ -176,7 +185,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
     slot.worker.once("exit", (code) => exited(slot, code));
   }
 
-  function grow(count: number) {
+  function grow(count: number, now: number) {
     if (!wasm) {
       if (!loading) {
         loading = true;
@@ -196,7 +205,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
     }
     try {
       for (let i = 0; i < count; i++) {
-        launch(wasm);
+        launch(wasm, now);
       }
     } catch (error) {
       failQueue(String(error));
@@ -340,7 +349,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
     }
     const now = performance.now();
     let wakeAt = Infinity;
-    let booting = 0;
+    const bootingSince: Array<number> = [];
     let freeing = 0;
     let idleCount = 0;
     for (const slot of slots) {
@@ -351,7 +360,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
         case "holding":
           break;
         case "booting":
-          booting++;
+          bootingSince.push(phase.since);
           break;
         case "dropping":
         case "evicting":
@@ -375,7 +384,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
     }
 
     const occupied: Array<number> = [];
-    let needed = queue.size - booting - freeing;
+    let needed = queue.size - bootingSince.length - freeing;
     for (const slot of slots) {
       const { phase } = slot;
       if (phase.kind === "holding") {
@@ -411,13 +420,13 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
           }
         }
       }
-      if ("since" in slot.phase && slot.phase.kind !== "idle") {
+      if ("since" in slot.phase && slot.phase.kind !== "idle" && slot.phase.kind !== "booting") {
         occupied.push(slot.phase.since);
       }
     }
-    const capacity = queue.capacity(now, booting, occupied);
+    const capacity = queue.capacity(now, bootingSince, occupied);
     if (capacity.spawn) {
-      grow(capacity.spawn);
+      grow(capacity.spawn, now);
     }
     wakeAt = Math.min(wakeAt, capacity.wakeAt);
     if (wakeAt < Infinity) {

@@ -222,6 +222,21 @@ const nodeScenario = Effect.gen(function* () {
   const next = yield* Effect.promise(() => submitPoolTask(pool, { code: "return 2" }).done);
   assert.equal(next.type, "complete");
   assert.equal(next.value, 2);
+  // A single overflow worker failing to boot must not kill queued tasks while
+  // another live worker remains in the pool.
+  const holdStarted = yield* Deferred.make<void>();
+  const blocker = submitPoolTask(pool, { code: "mark(); for (;;) {}" }, ["mark"], () =>
+    Deferred.doneUnsafe(holdStarted, Effect.void),
+  );
+  yield* Deferred.await(holdStarted);
+  process.once("worker", (worker: Worker) => {
+    queueMicrotask(() => worker.emit("error", new Error("overflow boot failed")));
+  });
+  const survivor = submitPoolTask(pool, { code: "return 99" });
+  const survived = yield* Effect.promise(() => survivor.done);
+  assert.equal(survived.type, "complete");
+  assert.equal(survived.value, 99);
+  yield* Effect.promise(() => blocker.handle.cancel());
   yield* pool.shutdown;
 
   const runtime = yield* testRuntime();

@@ -86,22 +86,36 @@ export class RunQueue<T extends { readonly priority: PoolPriority }> {
 
   // Called after idle workers have taken work. Neither parking nor dropping a
   // VM guarantees that the worker will become available in time.
-  capacity(now: number, booting: number, occupiedSince: ReadonlyArray<number>) {
+  capacity(now: number, bootingSince: ReadonlyArray<number>, occupiedSince: ReadonlyArray<number>) {
     const delay = this.config.overflowDelayMs;
-    if (this.urgent || booting || !this.size) {
+    const booting = bootingSince.length;
+    if (this.urgent || !this.size) {
       return { spawn: Math.max(0, this.urgent - booting), wakeAt: Infinity };
     }
     if (!occupiedSince.length) {
-      return { spawn: 1, wakeAt: Infinity };
+      return { spawn: booting ? 0 : 1, wakeAt: Infinity };
+    }
+    const unmet = this.size - booting;
+    if (unmet <= 0) {
+      return { spawn: 0, wakeAt: Infinity };
     }
 
     // Expand when all workers stall OR the same head keeps waiting across
-    // short turns. A single blocker warrants a probe, several justify a burst.
+    // short turns. Probe gently first, then double bounded waves if unmet
+    // demand stays stalled while earlier probes are still booting.
     const deadline = Math.min(this.#waitingSince, Math.max(...occupiedSince)) + delay;
-    if (now < deadline) {
-      return { spawn: 0, wakeAt: deadline };
+    const readyAt = booting ? Math.max(deadline, Math.max(...bootingSince) + delay) : deadline;
+    if (now < readyAt) {
+      return { spawn: 0, wakeAt: readyAt };
     }
     const blocked = occupiedSince.filter((since) => now - since >= delay).length;
-    return { spawn: Math.min(this.size, blocked > 1 ? blocked * 2 : 1), wakeAt: Infinity };
+    const target = booting
+      ? Math.max(blocked > 1 ? blocked * 2 : 2, booting * 2)
+      : blocked > 1
+        ? blocked * 2
+        : 1;
+    const spawn = Math.min(unmet, target);
+    const wakeAt = unmet > spawn ? now + delay : Infinity;
+    return { spawn, wakeAt };
   }
 }

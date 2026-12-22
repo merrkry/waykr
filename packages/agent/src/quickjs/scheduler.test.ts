@@ -18,13 +18,13 @@ it("gives the reserved slot the next worker and starts missing capacity without 
   const b = { priority: "reserved" as const };
   queue.add(a, 101);
   queue.add(b, 102);
-  expect(queue.capacity(102, 1, [101]).spawn).toBe(1);
+  expect(queue.capacity(102, [100], [101]).spawn).toBe(1);
   expect(
     queue.resident(102, { since: 100, quantumStart: 100, ready: true, needed: true }).action,
   ).toBe("evict");
   expect(queue.take(103)).toBe(a);
   expect(queue.take(104)).toBe(b);
-  expect(queue.capacity(104, 0, [103]).wakeAt).toBe(120);
+  expect(queue.capacity(104, [], [103]).wakeAt).toBe(120);
 });
 
 it("keeps the normal head's deadline through short turns and cancellation behind it", () => {
@@ -32,20 +32,27 @@ it("keeps the normal head's deadline through short turns and cancellation behind
   const tail = { priority: "normal" as const };
   queue.add(tail, 101);
   queue.remove(tail, 113);
-  expect(queue.capacity(119, 0, [118])).toEqual({ spawn: 0, wakeAt: 120 });
-  expect(queue.capacity(120, 0, [119]).spawn).toBe(1);
+  expect(queue.capacity(119, [], [118])).toEqual({ spawn: 0, wakeAt: 120 });
+  expect(queue.capacity(120, [], [119]).spawn).toBe(1);
   queue.take(121);
-  expect(queue.capacity(125, 0, [125]).wakeAt).toBe(141);
+  expect(queue.capacity(125, [], [125]).wakeAt).toBe(141);
 });
 
 it("probes a single blocker once and expands in parallel for sustained contention", () => {
   const queue = backlog(8);
-  expect(queue.capacity(100, 0, []).spawn).toBe(1);
-  expect(queue.capacity(100, 0, [10]).spawn).toBe(1);
-  expect(queue.capacity(100, 0, [10, 99]).spawn).toBe(0);
-  expect(queue.capacity(120, 0, [10, 99]).spawn).toBeGreaterThan(1);
-  expect(queue.capacity(120, 1, [10, 99]).spawn).toBe(0);
-  expect(backlog(2).capacity(120, 0, [10, 99]).spawn).toBe(2);
+  expect(queue.capacity(100, [], []).spawn).toBe(1);
+  expect(queue.capacity(100, [100], []).spawn).toBe(0);
+  expect(queue.capacity(100, [], [10]).spawn).toBe(1);
+  expect(queue.capacity(100, [], [10]).wakeAt).toBe(120);
+  expect(queue.capacity(100, [], [10, 99]).spawn).toBe(0);
+  expect(queue.capacity(120, [], [10, 99]).spawn).toBeGreaterThan(1);
+  // While a probe is still young, wait one overflow delay before launching the next wave.
+  expect(queue.capacity(120, [115], [10, 99])).toEqual({ spawn: 0, wakeAt: 135 });
+  // Once the probe ages past the delay with unmet demand remaining, launch the next bounded wave.
+  expect(queue.capacity(135, [115], [10, 99]).spawn).toBeGreaterThan(1);
+  // Stop expanding once booting workers already cover the queue.
+  expect(backlog(2).capacity(140, [100, 100], [10])).toEqual({ spawn: 0, wakeAt: Infinity });
+  expect(backlog(2).capacity(120, [], [10, 99]).spawn).toBe(2);
 });
 
 it("bounds hot replies by a shared quantum and parks only when the grace expires", () => {
