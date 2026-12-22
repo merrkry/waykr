@@ -223,6 +223,22 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
           generate,
           readInitial: () =>
             Effect.runPromise(readInitialFor(model, runtime.reservedSlotTimeoutMs), { signal }),
+          activeExecutions: () =>
+            Effect.runPromise(
+              Effect.map(runtime.list(), (jobs) =>
+                jobs
+                  .filter((job) => job.status === "running")
+                  .slice(0, 16)
+                  .map(({ id, parentId, label, kind, status }) => ({
+                    id,
+                    ...(parentId !== undefined && { parentId }),
+                    ...(label !== undefined && { label }),
+                    kind,
+                    status,
+                  })),
+              ),
+              { signal },
+            ),
         },
         session.context,
         messages(),

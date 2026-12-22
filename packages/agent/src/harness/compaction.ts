@@ -85,9 +85,18 @@ function recentStart(entries: Array<ConversationEntry>, target: number) {
   return userStart ?? start;
 }
 
+export interface ActiveExecution {
+  readonly id: number;
+  readonly parentId?: number;
+  readonly label?: string;
+  readonly kind: string;
+  readonly status: string;
+}
+
 interface Options {
   generate: Generate;
   readInitial: () => Promise<SystemMessage>;
+  activeExecutions?: () => Promise<ReadonlyArray<ActiveExecution>>;
   model: Model<Api>;
 }
 
@@ -146,7 +155,8 @@ export async function compact(
     return;
   }
   const maxTokens = summaryLimit(model);
-  const summary = await summarize(options, entries.slice(0, start), compaction, maxTokens);
+  const live = (await options.activeExecutions?.()) ?? [];
+  const summary = await summarize(options, entries.slice(0, start), compaction, maxTokens, live);
   const event: Compaction = {
     role: "compaction",
     timestamp: Date.now(),
@@ -169,6 +179,17 @@ function summaryContext(content: string) {
   });
 }
 
+function formatLive(live: ReadonlyArray<ActiveExecution>) {
+  if (!live.length) {
+    return "";
+  }
+  return (
+    "Live supervisor executions at compaction (verify with await list()):\n" +
+    live.map((job) => JSON.stringify(job)).join("\n") +
+    "\n\n"
+  );
+}
+
 // Keep tool calls with their results in the conversation. The summarizer
 // receives a text transcript, so even one oversized exchange can span passes.
 async function summarize(
@@ -176,15 +197,18 @@ async function summarize(
   entries: Array<ConversationEntry>,
   previous: Compaction | undefined,
   maxTokens: number,
+  live: ReadonlyArray<ActiveExecution> = [],
 ) {
   const { model } = options;
   let summary = previous?.summary;
   let index = 0;
   let offset = 0;
+  const liveHeader = formatLive(live);
   while (index < entries.length) {
     const entry = Arr.getUnsafe(entries, index);
     const header =
       (summary ? `Previous summary\n${summary}\n\n` : "") +
+      (index === 0 && offset === 0 ? liveHeader : "") +
       (offset ? `Continuing [${entry.sequence}] ${entry.message.role}\n` : "New events\n");
     const fits = (text: string) =>
       clampMaxTokensToContext(model, summaryContext(header + text), maxTokens) === maxTokens;

@@ -38,7 +38,7 @@ const scenario = Effect.gen(function* () {
   const finish = Promise.withResolvers<void>();
   const gate = yield* Deferred.make<void>();
   const job = yield* h.runtime.evaluate(
-    { code: "await gate(); return 17" },
+    { code: "await gate(); return 17", label: "bg-build" },
     { gate: () => Effect.as(Deferred.await(gate), null) },
   );
   faux.setResponses([
@@ -66,7 +66,12 @@ const scenario = Effect.gen(function* () {
   assert.equal((yield* h.runtime.result(job)).status, "succeeded");
   assert.equal(requests.length, 3);
   assert.equal(getCurrentTools(requests[1]!.messages).length, 0);
-  assert.match(contentText(requests[1]!.messages.at(-1)!.content), /\[2\] user Never deploy/);
+  const summaryPrompt = contentText(requests[1]!.messages.at(-1)!.content);
+  assert.match(summaryPrompt, /\[2\] user Never deploy/);
+  assert.match(
+    summaryPrompt,
+    new RegExp(`Live supervisor executions[\\s\\S]*"id":${job}[\\s\\S]*"label":"bg-build"`),
+  );
   const first = requests[2]!.messages;
   assert.deepEqual(roles(first), [
     "system",
@@ -91,7 +96,10 @@ const scenario = Effect.gen(function* () {
   assert.match(update, /\[4\] toolResult/);
   assert.match(update, /\[5\] toolResult/);
   assert.match(update, /\[8\] assistant Reviewed/);
-  assert.doesNotMatch(update, /Never deploy|private notes|arrived during summary/);
+  assert.doesNotMatch(
+    update,
+    /Never deploy|private notes|arrived during summary|Live supervisor executions/,
+  );
   const second = requests[4]!.messages;
   assert.deepEqual(roles(second), ["system", "user", "user"]);
   assert.match(
