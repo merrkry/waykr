@@ -24,3 +24,8 @@ export function response(source?: string | Array<string>) {
     headers: { "content-type": "text/event-stream" },
   });
 }
+
+// Build the data in the VM so only the image part can carry the Base64 payload.
+export const pixel =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+export const plot = `return {caption:"small " + (await (await lookup("plot")).status()).label, plot:image(new Uint8Array([${[...Buffer.from(pixel, "base64")]}]))}`;

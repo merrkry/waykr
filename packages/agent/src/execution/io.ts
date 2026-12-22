@@ -7,7 +7,7 @@ export type ByteStream = Stream.Stream<Uint8Array, PlatformError.PlatformError>;
 export type ByteReader = Pick<History, "info" | "read" | "readPage" | "waitFor" | "stream">;
 
 export interface ByteWriter {
-  write(bytes: Uint8Array): Effect.Effect<void, PlatformError.PlatformError>;
+  write(bytes: Uint8Array, last?: boolean): Effect.Effect<void, PlatformError.PlatformError>;
   readonly close: Effect.Effect<void, PlatformError.PlatformError>;
 }
 

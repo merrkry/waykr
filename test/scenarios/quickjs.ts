@@ -173,8 +173,8 @@ const scenario = Effect.gen(function* () {
     },
   ]) {
     const failed = yield* runtime.evaluate(
-      { code: "return await lookup()" },
-      { lookup: () => Effect.succeed(broken) },
+      { code: "return await brokenReply()" },
+      { brokenReply: () => Effect.succeed(broken) },
     );
     assert.equal((yield* runtime.result(failed)).status, "failed");
   }

@@ -9,7 +9,6 @@ import type { McpServer } from "../mcp/client.js";
 import type { Resources } from "../resources.js";
 import type { Environment } from "../environment.js";
 import type { Limits } from "../execution/supervisor.js";
-import { discoveryGuide } from "../quickjs/api.js";
 import { historyBindings } from "../quickjs/history.js";
 import type { Session, SessionStore } from "../session/store.js";
 import { agentMessageId, toolId } from "../session/transcript.js";
@@ -19,8 +18,8 @@ import { makeCacheStats } from "./cache.js";
 import { compact, observationBudget, responseReserve, room, summaryMessage } from "./compaction.js";
 import { execParameters } from "./exec.js";
 import { makeNotices } from "./notices.js";
-import { newBatch } from "./observe.js";
-import type { Batch } from "./observe.js";
+import { newBatch } from "./presentation.js";
+import type { Batch } from "./presentation.js";
 import { execDescription, systemPrompt } from "./prompt.js";
 import { makeGenerate } from "./provider.js";
 import type { Provider } from "../providers.js";
@@ -74,15 +73,20 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     "supportsOpenAIGrammarTools" in compat &&
     compat.supportsOpenAIGrammarTools
   );
-  const execute = makeTools(runtime, bindings, raw, model.input.includes("image"));
+  const images = model.input.includes("image");
+  const execute = makeTools(runtime, bindings, raw, images);
   const previous = session.context.initial;
   const prompt = typeof previous?.content === "string" ? previous.content : systemPrompt;
   const currentSystem = createInitialSystemMessage(options.systemPrompt ?? prompt, [
     {
       name: "exec",
       parameters: execParameters,
-      description:
-        execDescription(raw, runtime.reservedSlotTimeoutMs) + (mcp ? "\n\n" + discoveryGuide : ""),
+      description: execDescription({
+        raw,
+        images,
+        mcp: !!mcp,
+        reservedSlotTimeoutMs: runtime.reservedSlotTimeoutMs,
+      }),
       constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
     },
   ]);

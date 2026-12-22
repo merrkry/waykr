@@ -118,7 +118,14 @@ export function encodeMessage(message: SessionEvent) {
       const content: AssistantMessage["content"] = [];
       for (const block of message.content) {
         if (block.type === "text") {
-          content.push({ type: "text", text: block.text });
+          // Responses uses textSignature for the visible message ID and phase.
+          // Other APIs can put private reasoning signatures in the same field.
+          const { type, text, textSignature } = block;
+          content.push({
+            type,
+            text,
+            ...(api === "openai-responses" && textSignature !== undefined && { textSignature }),
+          });
         } else if (block.type === "toolCall") {
           const { type, id, name, arguments: args } = block;
           content.push({ type, id, name, arguments: args });

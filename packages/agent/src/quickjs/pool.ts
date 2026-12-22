@@ -320,6 +320,7 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
         }
         return;
       case "reference":
+      case "structured":
       case "complete":
       case "failure":
       case "cancelled":

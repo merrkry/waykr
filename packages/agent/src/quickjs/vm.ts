@@ -60,7 +60,16 @@ export class ExecutionReference {
   constructor(readonly id: number) {}
 }
 
-export type VmValue = Schema.Json | Uint8Array | ExecutionReference;
+// Values with non-JSON members cross the worker boundary as a JSON
+// description and one separate binary buffer. User JSON never carries tags.
+export class StructuredValue {
+  constructor(
+    readonly metadata: string,
+    readonly data: Uint8Array<ArrayBuffer>,
+  ) {}
+}
+
+export type VmValue = Schema.Json | Uint8Array<ArrayBuffer> | ExecutionReference | StructuredValue;
 
 export type VmTurnOutcome =
   | { readonly status: "suspended" }
@@ -108,7 +117,16 @@ function decodeGuestValue(value: JSValueHandle): VmValue {
   if (value.isNumber) {
     return new ExecutionReference(value.toNumber());
   }
-  return value.isArrayBuffer ? new Uint8Array(value.toArrayBuffer()) : parseJson(value.toString());
+  if (value.isArrayBuffer) {
+    return new Uint8Array(value.toArrayBuffer());
+  }
+  if (value.isObject) {
+    return new StructuredValue(
+      value.getProp("metadata").consume((h) => h.toString()),
+      value.getProp("bytes").consume((h) => new Uint8Array(h.toArrayBuffer())),
+    );
+  }
+  return parseJson(value.toString());
 }
 
 // Only the guest owns promise resolvers. The host needs the outstanding

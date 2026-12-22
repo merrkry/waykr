@@ -66,8 +66,8 @@ const composition = Effect.fnUntraced(function* (recursive: boolean) {
   const late = yield* filter;
   assert.deepEqual(yield* runtime.result(late), expected);
   const records = yield* runtime.list();
-  assert.equal(records.filter((r) => r.label === joinCode).length, 1);
-  assert.equal(records.filter((r) => r.label === filterCode).length, 2);
+  assert.equal(records.filter((r) => r.preview === joinCode).length, 1);
+  assert.equal(records.filter((r) => r.preview === filterCode).length, 2);
   assert.equal(queries, 1);
   const rest = yield* runtime.observe(join, { offset: preview.output!.next });
   assert.equal(new TextDecoder().decode(rest.output?.data), "tingdone");
@@ -214,7 +214,7 @@ const scenario = Effect.gen(function* () {
     },
   );
   yield* Deferred.await(ready);
-  const child = (yield* runtime.list()).find((r) => r.label === "return await hold()");
+  const child = (yield* runtime.list()).find((r) => r.preview === "return await hold()");
   assert.ok(child);
   yield* runtime.cancel(parent);
   assert.deepEqual(yield* runtime.result(parent), { status: "cancelled" });

@@ -98,7 +98,7 @@ export function describe(server: string, name: string, catalog: Catalog) {
     status: "ready",
     call: callHint(server, name),
     returns:
-      "McpReply. Use await reply.json() for MCP fields. For image() or stdin use reply.source.content.reader(), then pass part.reference.source directly. Both views read the same call.",
+      "McpReply. Use await reply.json() for MCP fields. For media use reply.source.content.reader(). Return image(part.reference.source) or pass the source to stdin. Both views read the same call.",
     tool,
   });
   if (Buffer.byteLength(encoded) > 1024 * 1024) {

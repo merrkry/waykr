@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { Deferred, Effect, Fiber, Schema, Stream } from "effect";
 import { makeLocalEnvironment } from "#agent/environment.js";
 import { readContent } from "#agent/execution/consumer.js";
-import { makeObserver, newBatch } from "#agent/harness/observe.js";
+import { makeObserver } from "#agent/harness/observe.js";
+import { newBatch } from "#agent/harness/presentation.js";
 import { makeRuntime } from "#agent/runtime.js";
 import { runScenario } from "./setup.js";
 
@@ -44,7 +45,7 @@ const scenario = Effect.gen(function* () {
   ]);
 
   const id = yield* runtime.evaluate({
-    code: 'text("before"); image(file("one.png")); text("after")',
+    code: 'text("before"); displayImage(file("one.png")); text("after")',
   });
   yield* runtime.result(id);
   const output = (yield* runtime.execution(id)).output;
@@ -81,7 +82,7 @@ const scenario = Effect.gen(function* () {
   const source = yield* runtime.evaluate({ code: "return new Uint8Array([0])" });
   yield* runtime.result(source);
   const broken = yield* runtime.evaluate({
-    code: 'image({type:"result", id:input});text("tail")',
+    code: 'displayImage({type:"result", id:input});text("tail")',
     input: source,
   });
   yield* runtime.result(broken);

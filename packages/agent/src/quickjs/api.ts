@@ -22,20 +22,28 @@ declare const history: {
   {
     names: ["apply_patch"],
     requires: "apply_patch",
-    declarations: `declare function apply_patch(patch: string): Promise<string[]>`,
-    details: `Edit UTF-8 files and return one change summary per file. Updates read up to ${maxPatchFileMiB} MiB per file.
+    declarations: `declare function apply_patch(patch: string): Promise<string[]> // one section per path. Edit an existing file with Update File.
+// *** Begin Patch
+// *** Update File: path
+// @@
+//  context
+// -old
+// +new
+// *** End Patch`,
+    details: `Wrap the patch in *** Begin Patch and *** End Patch. Use a space for context, - for removed lines and + for additions. Edit UTF-8 files and return one change summary per file. Updates read up to ${maxPatchFileMiB} MiB per file.
 Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with one or more @@ hunks in file order.
 To rename, put *** Move to: new/path immediately after the Update File line. Add and move destinations must be new.
 If context does not match, read the current file before retrying.`,
   },
   {
-    names: ["api", "list", "execution"],
-    declarations: `declare function api(name?: string): Promise<string>
-// Find and control work. list() gives summaries. execution(id) gives a handle.
+    names: ["api", "list", "execution", "lookup", "label"],
+    declarations: `declare function api(name?: string): Promise<string> // index or details, e.g. api("return")
 declare function list(): Promise<Summary[]>
-declare function execution(id: number): Job | ProcessJob | BashJob`,
+declare function execution(id: number): Job | ProcessJob | BashJob
+declare function lookup(label: string): Promise<Job | ProcessJob | BashJob> // unique until release or eviction`,
     details: `Call api() for an index or pass a name such as "Job.content" for its declaration.
-Find earlier work with return await list(). The list includes the calling script. Use execution(id) to access a job while it is retained.`,
+Find earlier work with return await list(). The list includes the calling script. Use execution(id) to access a job while it is retained.
+Use await lookup("build") to get a handle for a named job. Names are exact, nonblank and at most 256 characters. A queued launch reserves its name. Lookup becomes available after admission. The name stays taken until release or eviction. A handle keeps its original ID even after the name is reused. preview is a short excerpt for display and can repeat.`,
   },
   {
     names: [
@@ -45,11 +53,11 @@ Find earlier work with return await list(). The list includes the calling script
     declarations: `interface Job<T = unknown> {
   id: number
   result(): Promise<T>                 // repeatable, throws on failure or cancellation
-  outcome(): Promise<Outcome<T>>       // waits for a terminal status
-  status(): Promise<Summary>           // immediate, leaves output untouched
+  outcome(): Promise<Outcome<T>>
+  status(): Promise<Summary>
   readonly content: Content
-  cancel(): Promise<null>              // request cancellation
-  release(): Promise<null>             // forget completed work
+  cancel(): Promise<null> // children survive
+  release(): Promise<null>
 }
 
 type Outcome<T> =
@@ -64,14 +72,15 @@ cancel() requests cancellation. Wait for outcome() before release(). Releasing c
     names: [
       "list",
       "Job.status",
-      ...members("Summary", "id label kind streams resultAvailable status"),
+      ...members("Summary", "id parentId label preview kind streams resultAvailable status"),
     ],
     declarations: `type Summary = {
-  id: number, label: string, kind: "quickjs" | "process", resultAvailable: boolean
+  id: number, parentId?: number, label?: string, preview: string, kind: "quickjs" | "process", resultAvailable: boolean
   streams?: "merged" | "separate"
   status: "running" | "succeeded" | "failed" | "cancelled"
 }`,
-    details: `Use await execution(42).status() to inspect one job. Output may remain unread after a job finishes. A process may also close its output before it exits.`,
+    details: `Use await execution(42).status() to inspect one job. Tool output can show a few running children. Find all retained direct children with (await list()).filter(j => j.parentId === 42). The creator's ID stays the same even if its own record expires.
+Output may remain unread after a job finishes. A process may also close its output before it exits.`,
   },
   {
     names: [
@@ -83,17 +92,17 @@ cancel() requests cancellation. Wait for outcome() before release(). Releasing c
       "lossy",
     ],
     declarations: `type Budget = {waitMs?: number, maxBytes?: number}
-interface Content {
-  reader(options?: {cursor?: string | null}): ContentReader
+interface Content<R = {type:"image", source:FileSource | Snapshot | ResultSource}> {
+  reader(options?: {cursor?: string | null}): ContentReader<R>
 }
-interface ContentReader {
+interface ContentReader<R> extends AsyncIterable<ContentChunk<R>> {
   readonly cursor: string | null
-  read(options?: Budget): Promise<ContentChunk>
+  read(options?: Budget): Promise<ContentChunk<R>>
 }
-type ContentChunk = {
-  parts: ({type: "text", text: string, lossy?: true, stream?: "stdout" | "stderr"} | {type: "reference", reference: Json})[]
-  omittedBytes: number  // expired history skipped before these parts
-  eof: boolean          // end of output, independent of job status
+type ContentChunk<R> = {
+  parts: ({type:"text", text:string, lossy?:true, stream?:"stdout" | "stderr"} | {type:"reference", reference:R})[]
+  omittedBytes: number
+  eof: boolean
 }`,
     details: `const r = execution(42).content.reader() starts an independent reader. Each read waits for output or EOF. Use await r.read({waitMs: 0}) to poll. An empty parts array with no gap and eof false means the wait ended without data.
 Save r.cursor and pass it to the same job's content.reader({cursor}) to resume. Reads on one reader run in order. Other readers and the model have their own positions.
@@ -103,100 +112,155 @@ Separate stdout and stderr are decoded independently and tagged by stream. Their
     names: [
       "bash",
       "spawn",
-      "process",
       "quickjs",
-      "write",
-      "close",
+      "process",
+      "connect",
       "exitCode",
       "signal",
-      ...members("Options", "stdin cwd"),
-      ...members("ProcessJob", "stdout stderr"),
-      ...members("BashJob", "output"),
+      ...members("Options", "stdin cwd label"),
+      ...members("ProcessJob", "stdout stderr stdin"),
+      ...members("BashJob", "output stdin"),
     ],
     requires: "execution.spawn",
-    declarations: `// The child script receives input as a local variable. If shadowed, use arguments[0].
-declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
-// Children use normal slots. Return a handle to display output and exit status.
-type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
-declare function bash(command: string, options: Options & {stderr: "separate"}): Promise<ProcessJob>
-declare function bash(command: string, options?: Options): Promise<BashJob>
-declare function spawn(spec: Options & {runtime: "process", executable: string, args?: string[]}): Promise<ProcessJob>
-declare function write(id: number, text: string): Promise<null>
-declare function close(id: number): Promise<null>
-
-interface ProcessJob extends Job<{exitCode: number} | {signal: string}> {
-  stdout: Output
-  stderr: Output
-}
-interface BashJob extends Job<{exitCode: number} | {signal: string}> {
-  output: Output                       // stdout and stderr share a pipe
+    declarations: `// Await launch, then await job.result() for completion. Child scripts receive input.
+declare function spawn(spec: {runtime:"quickjs", code:string, input?:Json, label?:string}): Promise<Job>
+type Options = {label?:string, cwd?:string, stdin?:Data | Source | {type:"interactive"}} // default closed. Data or Source sends input then EOF.
+declare function spawn(spec: Options & {runtime:"process", executable:string, args?:string[]}): Promise<ProcessJob> // always separate stdout and stderr, no stderr option
+declare function bash(command:string, options?:Options): Promise<BashJob>
+declare function bash(command:string, options:Options & {stderr:"separate"}): Promise<ProcessJob>
+declare function connect(command:string | string[], options?:{label?:string, cwd?:string}): Promise<ProcessJob> // interactive stdin, e.g. const p = await connect(["cmd", ...args])
+type Exit = {exitCode:number} | {signal:string}
+interface ProcessJob extends Job<Exit> { stdout:Output, stderr:Output, stdin:Sink }
+interface BashJob extends Job<Exit> { output:Output, stdin:Sink } // merged stdout + stderr`,
+    details: String.raw`Use a command string with Bash or an argument array for direct execution in connect(). Both give separate stdout and stderr. For finite input use bash or spawn. stdin defaults to closed. A string, Uint8Array (up to 1 MiB) or source sends data then EOF. Pass file(path), p.stdout or a snapshot to forward bytes without loading them into JS. An input source can fail after launch. Check await p.outcome().
+Each child uses a normal slot. Launches queue if this session is full and may fail with CapacityExceeded if the host is full. A label must be unique while the job is queued or retained.
+spawn({runtime:"quickjs", code:"return input + 1", input:4}) launches another script. input is a local variable, also available as arguments[0].`,
+  },
+  {
+    names: ["write", "close", "end", "stdin", "Data", ...members("Sink", "write close end")],
+    requires: "write",
+    declarations: `type Data = string | Uint8Array
+interface Sink { // interactive stdin only, up to 65536 bytes per write
+  write(textOrBytes:Data): Promise<null> // UTF-8 text or raw bytes, as is. Include any line endings.
+  end(data?:Data): Promise<null> // final write + EOF
+  close(): Promise<null>         // repeatable EOF
 }`,
-    details: String.raw`bash and spawn queue when this session is full. If other sessions fill the host, a launch can fail with CapacityExceeded.
-spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
-For a process, stdin defaults to closed. A string or Source sends data then EOF. A source can fail after launch. Check await p.outcome() for input errors.
-With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id). Each write accepts up to 65536 UTF-8 bytes and waits for queue space. Only the receiving program can confirm that it processed the data.
-Use bash(command, {stderr:"separate"}) or spawn for separate stdout and stderr. Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
+    details: String.raw`Use const p = await connect(["cat"]) or request stdin:{type:"interactive"} with bash or spawn. await p.stdin.write("hello\n") waits for queue space. Only the receiver can confirm processing. end(data) submits the last chunk and EOF together. end() and close() may be repeated, including after process exit. Further writes fail. Use execution(id).stdin to continue in another script.`,
   },
   {
     names: [
       "file",
       "snapshot",
       "Json",
+      "FileCursor",
       ...members("Source", "text json bytes"),
-      ...members("Readable", "byteReader textReader"),
-      ...members("Output", "type snapshot"),
-      ...members("Reader", "read cursor"),
+      ...members("Readable", "reader byteReader textReader lines jsonLines pipeTo"),
+      ...members("Output", "type snapshot checkpoint"),
       ...members("Snapshot", "type until eof"),
       ...members("FileSource", "type path"),
+      ...members("ResultRef", "type id byteLength"),
+      ...members("ResultSource", "type id byteLength"),
+      "byteSource",
     ],
     requires: "execution.collect",
-    declarations: `// Full reads wait for EOF and fail if data is missing or exceeds 1 MiB.
-interface Source {
+    declarations: `type Json = string | number | boolean | null | Json[] | {[key:string]:Json}
+interface Source { // full reads wait for EOF, up to 1 MiB
   text(): Promise<string>
   json(): Promise<Json>
   bytes(): Promise<Uint8Array>
 }
-interface Readable extends Source {
-  byteReader(options?: {cursor?: number}): Reader<Uint8Array>
-  textReader(options?: {cursor?: number}): Reader<string>  // strict UTF-8
+interface Readable<C = number> extends Source { // each reader starts at byte 0 or a saved cursor
+  reader(options?:{cursor?:C}): RecordReader<C>
+  byteReader(options?:{cursor?:C}): Reader<Uint8Array,C>
+  textReader(options?:{cursor?:C}): Reader<string,C>
+  lines(options?:{cursor?:C}): Lines<string,C> // strips LF or CRLF, unlike readLine()
+  jsonLines(options?:{cursor?:C}): Lines<Json,C>
+  pipeTo(stdin:Sink, options?:{preventClose?:boolean}): Promise<void>
 }
 interface Output extends Readable {
-  readonly type: "output"
-  snapshot(): Promise<Snapshot>  // fixed byte range up to the current end
+  readonly type:"output"
+  snapshot(): Promise<Snapshot>
+  checkpoint(options?:{cursor?:number}): Promise<{text:string, cursor:number, byteLength:number, eof:boolean}>
 }
-interface Reader<T> extends AsyncIterable<T> {
-  readonly cursor: number
-  read(options?: Budget): Promise<{status: "data", data: T} | {status: "pending" | "eof"}>
+interface Snapshot extends Readable { type:"snapshot", until:number, eof:boolean }
+type FileCursor = number | {offset:number, stamp:string}
+type FileSource = Readable<FileCursor> & {type:"file",path:string}
+type ResultRef = {type:"result",id:number,byteLength?:number}
+type ResultSource = Readable & ResultRef
+declare function file(path:string): FileSource
+declare function byteSource(ref:ResultRef): ResultSource`,
+    details: `p.stdout.snapshot() fixes the current byte range without waiting for the process to exit. eof says whether the original stream ended. until may split a UTF-8 character. checkpoint() returns available UTF-8 text and the next complete character boundary. Resume with the returned cursor. Snapshots and cursors do not pin history. Expired bytes raise OutputExpired.
+For a file, keep the full cursor. Its stamp detects replacements and common edits between reads. For a script returning binary data, byteSource({type:"result",id}) reads those bytes in pages.
+lines() strips LF or CRLF. jsonLines() parses each line before advancing. pipeTo(stdin) forwards from byte zero and closes on successful EOF unless preventClose is true.`,
+  },
+  {
+    names: [
+      "Chunk",
+      "Wait",
+      "TimeoutError",
+      ...members("RecordReader", "readLine readUntil readExactly readText readBytes cursor"),
+      ...members("Reader", "read cursor"),
+      ...members("Lines", "next cursor"),
+    ],
+    requires: "execution.read",
+    declarations: `type Wait = {waitMs?:number}
+type Chunk<T> = {status:"data", data:T} | {status:"pending" | "eof"}
+// Reuse one reader across frames, e.g. const r = p.stdout.reader()
+interface RecordReader<C = number> {
+  readonly cursor:C // record timeouts throw TimeoutError and preserve the cursor
+  readLine(options?:Wait): Promise<string | null> // keeps LF if present, null at EOF
+  readUntil(delimiter:string, options?:Wait): Promise<string | null> // UTF-8 including delimiter. Use text.slice(0, -delimiter.length) for the body.
+  readUntil(delimiter:Uint8Array, options?:Wait): Promise<Uint8Array | null> // raw bytes, e.g. readUntil(Uint8Array.of(10))
+  readExactly(length:number, options?:Wait): Promise<Uint8Array>
+  readText(options?:Budget): Promise<Chunk<string>>
+  readBytes(options?:Budget): Promise<Chunk<Uint8Array>>
 }
-interface Snapshot extends Readable {
-  readonly type: "snapshot"
-  readonly until: number  // exclusive byte offset, possibly inside a UTF-8 character
-  readonly eof: boolean  // original stream was closed at capture
+interface Reader<T,C = number> extends RecordReader<C>, AsyncIterable<T> {
+  read(options?:Budget): Promise<Chunk<T>>
 }
-type FileSource = Source & {type: "file", path: string}
-declare function file(path: string): FileSource
-type Json = string | number | boolean | null | Json[] | {[key: string]: Json}`,
-    details: `Use await file("config.json").json() or await p.stdout.text() for complete data. Use await (await p.stdout.snapshot()).text() for data so far. Snapshots keep all bytes. Text reads omit an incomplete trailing character only when captured before EOF. A snapshot does not prevent history expiry.
-Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact bytes. Each reader starts at byte 0. Text waits for a complete character and throws on invalid UTF-8. Increase maxBytes if the first character cannot fit. await r.read() waits for data or EOF. Pass {waitMs: 0} to get pending immediately if no data is ready. Reuse the reader for repeated reads. To continue from a snapshot, read it to EOF with const r = snapshot.textReader() and resume with p.stdout.textReader({cursor: r.cursor}). Using snapshot.until instead can skip part of a character. Only data advances the byte cursor. Reads on one reader run in order. Expired bytes raise OutputExpired.`,
+type Lines<T,C> = AsyncIterableIterator<T> & {readonly cursor:C}`,
+    details: `const r = p.stdout.reader()
+const header = JSON.parse(await r.readLine())
+const frame = await r.readExactly(header.bytes)
+
+Each reader starts at byte zero or a saved cursor. Reads on one reader run in order. Only successful reads advance past consumed bytes. Each read is limited to 1 MiB. readUntil includes the delimiter. Pass bytes to read binary records without decoding. At EOF, readLine and readUntil return a final unterminated record once, then null. A snapshot of a live stream leaves incomplete records unread.
+readLine, readUntil and readExactly throw TimeoutError on timeout. Short exact reads throw Unexpected EOF. Invalid UTF-8, timeouts and short reads preserve the cursor and buffered data. Use the built-in waitMs to avoid leaving an abandoned read pending.
+Chunk reads default to 65536 bytes. They return pending on timeout. Use waitMs:0 to poll. Text waits for a complete UTF-8 character. Increase maxBytes if it cannot fit. textReader() and byteReader() also support for await.`,
   },
   {
     names: ["byteSource"],
     requires: "execution.read",
     lookupOnly: true,
-    declarations: `declare function byteSource(ref: {type: "file", path: string} | {type: "result", id: number}): Source
-declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "output"}): Output
-declare function byteSource(ref: {type: "snapshot", id: number, stream: "stdout" | "stderr" | "output", until: number, eof: boolean}): Snapshot`,
+    declarations: `declare function byteSource(ref:{type:"file",path:string}): FileSource
+declare function byteSource(ref:{type:"output",id:number,stream:"stdout" | "stderr" | "output"}): Output
+declare function byteSource(ref:{type:"snapshot",id:number,stream:"stdout" | "stderr" | "output",until:number,eof:boolean}): Snapshot`,
     details:
-      "byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a script returning bytes. For a process use its output streams.",
+      "Use byteSource to restore a descriptor passed as JSON input. A returned source retains its methods through job.result().",
   },
   {
-    names: ["text", "image", "notify"],
-    declarations: `// Show output without changing the script's return value.
-declare function text(value: Json): void
-declare function image(source: FileSource | Snapshot): void  // image(file("plot.png"))
-declare function notify(message: string): void               // note for the next inference`,
-    details: `text(value) emits a string or JSON. image(await p.stdout.snapshot()) displays image bytes from a process. If images exceed the batch budget, use continueWith to read the remaining output. notify("ready") can end an observation early while the script keeps running. Queued notices share 32 KiB per request. Excess notices are counted as dropped.`,
+    names: ["image", "ImageInput", "notify"],
+    declarations: `type ImageInput = FileSource | Snapshot | ResultRef | Uint8Array | ArrayBuffer | SharedArrayBuffer | ArrayBufferView
+declare function image(source:ImageInput): {readonly source:FileSource | Snapshot | ResultSource | Uint8Array} // return {caption, plot:image(file(path))}
+declare function notify(message:string): void // wake the model while work continues`,
+    details: `image() marks a PNG, JPEG, GIF or WebP for display in a return value. Use image(await p.stdout.snapshot()) for process bytes. Returned references keep their original lifetime. Inline bytes travel with the result. A text-only model receives a description. Images share a 4 MiB batch allowance and a context limit. Resume deferred images with continueWith.
+notify("ready") can end an observation early. Queued notifications share 32 KiB per request. Excess notifications are counted as dropped.`,
   },
+  {
+    names: ["text", "displayImage"],
+    lookupOnly: true,
+    declarations: `declare function text(value:Json): void
+declare function displayImage(source:FileSource | Snapshot | ResultSource): void`,
+    details:
+      "Emit progress before the script finishes. Use return to publish a reusable value. To return pictures inside an object or array, wrap each one with image().",
+  },
+  {
+    names: ["return"],
+    lookupOnly: true,
+    declarations: `return {rows, job, plot:image(file("plot.png"))}`,
+    details: `Return JSON, binary views, jobs, sources, readers, stdin, MCP replies, images, BigInt, special numbers, dates, maps, sets, regular expressions, errors, URLs, URLSearchParams and headers. Shared objects and cycles survive job.result(). A view publishes only its visible bytes. Complete views share a buffer in the copy. Idle readers resume from their consumed cursor. History can expire. Await pending I/O and nested promises. Functions, symbols and weak collections have no portable value. Returning nothing publishes null.
+A returned job by itself displays its output and status. Nested jobs keep their handles. A large result may appear as a preview. Use await execution(id).result() to work with the complete value while retained. The supervisor also limits stored results.`,
+  },
+
   {
     names: members("mcpCatalog", "servers tools search describe"),
     requires: "mcpCatalog.servers",
@@ -216,6 +280,7 @@ declare function notify(message: string): void               // note for the nex
     names: [
       ...members("McpReply", "json source isError"),
       ...members("CallToolResult", "content structuredContent isError _meta"),
+      "McpReference",
       ...members("ReplySource", "type id attachment content"),
       ...members("ReplyRef", "type id attachment"),
       ...members("Attachment", "type id attachment part"),
@@ -234,16 +299,12 @@ export const declarations = topics
   .flatMap((topic) => (topic.lookupOnly ? [] : [topic.declarations]))
   .join("\n\n");
 
-export const discoveryGuide = `## MCP tool discovery
-
-${catalogGuide} Use api("mcpCatalog") for result fields, paging and refresh options.
-
-${callGuide}`;
-
 const parents = new Map([
   ["processjob", "job"],
   ["bashjob", "job"],
-  ["filesource", "source"],
+  ["filesource", "readable"],
+  ["resultsource", "readable"],
+  ["reader", "recordreader"],
   ["readable", "source"],
   ["output", "readable"],
   ["snapshot", "readable"],

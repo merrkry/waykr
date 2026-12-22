@@ -3,7 +3,7 @@ import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { asInputError, invalid } from "./input.js";
 import { makeSupervisor, OutputExpired } from "./execution/supervisor.js";
-import type { Limits } from "./execution/supervisor.js";
+import type { Limits, Origin } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
 import type { Environment } from "./environment.js";
 import type { Registry } from "./mcp/registry.js";
@@ -37,13 +37,20 @@ const makeHost = Effect.fnUntraced(function* (
   );
   const spawn = Effect.fnUntraced(function* (
     command: Command,
-    label: string = command.executable,
-    parent?: number,
+    {
+      preview = command.executable,
+      parentId,
+      label,
+    }: {
+      preview?: string;
+      parentId?: number | undefined;
+      label?: string | undefined;
+    } = {},
   ) {
     return yield* supervisor.start(
-      label,
+      preview,
       yield* environment.prepareProcess(command),
-      parent === undefined ? "normal" : { parent },
+      parentId === undefined ? { label } : { parentId, label },
     );
   });
   const output = Effect.fnUntraced(function* (ref: OutputSource) {
@@ -70,23 +77,34 @@ const makeHost = Effect.fnUntraced(function* (
     return { log, until, start, eof };
   });
 
+  const resultSource = Effect.fnUntraced(function* (id: number, caller?: number) {
+    const source = yield* supervisor.execution(id);
+    if (source.kind === "process") {
+      const stream = source.output.stderr ? "stdout or stderr" : "output";
+      return yield* invalid(`Process ${id} returns an exit status. Read its ${stream} for bytes.`);
+    }
+    const result = yield* supervisor.storedResult(id, caller);
+    if (result.status !== "succeeded" || !result.binary) {
+      return yield* invalid("Expected a byte result");
+    }
+    return result.binary;
+  });
+
   const source = Effect.fnUntraced(function* (ref: ByteSource, caller?: number) {
     if (ref.type === "file") {
       return environment.readFile(ref.path);
     }
     if (ref.type === "result") {
-      const source = yield* supervisor.execution(ref.id);
-      if (source.kind === "process") {
-        const stream = source.output.stderr ? "stdout or stderr" : "output";
-        return yield* invalid(
-          `Process ${ref.id} returns an exit status. Read its ${stream} for bytes.`,
-        );
-      }
-      const result = yield* supervisor.result(ref.id, caller);
-      if (result.status !== "succeeded" || result.value.type !== "bytes") {
-        return yield* invalid("Expected a byte result");
-      }
-      return Stream.make(result.value.value);
+      const result = yield* resultSource(ref.id, caller);
+      return Stream.unfold(0, (offset) =>
+        Effect.sync(() => {
+          if (offset >= result.size) {
+            return undefined;
+          }
+          const data = result.read(offset, 65_536);
+          return [data, offset + data.length] as const;
+        }),
+      );
     }
     if (ref.type === "reply" || ref.type === "attachment") {
       // Check the reference before launch. A queued process may start after
@@ -111,7 +129,7 @@ const makeHost = Effect.fnUntraced(function* (
     return log.stream(ref.type === "snapshot" ? ref.until : undefined);
   });
 
-  return { ...supervisor, spawn, output, source };
+  return { ...supervisor, spawn, output, source, resultSource, pageFile: environment.pageFile };
 });
 
 export type Host = Effect.Success<ReturnType<typeof makeHost>>;
@@ -140,12 +158,15 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
   function evaluate(
-    { useReservedSlot, ...program }: Program & { useReservedSlot?: boolean },
+    { useReservedSlot, ...program }: Program & { label?: string; useReservedSlot?: boolean },
     extra?: Bindings,
     toolCallId?: string,
   ) {
     const { memoryLimit } = program;
-    function start(child: Program, parent?: number): Effect.Effect<number, Error> {
+    function start(
+      { label, ...child }: Program & { label?: string },
+      origin: Origin,
+    ): Effect.Effect<number, Error> {
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
       const bind = (id: number) => {
         const tools = processTools(host, id);
@@ -157,20 +178,15 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
           ),
           ...(mcp && { "mcp.call": mcpBinding(mcp, host, id) }),
           ...processBindings(tools),
-          ...executionBindings(host, id, (spec) => start(spec, id), tools.spawn),
+          ...executionBindings(host, id, (spec) => start(spec, { parentId: id }), tools.spawn),
         });
       };
-      // Only the top-level script can take the reserved slot. Its children
-      // queue for normal capacity and run independently once admitted.
-      const slot = parent === undefined && useReservedSlot ? "reserved" : "normal";
-      return host.start(
-        child.code,
-        quickjs(pool, vm, bind, notify, slot),
-        parent === undefined ? slot : { parent },
-        parent === undefined ? toolCallId : undefined,
-      );
+      return host.start(child.code, quickjs(pool, vm, bind, notify, origin.slot), {
+        ...origin,
+        label,
+      });
     }
-    return start(program);
+    return start(program, { slot: useReservedSlot ? "reserved" : "normal", toolCallId });
   }
 
   return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate };

@@ -191,6 +191,21 @@ if pid:
   yield* sh.close(slow.id);
   assert.equal(yield* mergedText(slow.id), lines.join(""));
 
+  // The final write is already blocked when another script tries to write
+  // and a third closes the pipe. Nothing can slip in between it and EOF.
+  const ending = yield* paused();
+  const finish = yield* Effect.forkChild(sh.write(ending.id, "end", true), {
+    startImmediately: true,
+  });
+  const late = yield* Effect.forkChild(sh.write(ending.id, "late"), { startImmediately: true });
+  const closing = yield* Effect.forkChild(sh.close(ending.id), { startImmediately: true });
+  assert.equal(finish.pollUnsafe(), undefined);
+  yield* Deferred.succeed(ending.resume, undefined);
+  yield* Fiber.join(finish);
+  yield* Fiber.join(closing);
+  assert.match(String(yield* Effect.flip(Fiber.join(late))), /closed/);
+  assert.match(yield* mergedText(ending.id), /^(?:[0-9]+\n)+end$/);
+
   const stopped = yield* paused();
   yield* runtime.cancel(stopped.id);
   assert.equal((yield* runtime.result(stopped.id)).status, "cancelled");

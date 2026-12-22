@@ -9,7 +9,8 @@ import {
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { Effect, FileSystem, Schema, Stream } from "effect";
 import { AttachmentSource } from "#agent/execution/source.js";
-import { makeObserver, newBatch } from "#agent/harness/observe.js";
+import { makeObserver } from "#agent/harness/observe.js";
+import { newBatch } from "#agent/harness/presentation.js";
 import { runScenario, testHarness } from "./setup.js";
 
 const png =
@@ -44,7 +45,7 @@ const scenario = Effect.gen(function* () {
   const run = Effect.fnUntraced(function* (code: string, input: Schema.Json = null) {
     const result = yield* runtime.result(yield* runtime.evaluate({ code, input }));
     assert.equal(result.status, "succeeded", JSON.stringify(result));
-    assert.equal(result.value.type, "json");
+    assert.ok(result.value.type === "json" || result.value.type === "structured");
     return result.value.value;
   });
   let observed: Array<ToolResultMessage> = [];
@@ -60,7 +61,7 @@ const scenario = Effect.gen(function* () {
    const picture=parts[0].reference.source
    const p=await bash("wc -c",{stdin:picture})
    text("before")
-   image(picture)
+   displayImage(picture)
    text("after")
    return {reply,cursor,picture,size:Number(await p.output.text())}
  `;
@@ -76,13 +77,20 @@ const scenario = Effect.gen(function* () {
   assert.ok(owner);
   const saved = yield* runtime.result(owner.id);
   assert.equal(saved.status, "succeeded", JSON.stringify(saved));
-  assert.equal(saved.value.type, "json");
+  assert.equal(saved.value.type, "structured");
   const data = saved.value.value;
   assert.ok(data && typeof data === "object" && "size" in data);
   assert.equal(data.size, Buffer.from(png, "base64").length);
   assert.equal(yield* calls, 1);
   assert.equal(observed.length, 1);
   const shown = observed[0]!.content;
+  const updates = shown.flatMap((p) => (p.type === "text" ? [p.text] : []));
+  assert.equal(updates.filter((body) => body.includes('"mcpReplies"')).length, 1);
+  const update = updates.find((body) => body.includes('"mcpReplies"'))!;
+  assert.partialDeepStrictEqual(JSON.parse(update), {
+    id: owner.id,
+    mcpReplies: [{ type: "reply", id: owner.id, attachment: 1 }],
+  });
   assert.deepEqual(
     shown.filter((p) => p.type === "image"),
     [{ type: "image", mimeType: "image/png", data: png }],
@@ -119,19 +127,18 @@ const scenario = Effect.gen(function* () {
   const second = yield* run(
     `
    const saved=await execution(input).result()
-   const reply=byteSource(saved.reply.source)
+   const reply=saved.reply.source
    const {parts,eof}=await reply.content.reader({cursor:saved.cursor}).read()
-   const first=byteSource(saved.picture)
+   const first=saved.picture
    const other=parts[2].reference.source
    const [a,b]=await Promise.all([first.byteReader().read({maxBytes:4}), first.byteReader().read({maxBytes:4})])
    a.data[0]=0
-   image(other)
-   const raw=await reply.json()
+   const raw=await saved.reply.json()
    return [saved.reply.isError, raw.content[0].text,raw.content[1].data,raw.structuredContent,raw._meta,eof,
      parts.map(p=>p.type==="text"?p.text:p.reference.type),
      [...b.data],(await first.bytes())[0], [...await parts[3].reference.source.bytes()],
      await parts[4].reference.source.text(),[...await parts[5].reference.source.bytes()],parts[6].reference.uri,
-     "source" in parts[6].reference]
+     "source" in parts[6].reference, image(other)]
  `,
     owner.id,
   );
@@ -150,6 +157,7 @@ const scenario = Effect.gen(function* () {
     [0, 255],
     "https://example.invalid/details",
     false,
+    { type: "image", image: 0 },
   ]);
   const child = (yield* runtime.list()).at(-1)!;
   const observe = makeObserver(runtime, true);
@@ -168,6 +176,15 @@ const scenario = Effect.gen(function* () {
   // must not pin any of the attachment past release.
   const pending = yield* runtime.source(Schema.decodeUnknownSync(AttachmentSource)(data.picture));
   yield* runtime.release(owner.id);
+  // A returned attachment references its owner. It does not duplicate the
+  // bytes or reissue the MCP request when another observer asks for it.
+  const expired = yield* makeObserver(runtime, true)(
+    child.id,
+    performance.now() + 2000,
+    newBatch(128_000, 20_000),
+  );
+  assert.match(JSON.stringify(expired.content), /imageError.*ExecutionExpired/);
+  assert.ok(expired.content.every((part) => part.type === "text"));
   assert.match(String(yield* Effect.flip(Stream.runCollect(pending))), /ExecutionExpired/);
   const consumer = yield* runtime.spawn({ executable: "wc", args: ["-c"], stdin: pending });
   const outcome = yield* runtime.result(consumer);

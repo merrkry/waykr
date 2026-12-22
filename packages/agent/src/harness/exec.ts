@@ -1,9 +1,11 @@
 import type { ToolCall } from "@earendil-works/pi-ai";
 import { Schema } from "effect";
+import { Label } from "../input.js";
 
 export const maxWaitMs = 30 * 60 * 1000;
 
 const options = Schema.Struct({
+  label: Schema.optionalKey(Label.annotate({ description: "Unique task name for lookup(label)." })),
   waitMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxWaitMs })).annotate({
       description: "Maximum observation time in ms, default 1000. Waiting never cancels work.",
@@ -45,7 +47,7 @@ export function parseExecSource(code: string): typeof parameters.Type {
   try {
     return { code, ...pragma(match[1]) };
   } catch (error) {
-    throw new Error(`Invalid @exec options (waitMs, useReservedSlot): ${String(error)}`, {
+    throw new Error(`Invalid @exec options (label, waitMs, useReservedSlot): ${String(error)}`, {
       cause: error,
     });
   }

@@ -3,7 +3,7 @@ import type { MessagePort } from "node:worker_threads";
 import { parseJson } from "../json.js";
 import { notificationBytes, releaseCredit, reserveCredit } from "./protocol.js";
 import type { HostCommand, WorkerBootstrap, WorkerMessage } from "./protocol.js";
-import { ExecutionReference, openVm } from "./vm.js";
+import { ExecutionReference, StructuredValue, openVm } from "./vm.js";
 import type { VmHost, VmSession } from "./vm.js";
 
 async function run(port: MessagePort, { wasm, slots }: WorkerBootstrap) {
@@ -116,8 +116,16 @@ async function run(port: MessagePort, { wasm, slots }: WorkerBootstrap) {
       // oxlint-disable-next-line @nkzw/no-instanceof -- A guest JSON object with an id is not a handle.
       if (outcome.value instanceof ExecutionReference) {
         post({ type: "reference", turnId, id: outcome.value.id });
+        // oxlint-disable-next-line @nkzw/no-instanceof -- Only the VM decoder creates the out-of-band envelope.
+      } else if (outcome.value instanceof StructuredValue) {
+        const { metadata, data } = outcome.value;
+        post({ type: "structured", turnId, metadata, data }, [data.buffer]);
       } else {
-        post({ type: "complete", turnId, value: outcome.value });
+        const { value } = outcome;
+        post(
+          { type: "complete", turnId, value },
+          ArrayBuffer.isView(value) ? [value.buffer] : undefined,
+        );
       }
     } catch (error) {
       dropSession();

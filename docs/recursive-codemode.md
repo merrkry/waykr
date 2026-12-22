@@ -33,9 +33,13 @@ The filter gets its own ID. A third program can use that ID to count the remaini
 
 An **execution** is a computation with a stable identity within the [agent's supervisor](adr/0004-give-each-agent-its-own-supervisor.md). The supervisor manages its lifetime across turns. The execution backend determines what runs and how it runs.
 
-**Start an execution** once. The supervisor assigns it an ID and asks the chosen backend to run it.
+**Start an execution** once. The supervisor assigns it an ID and asks the chosen backend to run it. A program can give a child a label so the agent can find it before the parent returns. The supervisor reserves the label while the launch is queued and keeps it until the execution record is released or evicted. Looking up the label gives a handle to that particular ID.
 
 **Observe an execution** as often as needed. Each observation limits how long to wait and how much output to read. The harness can stop observing at any time while the execution continues.
+
+Each child records the ID of the execution that started it. A script can find the direct children of execution 42 with `(await list()).filter(job => job.parentId === 42)`. Reading a result or passing a handle to another script leaves that relationship intact. A child keeps its creator's ID even after the creator's record expires.
+
+When space permits, the harness shows a sample of running children and references to retained MCP replies alongside a script's output. A later script can act on a process or read a reply even if the first script has yet to return.
 
 **Control an execution** through the operations its backend supports. The harness can supply input, route output to another execution or request cancellation.
 
@@ -45,8 +49,10 @@ In the example, the harness can stop observing execution 42 to handle the new re
 
 ## What an execution exposes
 
-While an execution runs, **input** and **output** carry data. **Control signals** can change how the execution proceeds or ask it to stop.
+While an execution runs, **input** and **output** carry data. Each reader has its own cursor. A program can read a text header, consume the declared number of binary bytes and read the next header with the same reader. A timeout, decoding error or short exact read leaves the cursor in place. A saved cursor does not keep old output from expiring.
 
-A completed execution can deliver a **result** that other executions can reuse, even if it failed. Limiting the output shown during observation leaves the result intact.
+**Control signals** can change how the execution proceeds or ask it to stop. A program can send a final input chunk and close the pipe in one operation. Only the receiver can confirm that it processed the data.
+
+A completed execution can deliver a **result** that other executions can reuse, even if it failed. Results can include structured data, binary values, images and handles to other executions. Parallel observations share a budget for text and images sent to the model. A later program can read the full stored result while it is retained. A reference to a file or another execution still depends on that source being available.
 
 An execution can also have **external side effects**. If it writes a report and returns the path, the path is the result. The file belongs to the outside world and can change independently.

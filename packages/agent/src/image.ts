@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import { invalid } from "./input.js";
 import { ExecutionRunning } from "./execution/supervisor.js";
 import { collectBytes } from "./execution/io.js";
@@ -11,8 +11,11 @@ const Image = Schema.Struct({ type: Schema.Literal("image"), source: ImageSource
 
 export const renderImage = Effect.fnUntraced(function* (
   runtime: Runtime,
-  reference: Schema.JsonObject,
+  reference: Schema.JsonObject | Uint8Array,
 ) {
+  if (Predicate.isUint8Array(reference)) {
+    return yield* validateImage(reference);
+  }
   const { source } = yield* Schema.decodeUnknownEffect(Image)(reference);
   if (source.type === "result") {
     const state = yield* runtime.status(source.id);
@@ -21,6 +24,13 @@ export const renderImage = Effect.fnUntraced(function* (
     }
   }
   const data = yield* collectBytes(yield* runtime.source(source), maxImageBytes, "Image");
+  return yield* validateImage(data);
+});
+
+const validateImage = Effect.fnUntraced(function* (data: Uint8Array) {
+  if (data.byteLength > maxImageBytes) {
+    return yield* invalid("Image exceeds 4 MiB");
+  }
   const mimeType = imageMimeType(data);
   if (!mimeType) {
     return yield* invalid("Expected PNG, JPEG, GIF or WebP");

@@ -18,7 +18,7 @@ const scenario = Effect.gen(function* () {
     },
   });
   const reserve = (code: string) => host.evaluate({ code, useReservedSlot: true });
-  const blocker = yield* host.evaluate({ code: "while(true){}" });
+  yield* host.evaluate({ code: "while(true){}", label: "blocker" });
   const parent = yield* host.evaluate({
     code: `
     notify("starting")
@@ -48,7 +48,7 @@ const scenario = Effect.gen(function* () {
     status: "succeeded",
     value: json([3, true, true, true]),
   });
-  const cancel = yield* reserve(`await execution(${blocker}).cancel()`);
+  const cancel = yield* reserve(`await (await lookup("blocker")).cancel()`);
   yield* host.result(cancel);
   assert.deepEqual(yield* host.result(parent), { status: "succeeded", value: json("42") });
 
@@ -77,8 +77,8 @@ const scenario = Effect.gen(function* () {
     text("waiting")
     const chunk = await next
     const snapshot = await p.stdout.snapshot()
-    await write(p.id, "6")
-    await close(p.id)
+    await p.stdin.write("6")
+    await p.stdin.close()
     return [poll, chunk, [...await snapshot.bytes()], await p.stdout.json(),
       await p.stderr.text(), [...await byteSource({type:"result", id:${bytes}}).bytes()]]
   `);
@@ -108,6 +108,7 @@ const scenario = Effect.gen(function* () {
   });
   const replacement = (yield* runtime.list()).find((job) => job.status === "running");
   assert.equal(replacement?.kind, "process");
+  assert.equal(replacement.parentId, replace);
   assert.deepEqual((yield* runtime.content(replace, 0)).parts, [
     { type: "text", text: String(replacement.id) },
   ]);

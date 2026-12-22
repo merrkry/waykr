@@ -51,8 +51,8 @@ const scenario = Effect.gen(function* () {
     yield* run(
       `
     const p = execution(input)
-    await write(p.id, "continued")
-    await close(p.id)
+    await p.stdin.write("continued")
+    await p.stdin.close()
     const exit = await p.result()
     const q = await spawn({runtime:"process", executable:"cat", stdin:p.stdout})
     await q.result()

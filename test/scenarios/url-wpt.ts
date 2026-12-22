@@ -39,7 +39,7 @@ await runScenario(
           for (const t of tests) {
             if (t.status !== t.PASS) failed[t.name] = t.status === t.FAIL ? t.message : t.status
           }
-          resolve({ count: tests.length, skipped, status: status.status, message: status.message, failed })
+          resolve({ count: tests.length, skipped, status: status.status, message: status.message, failed: {...failed} })
         }))
         {
           // The guest has no FormData, Request or Response.

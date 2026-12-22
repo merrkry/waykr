@@ -3,7 +3,7 @@ import { ImageSource } from "../execution/source.js";
 import type { Output } from "../execution/consumer.js";
 import { asInputError } from "../input.js";
 import type { History } from "../execution/history.js";
-import { bytes, json } from "../execution/result.js";
+import { bytes, json, structured } from "../execution/result.js";
 import type { Prepare } from "../execution/supervisor.js";
 import type { ExecutionHandle, ExecutionMessage, QuickJSPool } from "./pool.js";
 import type { PoolPriority } from "./scheduler.js";
@@ -142,6 +142,11 @@ const runProgram = Effect.fnUntraced(function* (
         break;
       case "reference":
         return { type: "execution" as const, value: message.id };
+      case "structured":
+        return yield* Effect.try({
+          try: () => structured(message.metadata, message.data),
+          catch: asInputError,
+        });
       case "complete":
         return Predicate.isUint8Array(message.value) ? bytes(message.value) : json(message.value);
       case "failure": {

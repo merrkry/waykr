@@ -2,18 +2,21 @@ import { Effect, Schema } from "effect";
 import { collectBytes, decodeText } from "../execution/io.js";
 import type { Position } from "../execution/consumer.js";
 import { ByteSource } from "../execution/source.js";
-import { invalid } from "../input.js";
+import { invalid, Label } from "../input.js";
 import type { Host } from "../runtime.js";
 import { ResultRead, WithBytes, binding, inlineBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
 import type { Program } from "./vm.js";
 
+export const InlineBytes = Schema.Struct({ type: Schema.Literal("inline"), base64: Schema.String });
 const ProcessOptions = Schema.Struct({
+  label: Schema.optionalKey(Label),
   cwd: Schema.optionalKey(Schema.String),
   stdin: Schema.optionalKey(
     Schema.Union([
       Schema.String,
       ByteSource,
+      InlineBytes,
       Schema.Struct({ type: Schema.Literal("interactive") }),
     ]),
   ),
@@ -31,6 +34,7 @@ const Process = Schema.Struct({
 export type ProcessSpec = typeof Process.Type;
 
 const QuickJS = Schema.Struct({
+  label: Schema.optionalKey(Label),
   runtime: Schema.Literal("quickjs"),
   code: Schema.String,
   input: Schema.optionalKey(Schema.Json),
@@ -58,14 +62,12 @@ const decodePosition = Schema.decodeUnknownOption(
 export function executionBindings(
   host: Host,
   caller: number,
-  start: (program: Program) => Effect.Effect<number, Error>,
+  start: (program: Program & { label?: string }) => Effect.Effect<number, Error>,
   spawnProcess: (spec: ProcessSpec) => Effect.Effect<number, Error>,
 ): Bindings {
   return {
     "execution.spawn": binding(Schema.Tuple([Spawn]), ([spec]) =>
-      spec.runtime === "process"
-        ? spawnProcess(spec)
-        : start({ code: spec.code, input: spec.input ?? null }),
+      spec.runtime === "process" ? spawnProcess(spec) : start(spec),
     ),
     "execution.collect": binding(
       Schema.Tuple([ByteSource, Schema.Literals(["bytes", "text"])]),
@@ -97,12 +99,17 @@ export function executionBindings(
             if (payload.type === "execution") {
               return { ...metadata, executionId: payload.value };
             }
+            if (payload.type === "structured") {
+              const { value, tags, images, data } = payload;
+              return new WithBytes({ ...metadata, structured: { value, tags, images } }, data);
+            }
             return payload.type === "bytes"
               ? new WithBytes(metadata, payload.value)
               : { ...metadata, data: payload.value };
           }),
       ),
     ),
+    "execution.lookup": binding(Schema.Tuple([Label]), ([label]) => host.lookupLabel(label)),
     "execution.status": binding(IdArgs, ([id]) => host.status(id)),
     "execution.content": binding(
       Schema.Tuple([Schema.Natural, Schema.NullOr(Schema.Natural), Cursor, ReadOptions]),
