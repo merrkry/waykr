@@ -114,7 +114,7 @@ Separate stdout and stderr are decoded independently and tagged by stream. Their
       ...members("BashJob", "output"),
     ],
     requires: "execution.spawn",
-    declarations: `// The child script receives input as a local variable.
+    declarations: `// The child script receives input as a local variable. If shadowed, use arguments[0].
 declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
 // Both wait for normal capacity. Return a handle to display output and exit status.
 type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}

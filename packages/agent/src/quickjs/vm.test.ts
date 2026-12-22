@@ -401,6 +401,33 @@ it("preserves the guest exception type", async () => {
   });
 });
 
+it.each([
+  ["var input; return input.n", 11],
+  [
+    "const input = 5; return [input, arguments[0].n, typeof globalThis.input]",
+    [5, 11, "undefined"],
+  ],
+  ['"use strict"; let input = 9; return [input, this === undefined]', [9, true]],
+  ["const {n:input} = arguments[0]; return (() => input)()", 11],
+  ["class input {} return input.name", "input"],
+] as const)("keeps input local in %s", async (code, expected) => {
+  await expect(runVm(wasm, { code, input: { n: 11 } }, noCalls())).resolves.toEqual(expected);
+});
+
+it("reports duplicate locals and never retries a script that has started", async () => {
+  await expect(
+    runVm(wasm, { code: "let input; const input = 1" }, noCalls()),
+  ).rejects.toMatchObject({ name: "SyntaxError" });
+  const output: Array<string> = [];
+  for (const prefix of ["", "const input = 1;"]) {
+    const code = prefix + 'text("once"); throw new SyntaxError("guest")';
+    await expect(
+      runVm(wasm, { code }, { ...noCalls(), output: (s) => output.push(s) }),
+    ).rejects.toMatchObject({ name: "SyntaxError", message: "guest" });
+  }
+  expect(output).toEqual(["once", "once"]);
+});
+
 it("limits unresolved calls before dispatching more work", async () => {
   let dispatched = 0;
   const host = {

@@ -239,7 +239,16 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
   }
   const AsyncFunction = (async () => {}).constructor
   const main = (async () => {
-    const value = await new AsyncFunction("input", code)(parse(input))
+    let body
+    try {
+      body = new AsyncFunction("input", code)
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error
+      // A lexical declaration can shadow input. Omit the parameter name
+      // while keeping arguments[0] and the script's directive prologue.
+      body = new AsyncFunction(code)
+    }
+    const value = await body(parse(input))
     if (handles.has(value)) return value.id
     if (value instanceof NativeUint8Array) return value.slice().buffer
     return value === undefined ? "null" : encode(value)
