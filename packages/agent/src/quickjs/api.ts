@@ -132,7 +132,8 @@ interface BashJob extends Job<{exitCode: number} | {signal: string}> {
   output: Output                       // stdout and stderr share a pipe
 }`,
     details: String.raw`spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
-For a process, stdin defaults to closed. A string or Source sends data then EOF. With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id).
+For a process, stdin defaults to closed. A string or Source sends data then EOF. A source can fail after launch. Check await p.outcome() for input errors.
+With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id). Each write accepts up to 65536 UTF-8 bytes and waits for queue space. Only the receiving program can confirm that it processed the data.
 Use bash(command, {stderr:"separate"}) or spawn for separate stdout and stderr. Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
   },
   {

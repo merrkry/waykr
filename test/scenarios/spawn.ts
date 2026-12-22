@@ -69,6 +69,19 @@ const scenario = Effect.gen(function* () {
     ["SchemaError", 0],
   );
 
+  // Resolving a source can fail after the process has started.
+  assert.deepEqual(
+    yield* run(
+      `
+      const p = await spawn({runtime:"process", executable:"cat", stdin:file(input)})
+      const {status, error} = await p.outcome()
+      return [status, error.name, error.message.includes(input)]
+    `,
+      dir + "/absent",
+    ),
+    ["failed", "PlatformError", true],
+  );
+
   const release = yield* Deferred.make<void>();
   const producer = yield* runtime.evaluate(
     { code: "await hold(); return new Uint8Array([0,255,42])" },

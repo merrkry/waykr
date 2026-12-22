@@ -7,8 +7,8 @@ export type ByteStream = Stream.Stream<Uint8Array, PlatformError.PlatformError>;
 export type ByteReader = Pick<History, "info" | "read" | "readPage" | "waitFor" | "stream">;
 
 export interface ByteWriter {
-  write(bytes: Uint8Array): void;
-  close(): void;
+  write(bytes: Uint8Array): Effect.Effect<void, PlatformError.PlatformError>;
+  readonly close: Effect.Effect<void, PlatformError.PlatformError>;
 }
 
 export function collectBytes(stream: ByteStream, limit: number, label: string) {

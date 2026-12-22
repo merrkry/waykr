@@ -102,7 +102,7 @@ To run Python without a shell, choose the interpreter in executable (for example
 
     return spawn({runtime: "process", executable: "python3", args: ["-"], stdin: "print(2 + 2)"})
 
-For interactive input, read before and after writing with the same reader. If a later read fails, a completed write still took effect. Retry the read without resending input.
+For interactive input, read before and after writing with the same reader. A completed write queues the input. If a later read fails, retry the read without resending input.
 
     const p = await spawn({runtime: "process", executable: "cat", stdin: {type: "interactive"}})
     const r = p.stdout.textReader()

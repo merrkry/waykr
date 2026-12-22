@@ -36,21 +36,17 @@ export interface Command {
   readonly stdin?: ByteStream | "interactive" | undefined;
 }
 
+function requireOpen(accepted: boolean) {
+  return accepted ? Effect.void : Effect.fail(invalid("stdin is closed"));
+}
+
 function writer(input: Queue.Queue<Uint8Array, Cause.Done>): ByteWriter {
   return {
-    write(data) {
-      if (data.length > 65_536) {
-        throw invalid("stdin writes are limited to 65536 bytes");
-      }
-      if (!Queue.offerUnsafe(input, new Uint8Array(data))) {
-        throw invalid("stdin is closed or full");
-      }
-    },
-    close() {
-      if (!Queue.endUnsafe(input)) {
-        throw invalid("stdin is closed");
-      }
-    },
+    write: (data) =>
+      data.length > 65_536
+        ? Effect.fail(invalid("stdin writes are limited to 65536 bytes"))
+        : Effect.flatMap(Queue.offer(input, new Uint8Array(data)), requireOpen),
+    close: Effect.flatMap(Queue.end(input), requireOpen),
   };
 }
 
@@ -63,7 +59,9 @@ export const makeProcessBackend = Effect.fn("makeProcessBackend")(function* (
     let feed: ChildProcess.CommandInput;
     if (stdin === "interactive") {
       input = yield* Queue.bounded<Uint8Array, Cause.Done>(16);
-      feed = Stream.fromQueue(input);
+      // The child can close stdin long before it exits. The settlement hook
+      // also covers cancellation or a failed launch before the feeder starts.
+      feed = Stream.ensuring(Stream.fromQueue(input), Queue.shutdown(input));
     } else {
       feed = stdin ?? "ignore";
     }
