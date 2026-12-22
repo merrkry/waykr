@@ -89,14 +89,14 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
   }
 
   function window(exec: Execution) {
-    return exec.priority === "management" ? resources.managementReplies : resources.normalReplies;
+    return exec.priority === "reserved" ? resources.reservedReplies : resources.normalReplies;
   }
 
   function enqueue(exec: Execution, work: Work) {
     const bytes =
       work.type === "start" ? (work.program.memoryLimit ?? vmMemoryLimit) : work.parked.memoryLimit;
     exec.state = { kind: "queued", work };
-    exec.releaseVm = resources.requestVm(bytes, exec.priority === "management", () => {
+    exec.releaseVm = resources.requestVm(bytes, exec.priority === "reserved", () => {
       if (!closing) {
         queue.add(exec, performance.now());
         schedule();
@@ -380,9 +380,9 @@ export const makeQuickJSPool = Effect.fn("makeQuickJSPool")(function* (
       if (phase.kind === "holding") {
         const { exec, since } = phase;
         const ready = exec.acknowledged && exec.replies.length > 0;
-        // The reserved management VM must remain usable with a full
-        // snapshot budget. Its execution already has a short deadline.
-        if (exec.priority === "management" && slot.turnId !== lastTurn) {
+        // Keep the reserved VM resident even when the snapshot budget is
+        // exhausted. Its script has a separate time limit.
+        if (exec.priority === "reserved" && slot.turnId !== lastTurn) {
           if (ready) {
             turn(slot, exec, { type: "deliver" }, now);
           }

@@ -16,7 +16,7 @@ for (const scenario of [
   "spawn",
   "sources",
   "python",
-  "management",
+  "reserved-slot",
   "mcp",
   "mcp-calls",
   "mcp-http",

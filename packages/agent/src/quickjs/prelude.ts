@@ -17,7 +17,8 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
         return v
       while (stack.length && stack.at(-1).value !== this) stack.pop()
       stack.push({ key, value: v })
-      if (typeof v === "object" && !ArrayBuffer.isView(v) && !(v instanceof ArrayBuffer))
+      const promise = v instanceof NativePromise
+      if (typeof v === "object" && !promise && !ArrayBuffer.isView(v) && !(v instanceof ArrayBuffer))
         return v
 
       let path = "$"
@@ -27,10 +28,12 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
         else if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k)) path += "." + k
         else path += "[" + stringify(k) + "]"
       }
-      const actual = typeof v === "number" ? String(v)
+      const actual = promise ? "Promise"
+        : typeof v === "number" ? String(v)
         : typeof v === "object" ? Object.prototype.toString.call(v).slice(8, -1)
         : typeof v
       const hint = v === undefined ? ". Omit the field or use null."
+        : promise ? ". Use await before including this value in JSON."
         : v instanceof NativeUint8Array ? ". Use Array.from(bytes) inside JSON or return the bytes directly."
         : ""
       throw new TypeError("Expected a JSON value at " + path + ", got " + actual + hint)
@@ -236,7 +239,16 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
   }
   const AsyncFunction = (async () => {}).constructor
   const main = (async () => {
-    const value = await new AsyncFunction("input", code)(parse(input))
+    let body
+    try {
+      body = new AsyncFunction("input", code)
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error
+      // A lexical declaration can shadow input. Omit the parameter name
+      // while keeping arguments[0] and the script's directive prologue.
+      body = new AsyncFunction(code)
+    }
+    const value = await body(parse(input))
     if (handles.has(value)) return value.id
     if (value instanceof NativeUint8Array) return value.slice().buffer
     return value === undefined ? "null" : encode(value)

@@ -57,6 +57,7 @@ const decodePosition = Schema.decodeUnknownOption(
 
 export function executionBindings(
   host: Host,
+  caller: number,
   start: (program: Program) => Effect.Effect<number, Error>,
   spawnProcess: (spec: ProcessSpec) => Effect.Effect<number, Error>,
 ): Bindings {
@@ -70,22 +71,20 @@ export function executionBindings(
       Schema.Tuple([ByteSource, Schema.Literals(["bytes", "text"])]),
       ([ref, format]) =>
         Effect.gen(function* () {
-          const data = yield* collectBytes(yield* host.source(ref), inlineBytes, "Complete read");
+          const data = yield* collectBytes(
+            yield* host.source(ref, caller),
+            inlineBytes,
+            "Complete read",
+          );
           if (format === "bytes") {
             return new WithBytes({}, data);
           }
           return yield* decodeText(data, ref.type !== "snapshot" || ref.eof);
         }),
     ),
-    ...managementBindings(host),
-  };
-}
-
-export function managementBindings(host: Host): Bindings {
-  return {
     "execution.outcome": binding(IdArgs, ([id]) =>
       Effect.map(
-        host.storedResult(id),
+        host.storedResult(id, caller),
         (stored) =>
           // Reserve room for the status and the data or executionId envelope.
           new ResultRead(stored.size + 64, () => {

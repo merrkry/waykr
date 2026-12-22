@@ -39,6 +39,8 @@ An **execution** is a computation with a stable identity within the [agent's sup
 
 **Control an execution** through the operations its backend supports. The harness can supply input, route output to another execution or request cancellation.
 
+The host reserves one slot so a short script can inspect or cancel work even when normal slots are full. The script has the same API as any other script. Its children still need normal slots. If the script times out, its queued launches are cancelled and jobs that have started continue independently.
+
 In the example, the harness can stop observing execution 42 to handle the new request. The filter can still wait for 42’s result. Once the matches and CI results arrive, the filter resumes without another round of inference.
 
 ## What an execution exposes

@@ -14,7 +14,7 @@ import type { Command, ProcessExecution } from "./process/backend.js";
 import { binding, quickjs } from "./quickjs/backend.js";
 import type { QuickJSExecution, Bindings } from "./quickjs/backend.js";
 import { makeQuickJSPool } from "./quickjs/pool.js";
-import { executionBindings, managementBindings } from "./quickjs/executions.js";
+import { executionBindings } from "./quickjs/executions.js";
 import { makeResources } from "./resources.js";
 import type { Resources } from "./resources.js";
 import type { Program } from "./quickjs/vm.js";
@@ -70,12 +70,19 @@ const makeHost = Effect.fnUntraced(function* (
     return { log, until, start, eof };
   });
 
-  const source = Effect.fnUntraced(function* (ref: ByteSource) {
+  const source = Effect.fnUntraced(function* (ref: ByteSource, caller?: number) {
     if (ref.type === "file") {
       return environment.readFile(ref.path);
     }
     if (ref.type === "result") {
-      const result = yield* supervisor.result(ref.id);
+      const source = yield* supervisor.execution(ref.id);
+      if (source.kind === "process") {
+        const stream = source.output.stderr ? "stdout or stderr" : "output";
+        return yield* invalid(
+          `Process ${ref.id} returns an exit status. Read its ${stream} for bytes.`,
+        );
+      }
+      const result = yield* supervisor.result(ref.id, caller);
       if (result.status !== "succeeded" || result.value.type !== "bytes") {
         return yield* invalid("Expected a byte result");
       }
@@ -132,7 +139,11 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   const catalog = mcp && catalogBindings(mcp);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 
-  function evaluate(program: Program, extra?: Bindings, toolCallId?: string) {
+  function evaluate(
+    { useReservedSlot, ...program }: Program & { useReservedSlot?: boolean },
+    extra?: Bindings,
+    toolCallId?: string,
+  ) {
     const { memoryLimit } = program;
     function start(child: Program, parent?: number): Effect.Effect<number, Error> {
       const vm = memoryLimit === undefined ? child : { ...child, memoryLimit };
@@ -146,27 +157,23 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
           ),
           ...(mcp && { "mcp.call": mcpBinding(mcp, host, id) }),
           ...processBindings(tools),
-          ...executionBindings(host, (spec) => start(spec, id), tools.spawn),
+          ...executionBindings(host, id, (spec) => start(spec, id), tools.spawn),
         });
       };
+      // Only the top-level script can take the reserved slot. Its children
+      // queue for normal capacity and run independently once admitted.
+      const slot = parent === undefined && useReservedSlot ? "reserved" : "normal";
       return host.start(
         child.code,
-        quickjs(pool, vm, bind, notify),
-        parent === undefined ? "normal" : { parent },
+        quickjs(pool, vm, bind, notify, slot),
+        parent === undefined ? slot : { parent },
         parent === undefined ? toolCallId : undefined,
       );
     }
     return start(program);
   }
 
-  const manage = (code: string, toolCallId?: string) =>
-    host.start(
-      code,
-      quickjs(pool, { code }, () => withApi(managementBindings(host)), notify, "management"),
-      "management",
-      toolCallId,
-    );
-  return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate, manage };
+  return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate };
 });
 
 export type Runtime = Effect.Success<ReturnType<typeof makeRuntime>>;

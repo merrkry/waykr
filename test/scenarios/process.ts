@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { Effect, Stream } from "effect";
+import { Deferred, Effect, Fiber, Stream } from "effect";
+import { makeLocalEnvironment } from "#agent/environment.js";
 import { processTools } from "#agent/quickjs/process.js";
 import { bytes, json } from "#agent/execution/result.js";
 import { ExecutionExpired, ResultExpired } from "#agent/execution/supervisor.js";
@@ -163,12 +164,50 @@ if pid:
     /expired/,
   );
 
-  const stopped = yield* sh.start("cat", { stdin: { type: "interactive" } });
-  yield* runtime.cancel(stopped);
-  const stoppedResult = yield* runtime.result(stopped);
-  assert.equal(stoppedResult.status, "cancelled");
-  assert.equal((yield* sh.read(output(stopped))).eof, true);
-  assert.match(String(yield* Effect.flip(sh.write(stopped, "late"))), /closed/);
+  // Hold the consumer before it can drain stdin, independent of OS pipe capacity.
+  const environment = yield* makeLocalEnvironment();
+  const lines = Array.from({ length: 64 }, (_, n) => n + "\n");
+  const paused = Effect.fnUntraced(function* () {
+    const resume = yield* Deferred.make<void>();
+    const prepare = yield* environment.prepareProcess({
+      executable: "cat",
+      stdin: "interactive",
+      merged: true,
+    });
+    const id = yield* runtime.start("cat", (open, child) => {
+      const task = prepare(open, child);
+      return { ...task, run: Effect.andThen(Deferred.await(resume), task.run) };
+    });
+    const writing = yield* Effect.forkChild(
+      Effect.forEach(lines, (line) => sh.write(id, line), { discard: true }),
+      { startImmediately: true },
+    );
+    assert.equal(writing.pollUnsafe(), undefined);
+    return { id, writing, resume };
+  });
+  const slow = yield* paused();
+  yield* Deferred.succeed(slow.resume, undefined);
+  yield* Fiber.join(slow.writing);
+  yield* sh.close(slow.id);
+  assert.equal(yield* mergedText(slow.id), lines.join(""));
+
+  const stopped = yield* paused();
+  yield* runtime.cancel(stopped.id);
+  assert.equal((yield* runtime.result(stopped.id)).status, "cancelled");
+  assert.match(String(yield* Effect.flip(Fiber.join(stopped.writing))), /stdin is closed$/);
+  assert.equal((yield* sh.read(output(stopped.id))).eof, true);
+  assert.match(String(yield* Effect.flip(sh.write(stopped.id, "late"))), /closed/);
+
+  // A process can stop reading before it exits.
+  const closed = yield* sh.start("exec 0<&-; printf closed; exec sleep 30", {
+    stdin: { type: "interactive" },
+    stderr: "separate",
+  });
+  assert.equal(yield* stream(closed), "closed");
+  const send = Effect.forever(sh.write(closed, "x".repeat(65_536)));
+  assert.match(String(yield* Effect.flip(send).pipe(Effect.timeout(3000))), /stdin is closed$/);
+  assert.equal((yield* runtime.status(closed)).status, "running");
+  yield* runtime.cancel(closed);
 
   const active = yield* sh.start("echo $$; exec cat", { stdin: { type: "interactive" } });
   const pid = Number(yield* stream(active));

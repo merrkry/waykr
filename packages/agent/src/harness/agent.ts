@@ -81,7 +81,8 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     {
       name: "exec",
       parameters: execParameters,
-      description: execDescription(raw) + (mcp ? "\n\n" + discoveryGuide : ""),
+      description:
+        execDescription(raw, runtime.reservedSlotTimeoutMs) + (mcp ? "\n\n" + discoveryGuide : ""),
       constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /.+/s" } },
     },
   ]);

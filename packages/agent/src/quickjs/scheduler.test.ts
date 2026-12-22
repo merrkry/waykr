@@ -12,10 +12,10 @@ function backlog(count: number) {
   return queue;
 }
 
-it("gives management the next worker and starts missing capacity without waiting for eviction", () => {
+it("gives the reserved slot the next worker and starts missing capacity without waiting for eviction", () => {
   const queue = backlog(1);
-  const a = { priority: "management" as const };
-  const b = { priority: "management" as const };
+  const a = { priority: "reserved" as const };
+  const b = { priority: "reserved" as const };
   queue.add(a, 101);
   queue.add(b, 102);
   expect(queue.capacity(102, 1, [101]).spawn).toBe(1);

@@ -330,10 +330,44 @@ it.each([
   ["return new Promise(()=>{})", /no pending host calls/],
   ["return {exitCode:7,signal:undefined}", /JSON.*\$\.signal.*undefined.*null/],
   ["return {rows:[{}, {x:Infinity}]}", /JSON.*\$\.rows\[1\]\.x.*Infinity/],
+  [
+    'return {rows:[{}, {"a.b":Promise.resolve(2)}]}',
+    /JSON.*\$\.rows\[1\]\["a\.b"\].*Promise.*await/i,
+  ],
+  ["text([new Promise(()=>{})])", /JSON.*\$\[0\].*Promise.*await/i],
   ["return {'raw.data':new Uint8Array([42])}", /JSON.*\$\["raw\.data"\].*Uint8Array.*Array\.from/],
   ["return 1n", /[Bb]ig[Ii]nt/],
 ])("reports guest failure for %s", async (code, message) => {
   await expect(runVm(wasm, { code }, noCalls())).rejects.toThrow(message);
+});
+
+it("reports promises in arguments before calling the host", async () => {
+  const calls: Array<Call> = [];
+  const code = 'await save("key", {data: Promise.resolve(7)})';
+  await expect(
+    runVm(wasm, { code }, { ...noCalls(), names: ["save"], call: (r) => calls.push(r) }),
+  ).rejects.toThrow(/\$\[1\]\.data.*Promise.*await/i);
+  expect(calls).toEqual([]);
+});
+
+it("awaits the top-level result and keeps JSON object serialization single-pass", async () => {
+  const code = `
+    let reads = 0
+    const obj = {
+      get label() { return ++reads },
+      nested: {toJSON() { return "ok" }},
+      [Symbol.toStringTag]: "Promise"
+    }
+    return Promise.resolve([obj, new Map(), new Set(), new Error("x"), /x/, new Date(0)])
+  `;
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
+    { label: 1, nested: "ok" },
+    {},
+    {},
+    {},
+    {},
+    "1970-01-01T00:00:00.000Z",
+  ]);
 });
 
 it("enforces the guest heap limit and keeps later heaps isolated", async () => {
@@ -365,6 +399,33 @@ it("preserves the guest exception type", async () => {
   await expect(runVm(wasm, { code: "return {" }, noCalls())).rejects.toMatchObject({
     name: "SyntaxError",
   });
+});
+
+it.each([
+  ["var input; return input.n", 11],
+  [
+    "const input = 5; return [input, arguments[0].n, typeof globalThis.input]",
+    [5, 11, "undefined"],
+  ],
+  ['"use strict"; let input = 9; return [input, this === undefined]', [9, true]],
+  ["const {n:input} = arguments[0]; return (() => input)()", 11],
+  ["class input {} return input.name", "input"],
+] as const)("keeps input local in %s", async (code, expected) => {
+  await expect(runVm(wasm, { code, input: { n: 11 } }, noCalls())).resolves.toEqual(expected);
+});
+
+it("reports duplicate locals and never retries a script that has started", async () => {
+  await expect(
+    runVm(wasm, { code: "let input; const input = 1" }, noCalls()),
+  ).rejects.toMatchObject({ name: "SyntaxError" });
+  const output: Array<string> = [];
+  for (const prefix of ["", "const input = 1;"]) {
+    const code = prefix + 'text("once"); throw new SyntaxError("guest")';
+    await expect(
+      runVm(wasm, { code }, { ...noCalls(), output: (s) => output.push(s) }),
+    ).rejects.toMatchObject({ name: "SyntaxError", message: "guest" });
+  }
+  expect(output).toEqual(["once", "once"]);
 });
 
 it("limits unresolved calls before dispatching more work", async () => {

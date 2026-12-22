@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { Message, Context, Models } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect } from "effect";
 import { runScenario, testHarness } from "./setup.js";
 
 function provider() {
@@ -52,8 +52,9 @@ const scenario = Effect.gen(function* () {
     reply("Reviewed both results. Do not deploy [2]."),
     reply("continued"),
   ]);
-  const run = yield* Effect.forkChild(Effect.promise(() => h.run(old)));
-  yield* Effect.promise(() => started.promise);
+  const run = h.run(old);
+  // Surface an early run failure instead of waiting for a request that cannot arrive.
+  assert.equal(yield* Effect.promise(() => Promise.race([started.promise, run])), undefined);
   // Both observations are saved, but the agent is still working on its reply.
   assert.match(String(yield* Effect.flip(store.fork(sessionId))), /completed agent turn/i);
   assert.equal((yield* h.runtime.observe(job)).status, "running");
@@ -61,7 +62,7 @@ const scenario = Effect.gen(function* () {
   yield* h.runtime.result(notify);
   yield* Deferred.succeed(gate, undefined);
   finish.resolve();
-  yield* Fiber.join(run);
+  yield* Effect.promise(() => run);
   assert.equal((yield* h.runtime.result(job)).status, "succeeded");
   assert.equal(requests.length, 3);
   assert.equal(getCurrentTools(requests[1]!.messages).length, 0);
@@ -224,10 +225,10 @@ const interrupted = Effect.gen(function* () {
     reply("complete"),
     reply("ok"),
   ]);
-  const run = yield* Effect.forkChild(Effect.promise(() => h.run("continue")));
-  yield* Effect.promise(() => stopped.promise);
+  const run = h.run("continue");
+  assert.equal(yield* Effect.promise(() => Promise.race([stopped.promise, run])), undefined);
   h.abort();
-  yield* Fiber.join(run);
+  yield* Effect.promise(() => run);
   assert.equal((yield* store.open(source.id)).context.compaction, undefined);
   assert.match(contentText(requests[1]!.messages.at(-1)!.content), /first pass[\s\S]*second/);
   yield* Effect.promise(() => h.run("retry"));

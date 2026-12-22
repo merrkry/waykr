@@ -16,8 +16,8 @@ export const HostLimits = Schema.Struct({
 });
 export type HostLimits = typeof HostLimits.Type;
 
-// Ordinary work shares these budgets across sessions. Management has one
-// separate execution, VM and reply window so it can cancel saturated work.
+// Sessions share these budgets. Keep one slot, VM and reply window free
+// for a short script to inspect or cancel work when normal slots are full.
 const defaults = {
   maxRunning: 32,
   activeVmBytes: 12 * vmMemoryLimit,
@@ -87,11 +87,11 @@ export function makeResources(options: HostLimits = {}) {
   const history = retention(limits.historyBytes);
   const results = retention(limits.resultBytes);
   const normalReplies = replies(limits.replyBytes);
-  const managementReplies = replies(replyWindow);
+  const reservedReplies = replies(replyWindow);
   let running = 0;
-  let managing = false;
+  let reservedSlotInUse = false;
   let active = 0;
-  let management = 0;
+  let reservedVmBytes = 0;
   let snapshots = 0;
   const waiting = new Set<{ bytes: number; ready: () => void }>();
 
@@ -110,13 +110,13 @@ export function makeResources(options: HostLimits = {}) {
     history,
     results,
     normalReplies,
-    managementReplies,
-    acquire(manager: boolean) {
-      if (manager) {
-        if (managing) {
+    reservedReplies,
+    acquire(reserved: boolean) {
+      if (reserved) {
+        if (reservedSlotInUse) {
           return false;
         }
-        managing = true;
+        reservedSlotInUse = true;
       } else {
         if (running >= limits.maxRunning) {
           return false;
@@ -125,34 +125,34 @@ export function makeResources(options: HostLimits = {}) {
       }
       return true;
     },
-    release(manager: boolean) {
-      if (manager) {
-        managing = false;
+    release(reserved: boolean) {
+      if (reserved) {
+        reservedSlotInUse = false;
       } else {
         running--;
       }
     },
     hasVmWaiters: () => waiting.size > 0,
     // The returned release also cancels a ticket that has not run yet.
-    requestVm(bytes: number, manager: boolean, ready: () => void) {
+    requestVm(bytes: number, reserved: boolean, ready: () => void) {
       if (
         !Number.isSafeInteger(bytes) ||
         bytes <= 0 ||
-        bytes > (manager ? vmMemoryLimit : limits.activeVmBytes)
+        bytes > (reserved ? vmMemoryLimit : limits.activeVmBytes)
       ) {
         throw new RangeError("QuickJS memory limit exceeds host capacity");
       }
       const ticket = { bytes, ready };
-      if (manager) {
-        management += bytes;
+      if (reserved) {
+        reservedVmBytes += bytes;
         ready();
       } else {
         waiting.add(ticket);
         wake();
       }
       return () => {
-        if (manager) {
-          management -= bytes;
+        if (reserved) {
+          reservedVmBytes -= bytes;
         } else {
           if (!waiting.delete(ticket)) {
             active -= bytes;
@@ -173,11 +173,11 @@ export function makeResources(options: HostLimits = {}) {
     },
     usage: () => ({
       running,
-      managing,
+      reservedSlotInUse,
       waitingVMs: waiting.size,
-      activeVmBytes: active + management,
+      activeVmBytes: active + reservedVmBytes,
       snapshotBytes: snapshots,
-      replyBytes: normalReplies.used() + managementReplies.used(),
+      replyBytes: normalReplies.used() + reservedReplies.used(),
       historyBytes: history.used(),
       resultBytes: results.used(),
     }),

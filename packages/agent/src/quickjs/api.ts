@@ -35,7 +35,7 @@ If context does not match, read the current file before retrying.`,
 declare function list(): Promise<Summary[]>
 declare function execution(id: number): Job | ProcessJob | BashJob`,
     details: `Call api() for an index or pass a name such as "Job.content" for its declaration.
-Find earlier work with return await list(). Use execution(id) for any listed process or script, even after it finishes. Its handle stays valid while the execution is retained.`,
+Find earlier work with return await list(). The list includes the calling script. Use execution(id) to access a job while it is retained.`,
   },
   {
     names: [
@@ -57,7 +57,7 @@ type Outcome<T> =
   | {status: "failed", error: unknown}
   | {status: "cancelled"}`,
     details: `A script returns its published value, including a handle if it returned one. A process delivers {exitCode} or {signal}, including nonzero exits. Output remains separate.
-Use await execution(42).outcome() to inspect failure or cancellation as data. Both result() and outcome() can throw if the result expired.
+Use await execution(42).outcome() to inspect failure or cancellation as data. Both result() and outcome() reject for the calling script or an expired result.
 cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result and output for everyone.`,
   },
   {
@@ -114,9 +114,9 @@ Separate stdout and stderr are decoded independently and tagged by stream. Their
       ...members("BashJob", "output"),
     ],
     requires: "execution.spawn",
-    declarations: `// The child script receives input as a local variable.
+    declarations: `// The child script receives input as a local variable. If shadowed, use arguments[0].
 declare function spawn(spec: {runtime: "quickjs", code: string, input?: Json}): Promise<Job>
-// Both launch immediately. Return a handle to display output and exit status.
+// Children use normal slots. Return a handle to display output and exit status.
 type Options = {cwd?: string, stdin?: string | Source | {type: "interactive"}}
 declare function bash(command: string, options: Options & {stderr: "separate"}): Promise<ProcessJob>
 declare function bash(command: string, options?: Options): Promise<BashJob>
@@ -131,8 +131,10 @@ interface ProcessJob extends Job<{exitCode: number} | {signal: string}> {
 interface BashJob extends Job<{exitCode: number} | {signal: string}> {
   output: Output                       // stdout and stderr share a pipe
 }`,
-    details: String.raw`spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
-For a process, stdin defaults to closed. A string or Source sends data then EOF. With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id).
+    details: String.raw`bash and spawn queue when this session is full. If other sessions fill the host, a launch can fail with CapacityExceeded.
+spawn starts a job without reading output. Use await spawn({runtime: "quickjs", code: "return input + 1", input: 4}) to launch another script.
+For a process, stdin defaults to closed. A string or Source sends data then EOF. A source can fail after launch. Check await p.outcome() for input errors.
+With stdin: {type: "interactive"}, use await write(p.id, "hello\n") then await close(p.id). Each write accepts up to 65536 UTF-8 bytes and waits for queue space. Only the receiving program can confirm that it processed the data.
 Use bash(command, {stderr:"separate"}) or spawn for separate stdout and stderr. Use await p.stdout.json() for complete JSON. For sequential commands, await p.result() and check its exitCode before launching the next command. Use p.content.reader() for incremental output.`,
   },
   {
@@ -185,7 +187,7 @@ Use p.stdout.textReader() for live UTF-8 and p.stdout.byteReader() for exact byt
 declare function byteSource(ref: {type: "output", id: number, stream: "stdout" | "stderr" | "output"}): Output
 declare function byteSource(ref: {type: "snapshot", id: number, stream: "stdout" | "stderr" | "output", until: number, eof: boolean}): Snapshot`,
     details:
-      "byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a byte result.",
+      "byteSource(ref) restores methods on a source descriptor passed through JSON. A result reference requires a script returning bytes. For a process use its output streams.",
   },
   {
     names: ["text", "image", "notify"],

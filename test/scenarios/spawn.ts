@@ -32,6 +32,21 @@ const scenario = Effect.gen(function* () {
     return p.id
   `);
   assert.ok(typeof server === "number");
+  // A process result is an exit status. Waiting for it here would prevent
+  // the next script from sending the data that lets the process finish.
+  const invalid = yield* run(
+    `
+    const ref = {type:"result", id:input}
+    const message = await byteSource(ref).text().catch(e => e.message)
+    const copy = await bash("cat", {stdin:ref})
+    const outcome = await copy.outcome()
+    return [message, outcome.status, outcome.error.message]
+  `,
+    server,
+  ).pipe(Effect.timeout(2000));
+  assert.ok(Array.isArray(invalid));
+  assert.match(String(invalid[0]), /exit status.*stdout/);
+  assert.deepEqual(invalid.slice(1), ["failed", invalid[0]]);
   assert.deepEqual(
     yield* run(
       `
@@ -69,6 +84,19 @@ const scenario = Effect.gen(function* () {
     ["SchemaError", 0],
   );
 
+  // Resolving a source can fail after the process has started.
+  assert.deepEqual(
+    yield* run(
+      `
+      const p = await spawn({runtime:"process", executable:"cat", stdin:file(input)})
+      const {status, error} = await p.outcome()
+      return [status, error.name, error.message.includes(input)]
+    `,
+      dir + "/absent",
+    ),
+    ["failed", "PlatformError", true],
+  );
+
   const release = yield* Deferred.make<void>();
   const producer = yield* runtime.evaluate(
     { code: "await hold(); return new Uint8Array([0,255,42])" },
@@ -89,6 +117,22 @@ const scenario = Effect.gen(function* () {
     value: json({ exitCode: 0 }),
   });
   assert.deepEqual((yield* runtime.observe(copy)).output?.data, Uint8Array.of(0, 255, 42));
+
+  // A child can start waiting for its parent's result before it is published.
+  const script = yield* runtime.evaluate({
+    code: `
+      const source = {type:"result", id:(await list()).at(-1).id}
+      const error = await byteSource(source).bytes().catch(e => e.message)
+      if (!error.includes("cannot wait for its own result")) throw Error(error)
+      await spawn({runtime:"process", executable:"cat", stdin:source})
+      return new Uint8Array([0,255,42])
+    `,
+  });
+  assert.equal((yield* runtime.result(script).pipe(Effect.timeout(2000))).status, "succeeded");
+  const child = (yield* runtime.list()).find((job) => job.id > script);
+  assert.equal(child?.kind, "process");
+  assert.equal((yield* runtime.result(child.id)).status, "succeeded");
+  assert.deepEqual((yield* runtime.observe(child.id)).output?.data, Uint8Array.of(0, 255, 42));
 });
 
 await runScenario(scenario);

@@ -133,12 +133,7 @@ export function processTools(runtime: Host, parent?: number) {
     read,
     snapshot,
     write: (id: number, text: string) =>
-      Effect.flatMap(input(id), (stdin) =>
-        Effect.try({ try: () => stdin.write(encoder.encode(text)), catch: asInputError }),
-      ),
-    close: (id: number) =>
-      Effect.flatMap(input(id), (stdin) =>
-        Effect.try({ try: () => stdin.close(), catch: asInputError }),
-      ),
+      Effect.flatMap(input(id), (stdin) => stdin.write(encoder.encode(text))),
+    close: (id: number) => Effect.flatMap(input(id), (stdin) => stdin.close),
   };
 }

@@ -1,4 +1,4 @@
-export type PoolPriority = "normal" | "management";
+export type PoolPriority = "normal" | "reserved";
 
 export const defaults = {
   warmWorkers: 1,
@@ -21,23 +21,23 @@ interface Resident {
 }
 
 export class RunQueue<T extends { readonly priority: PoolPriority }> {
-  readonly #management = new Set<T>();
+  readonly #reserved = new Set<T>();
   readonly #normal = new Set<T>();
   #waitingSince = 0;
 
   constructor(readonly config: typeof defaults) {}
 
   get size() {
-    return this.#management.size + this.#normal.size;
+    return this.#reserved.size + this.#normal.size;
   }
 
   get urgent() {
-    return this.#management.size;
+    return this.#reserved.size;
   }
 
   add(item: T, now: number) {
-    if (item.priority === "management") {
-      this.#management.add(item);
+    if (item.priority === "reserved") {
+      this.#reserved.add(item);
       return;
     }
     if (!this.#normal.size) {
@@ -51,11 +51,11 @@ export class RunQueue<T extends { readonly priority: PoolPriority }> {
       this.#waitingSince = now;
     }
     this.#normal.delete(item);
-    this.#management.delete(item);
+    this.#reserved.delete(item);
   }
 
   take(now: number) {
-    const next = this.#management.values().next().value ?? this.#normal.values().next().value;
+    const next = this.#reserved.values().next().value ?? this.#normal.values().next().value;
     if (next) {
       this.remove(next, now);
     }
@@ -63,8 +63,8 @@ export class RunQueue<T extends { readonly priority: PoolPriority }> {
   }
 
   drain() {
-    const items = [...this.#management, ...this.#normal];
-    this.#management.clear();
+    const items = [...this.#reserved, ...this.#normal];
+    this.#reserved.clear();
     this.#normal.clear();
     return items;
   }
