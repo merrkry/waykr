@@ -279,14 +279,225 @@ it("rejects invalid URLs and malformed pairs without changing the existing URL",
       () => new URLSearchParams(["xy"]),
       () => u.searchParams.set("x"),
       () => u.searchParams.append("x", Symbol()),
-      () => new URLSearchParams("a".repeat(1048577)),
     ].map(fn => { try { fn(); return null } catch (e) { return e.name } })
-    return [u.href, failures]
+    const large = new URLSearchParams("a".repeat(1048577) + "=1")
+    return [u.href, failures, large.size]
   `;
   await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
     "https://example.org/?a=1",
-    [...Array(7).fill("TypeError"), "RangeError"],
+    Array(7).fill("TypeError"),
+    1,
   ]);
+});
+
+it("decodes WHATWG legacy encodings and validates TextEncoder/TextDecoder WebIDL contracts", async () => {
+  const calls: Array<Call> = [];
+  const host = { ...noCalls(), call: (request: Call) => calls.push(request) };
+  const code = `
+    const win = new TextDecoder("windows-1252").decode(Uint8Array.of(0x80, 0xe9))
+    const gbk = new TextDecoder("gbk").decode(Uint8Array.of(0xd6, 0xd0, 0xce, 0xc4))
+    const sjis = new TextDecoder("shift_jis").decode(Uint8Array.of(0x82, 0xa0))
+    const u16 = new TextDecoder("utf-16le").decode(Uint8Array.of(0xff, 0xfe, 0x41, 0x00))
+    const bomStream = new TextDecoder("utf-8")
+    const p1 = bomStream.decode(Uint8Array.of(0xef, 0xbb), { stream: true })
+    await gate()
+    const p2 = bomStream.decode(Uint8Array.of(0xbf, 0x4f, 0x4b))
+    const errors = [
+      () => new TextDecoder("replacement"),
+      () => new TextDecoder("utf-8", 123),
+      () => new TextDecoder().decode(null),
+      () => TextDecoder.prototype.decode.call({}),
+      () => TextEncoder.prototype.encode.call({}, "x"),
+    ].map(fn => { try { fn(); return null } catch (e) { return e.name } })
+    return [win, gbk, sjis, u16, p1 + p2, errors,
+      Object.prototype.toString.call(new TextEncoder()),
+      Object.prototype.toString.call(new TextDecoder())]
+  `;
+  const session = await startVm(wasm, { code }, ["gate"], host);
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  const restored = await restoreVm(wasm, session.park(), host);
+  expect(await restored.advance([{ id: calls[0]!.id, value: null }])).toEqual({
+    status: "completed",
+    value: [
+      "€é",
+      "中文",
+      "あ",
+      "A",
+      "OK",
+      ["RangeError", "TypeError", "TypeError", "TypeError", "TypeError"],
+      "[object TextEncoder]",
+      "[object TextDecoder]",
+    ],
+  });
+});
+
+it("supports full Headers init, ByteString validation and live iterators across restore", async () => {
+  const calls: Array<Call> = [];
+  const host = { ...noCalls(), call: (request: Call) => calls.push(request) };
+  const code = `
+    const fromMap = new Headers(new Map([["X-A", "1"], ["X-B", "2"]]))
+    const fromGen = new Headers((function*(){ yield ["x-g", " ok "]; })())
+    fromMap.append("Set-Cookie", "a=1")
+    fromMap.append("Set-Cookie", "b=2")
+    const it = fromMap.entries()
+    const first = it.next().value
+    fromMap.set("x-a", "updated")
+    await gate()
+    const rest = [...it]
+    const errors = [
+      () => new Headers(null),
+      () => new Headers([["x-bad", "中文"]]),
+      () => new Headers([["bad name", "1"]]),
+      () => Headers.prototype.get.call({}, "x-a"),
+    ].map(fn => { try { fn(); return null } catch (e) { return e.name } })
+    return [first, rest, fromMap.getSetCookie(), fromGen.get("x-g"), errors,
+      Object.prototype.toString.call(fromMap)]
+  `;
+  const session = await startVm(wasm, { code }, ["gate"], host);
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  const restored = await restoreVm(wasm, session.park(), host);
+  expect(await restored.advance([{ id: calls[0]!.id, value: null }])).toEqual({
+    status: "completed",
+    value: [
+      ["set-cookie", "a=1"],
+      [
+        ["set-cookie", "b=2"],
+        ["x-a", "updated"],
+        ["x-b", "2"],
+      ],
+      ["a=1", "b=2"],
+      "ok",
+      ["TypeError", "TypeError", "TypeError", "TypeError"],
+      "[object Headers]",
+    ],
+  });
+});
+
+it("implements structuredClone with transfer, shared buffers, cycles, Errors and DataCloneError", async () => {
+  const code = `
+    const ab = new ArrayBuffer(4)
+    new Uint8Array(ab).set([1, 2, 3, 4])
+    const [va, vb] = structuredClone([new Uint8Array(ab, 0, 2), new Uint8Array(ab, 2, 2)])
+    const moved = structuredClone(ab, { transfer: [ab] })
+    const sparse = []
+    sparse[2] = 9
+    sparse.length = 5
+    const cs = structuredClone(sparse)
+    const err = new TypeError("boom")
+    err.cause = err
+    const cerr = structuredClone(err)
+    const dom = structuredClone(new DOMException("aborted", "AbortError"))
+    const agg = structuredClone(new AggregateError([new Error("inner")], "many"))
+    const boxed = structuredClone(new String("hi"))
+    const blob = structuredClone(new Blob(["abc"], { type: "text/plain" }))
+    const nonCloneable = [
+      () => structuredClone(new WeakMap()),
+      () => structuredClone(new Headers()),
+      () => structuredClone(new URL("https://example.org")),
+      () => structuredClone(ab),
+    ].map(fn => { try { fn(); return null } catch (e) { return e.name } })
+    return [
+      va.buffer === vb.buffer,
+      [...va, ...vb],
+      ab.byteLength,
+      [...new Uint8Array(moved)],
+      [cs.length, 0 in cs, cs[2]],
+      [cerr instanceof TypeError, cerr !== err, cerr.cause === cerr],
+      [dom instanceof DOMException, dom.name, dom.message],
+      [agg instanceof AggregateError, agg.errors.length, agg.errors[0].message],
+      [boxed instanceof String, String(boxed)],
+      [blob instanceof Blob, await blob.text(), blob.type],
+      nonCloneable,
+    ]
+  `;
+  await expect(runVm(wasm, { code }, noCalls())).resolves.toEqual([
+    true,
+    [1, 2, 3, 4],
+    0,
+    [1, 2, 3, 4],
+    [5, false, 9],
+    [true, true, true],
+    [true, "AbortError", "aborted"],
+    [true, 1, "inner"],
+    [true, "hi"],
+    [true, "abc", "text/plain"],
+    ["DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError"],
+  ]);
+});
+
+it("provides Web Crypto, Blob/File, FormData and AbortController/EventTarget across restore", async () => {
+  const calls: Array<Call> = [];
+  const host = { ...noCalls(), call: (request: Call) => calls.push(request) };
+  const code = `
+    const rand = crypto.getRandomValues(new Uint8Array(16))
+    const uuid = crypto.randomUUID()
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc")))
+    const sha256Hex = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")
+
+    const hmacKey = await crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, true, ["sign", "verify"])
+    const clonedKey = structuredClone(hmacKey)
+    const msg = new TextEncoder().encode("payload")
+    const sig = await crypto.subtle.sign("HMAC", hmacKey, msg)
+
+    const aesKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, msg)
+
+    const ac = new AbortController()
+    const combined = AbortSignal.any([ac.signal])
+    const events = []
+    combined.addEventListener("abort", () => events.push(combined.reason))
+
+    const fd = new FormData()
+    fd.append("text", "hello")
+    fd.append("file", new File(["data"], "a.txt", { type: "text/plain" }))
+
+    await gate()
+
+    const verified = await crypto.subtle.verify("HMAC", clonedKey, sig, msg)
+    const pt = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, ct))
+    ac.abort("done")
+    const f = fd.get("file")
+    return [
+      rand.length,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid),
+      sha256Hex,
+      verified,
+      pt,
+      combined.aborted,
+      events,
+      f instanceof File,
+      f.name,
+      await f.text(),
+      new URLSearchParams(fd).get("text"),
+    ]
+  `;
+  const session = await startVm(wasm, { code }, ["gate"], host);
+  expect(await session.advance()).toEqual({ status: "suspended" });
+  const restored = await restoreVm(wasm, session.park(), host);
+  expect(await restored.advance([{ id: calls[0]!.id, value: null }])).toEqual({
+    status: "completed",
+    value: [
+      16,
+      true,
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      true,
+      "payload",
+      true,
+      ["done"],
+      true,
+      "a.txt",
+      "data",
+      "hello",
+    ],
+  });
+});
+
+it("enforces memoryLimit for Rust extension allocations", async () => {
+  const code = `new Blob(["x".repeat(4 * 1024 * 1024)]).size`;
+  await expect(runVm(wasm, { code, memoryLimit: 2 * 1024 * 1024 }, noCalls())).rejects.toThrow(
+    /memory/i,
+  );
 });
 
 it("resumes a closure across out-of-order replies and a subsequent call", async () => {

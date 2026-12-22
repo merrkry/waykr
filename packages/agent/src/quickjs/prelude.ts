@@ -1,11 +1,9 @@
 import { streamPrelude } from "./streams.js";
 import { valuePrelude } from "./values.js";
-import { urlPrelude } from "./url.js";
 
 // Serialize arguments in the guest so getters cannot re-enter the VM during a host call.
-export const bootstrap = `((code, input, names, call, output, urlOp) => {
+export const bootstrap = `((code, input, names, call, output) => {
   const { parse, stringify } = JSON
-  ${urlPrelude}
   const NativePromise = Promise
   const NativeUint8Array = Uint8Array
   const pending = Object.create(null)

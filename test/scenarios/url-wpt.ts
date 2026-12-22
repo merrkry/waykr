@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Effect } from "effect";
 import { json } from "#agent/execution/result.js";
-import bunFailures from "../wpt-bun.json" with { type: "json" };
 import wpt from "../wpt.json" with { type: "json" };
 import { runScenario, testRuntime } from "./setup.js";
 
@@ -15,10 +14,6 @@ const data = await Promise.all(
       [path.replace(/^url\//, ""), await readFile(root + "/" + path, "utf8")] as const,
   ),
 );
-
-// Bun 1.4.5 differs on IDNA, opaque origins and ports even outside QuickJS.
-// Run these cases too. A changed failure or an unexpected pass needs review.
-const failures: Record<string, Record<string, string>> = process.versions.bun ? bunFailures : {};
 
 await runScenario(
   Effect.gen(function* () {
@@ -42,11 +37,7 @@ await runScenario(
           resolve({ count: tests.length, skipped, status: status.status, message: status.message, failed: {...failed} })
         }))
         {
-          // The guest has no FormData, Request or Response.
-          const test = (fn, name, ...args) => {
-            if (name === "URLSearchParams constructor, FormData.") skipped++
-            else globalThis.test(fn, name, ...args)
-          }
+          // The guest has no Request or Response.
           const promise_test = (fn, name, ...args) => {
             if (name.startsWith("request.formData()") || name.startsWith("response.formData()")) skipped++
             else globalThis.promise_test(fn, name, ...args)
@@ -65,7 +56,7 @@ await runScenario(
             skipped,
             status: 0,
             message: null,
-            failed: failures[file] ?? {},
+            failed: {},
           }),
         },
         file,
