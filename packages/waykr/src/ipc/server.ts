@@ -115,6 +115,20 @@ export const serve = Effect.fn("serve")(function* (
           onDisconnect,
         ),
       ),
+    forkSession: ({ sessionId, throughSequence, cwd, settings, onDisconnect }, { client }) =>
+      request(() =>
+        sessions.open(
+          client.id,
+          (policy) =>
+            host.forkSession(sessionId, {
+              ...settings,
+              ...(throughSequence !== undefined && { throughSequence }),
+              ...(cwd !== undefined && { cwd }),
+              ...policy,
+            }),
+          onDisconnect,
+        ),
+      ),
     attachSession: ({ sessionId, onDisconnect }, { client }) =>
       request(() =>
         sessions.open(client.id, (policy) => host.attachSession(sessionId, policy), onDisconnect),

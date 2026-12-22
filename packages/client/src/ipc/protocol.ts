@@ -9,7 +9,7 @@ import { ExecutionInfo } from "../session/executions.js";
 import { SessionInfo } from "../session/list.js";
 
 // This is the local Waykr protocol. It evolves independently of ACP.
-export const protocolVersion = 9;
+export const protocolVersion = 10;
 const maxBufferSize = 16 * 1024 * 1024;
 export const framing = RpcSerialization.layerNdjsonWith({ maxBufferSize });
 
@@ -128,6 +128,18 @@ export const service = RpcGroup.make(
     payload: {
       protocol,
       sessionId: Schema.String,
+      cwd: Schema.optionalKey(directory),
+      settings: SessionSettings,
+      onDisconnect: OnDisconnect,
+    },
+    success: opened,
+    error,
+  }),
+  Rpc.make("forkSession", {
+    payload: {
+      protocol,
+      sessionId: Schema.String,
+      throughSequence: Schema.optionalKey(Schema.Int),
       cwd: Schema.optionalKey(directory),
       settings: SessionSettings,
       onDisconnect: OnDisconnect,

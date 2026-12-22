@@ -222,16 +222,39 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
   const fork = (source: string, through?: number) =>
     sql.withTransaction(
       Effect.gen(function* () {
+        if (!isSessionId(source)) {
+          return yield* new SessionError({ code: "notFound" });
+        }
+        if (through !== undefined && (!Number.isSafeInteger(through) || through < 0)) {
+          return yield* Effect.fail(new RangeError("Invalid fork sequence"));
+        }
         const end = yield* latest(source);
-        const sequence = through ?? end;
-        if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > end) {
-          return yield* invalid("Invalid fork sequence");
+        let sequence = through ?? end;
+        if (sequence > end) {
+          return yield* Effect.fail(new RangeError("Invalid fork sequence"));
+        }
+        // Reopening a completed session can append a refreshed system prompt
+        // without starting a new turn. Allow a default fork at that last turn end.
+        if (through === undefined) {
+          const [lastTurn] = yield* sql<{ sequence: number | null }>`
+            SELECT max(sequence) AS sequence FROM turn_ends WHERE session_id = ${source}
+          `;
+          if (lastTurn && lastTurn.sequence !== null && lastTurn.sequence < end) {
+            const [activity] = yield* sql`
+              SELECT 1 FROM events
+              WHERE session_id = ${source} AND sequence > ${lastTurn.sequence} AND role != 'system'
+              LIMIT 1
+            `;
+            if (!activity) {
+              sequence = lastTurn.sequence;
+            }
+          }
         }
         const [boundary] = yield* sql`
           SELECT 1 FROM turn_ends WHERE session_id = ${source} AND sequence = ${sequence}
         `;
         if (!boundary) {
-          return yield* invalid("Fork requires the end of a completed agent turn");
+          return yield* new SessionError({ code: "invalidForkPoint" });
         }
         const id = randomUUID();
         const now = Date.now();

@@ -40,7 +40,8 @@ function failure(error: unknown, sessionId?: string): never {
         }
         break;
       case "invalidCursor":
-        throw RequestError.invalidParams();
+      case "invalidForkPoint":
+        throw RequestError.invalidParams(undefined, error.message);
       case "runActive":
       case "noActiveRun":
       case "queueFull":

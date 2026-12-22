@@ -209,6 +209,21 @@ async function shared() {
   const other = await second.resumeSession(saved.id);
   assert.equal(other.cwd, root);
   assert.equal(saved.events.length, 20);
+  // Fork a live session over IPC at an earlier completed turn while the original stays active.
+  await assert.rejects(first.forkSession("missing"), { code: "notFound" });
+  await assert.rejects(first.forkSession(id), { code: "invalidForkPoint" });
+  await assert.rejects(first.forkSession(saved.id, { throughSequence: 999 }), RangeError);
+  await assert.rejects(first.forkSession(saved.id, { throughSequence: -1 }), RangeError);
+  const forked = await first.forkSession(saved.id, { throughSequence: 3 });
+  assert.notEqual(forked.sessionId, saved.id);
+  assert.equal(forked.cwd, root);
+  assert.deepEqual(await collect(forked.transcript()), saved.events.slice(0, 2));
+  await forked.close();
+  // Embedded host forkSession works identically and supports default latest turn.
+  const embeddedFork = await embedded.forkSession(saved.id);
+  assert.notEqual(embeddedFork.sessionId, saved.id);
+  assert.deepEqual(await collect(embeddedFork.transcript()), saved.events);
+  await embeddedFork.close();
   for await (const event of other.transcript()) {
     assert.deepEqual(event, saved.events[0]);
     // Leave the replay suspended until a separate request on this socket finishes.
@@ -277,7 +292,7 @@ const other = createServer((socket) => {
 other.listen(wrong);
 await once(other, "listening");
 try {
-  await assert.rejects(connect({ socket: wrong }), /protocol 9.*protocol 99/);
+  await assert.rejects(connect({ socket: wrong }), /protocol 10.*protocol 99/);
 } finally {
   other.close();
 }

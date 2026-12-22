@@ -9,6 +9,7 @@ const messages = {
   noActiveRun: "No active run",
   queueFull: "Too many pending prompts",
   invalidCursor: "Invalid session cursor",
+  invalidForkPoint: "Fork requires the end of a completed agent turn",
   missingModel: "Select a model in the session options or configuration file",
   unknownModel: "Unknown model",
 };

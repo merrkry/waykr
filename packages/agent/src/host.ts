@@ -54,6 +54,11 @@ export interface SessionOptions
   processEnv?: Readonly<Record<string, string>>;
 }
 
+export interface ForkSessionOptions extends SessionOptions {
+  /** Completed turn sequence in the source session. Defaults to its latest sequence. */
+  throughSequence?: number;
+}
+
 const makeHost = Effect.fn("makeHost")(function* ({
   dataDir,
   configPath,
@@ -101,7 +106,11 @@ export async function openLocalHost(
     return (closing ??= runtime.dispose());
   }
 
-  function build(settings: SessionOptions, id?: string) {
+  function build(
+    settings: SessionOptions,
+    id?: string,
+    forkFrom?: { sourceId: string; throughSequence?: number },
+  ) {
     const processEnv =
       settings.processEnv === undefined ? defaultProcessEnv() : { ...settings.processEnv };
     return runtime.runPromise(
@@ -119,9 +128,23 @@ export async function openLocalHost(
           return yield* invalid("Unknown authentication settings");
         }
         const provider = yield* prepareProvider(model, settings.inference, auth, directory, http);
+        if (settings.cwd !== undefined) {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          if (!settings.cwd) {
+            return yield* invalid("Expected a working directory");
+          }
+          const resolved = path.resolve(settings.cwd);
+          if ((yield* fs.stat(resolved)).type !== "Directory") {
+            return yield* invalid("Expected a working directory: " + resolved);
+          }
+        }
+        const targetId = forkFrom
+          ? yield* store.fork(forkFrom.sourceId, forkFrom.throughSequence)
+          : id;
         const child = yield* Scope.fork(scope);
         const build = Effect.gen(function* () {
-          const { session, cwd } = yield* store.acquire(id, settings.cwd);
+          const { session, cwd } = yield* store.acquire(targetId, settings.cwd);
           const reportActivity = options.onActivity;
           const agent = yield* makeLocalAgent({
             ...settings,
@@ -169,6 +192,17 @@ export async function openLocalHost(
   function open({ reserveDetach = false, ...settings }: SessionOptions, id?: string) {
     return handles.open({ reserveDetach }, () => build(settings, id));
   }
+  function forkSession(
+    sessionId: string,
+    { reserveDetach = false, throughSequence, ...settings }: ForkSessionOptions = {},
+  ) {
+    return handles.open({ reserveDetach }, () =>
+      build(settings, undefined, {
+        sourceId: sessionId,
+        ...(throughSequence !== undefined && { throughSequence }),
+      }),
+    );
+  }
   return {
     /** Logical reservations and retained bytes across all sessions, including detached work. */
     resourceUsage: resources.usage,
@@ -178,6 +212,7 @@ export async function openLocalHost(
       runtime.runPromise(store.catalog.list(options)),
     createSession: (settings: SessionOptions = {}) => open(settings),
     resumeSession: (sessionId: string, settings: SessionOptions = {}) => open(settings, sessionId),
+    forkSession,
     attachSession: handles.attachSession,
     close: closeHost,
     [Symbol.asyncDispose]: closeHost,

@@ -47,6 +47,11 @@ export interface RemoteSessionOptions
   processEnv?: Readonly<Record<string, string>>;
 }
 
+export interface RemoteForkSessionOptions extends RemoteSessionOptions {
+  /** Completed turn sequence in the source session. Defaults to its latest sequence. */
+  throughSequence?: number;
+}
+
 const settingsFor = Schema.decodeUnknownOption(SessionSettings, { onExcessProperty: "error" });
 const isPolicy = Schema.is(OnDisconnect);
 const isSessionCode = Schema.is(SessionErrorCode);
@@ -132,7 +137,11 @@ export async function connect(options: ConnectOptions) {
     }
     const close = () => (closing ??= shutdown());
 
-    async function open(options: RemoteSessionOptions, sessionId?: string) {
+    async function open(
+      options: RemoteSessionOptions,
+      sessionId?: string,
+      fork?: { throughSequence?: number },
+    ) {
       if (closing) {
         throw new ConnectionError("Waykr client closed");
       }
@@ -145,6 +154,12 @@ export async function connect(options: ConnectOptions) {
       if (cwd === "") {
         throw new ConnectionError("Expected a working directory");
       }
+      if (
+        fork?.throughSequence !== undefined &&
+        (!Number.isSafeInteger(fork.throughSequence) || fork.throughSequence < 0)
+      ) {
+        throw new RangeError("Invalid fork sequence");
+      }
       const settings = settingsFor({ ...overrides, processEnv });
       if (Option.isNone(settings) || !isPolicy(onDisconnect)) {
         throw new ConnectionError("Invalid remote session settings");
@@ -155,14 +170,28 @@ export async function connect(options: ConnectOptions) {
         onDisconnect,
         ...(cwd !== undefined && { cwd: resolve(cwd) }),
       } as const;
-      if (!fitsFrame({ ...request, sessionId })) {
+      if (
+        !fitsFrame({
+          ...request,
+          sessionId,
+          ...(fork?.throughSequence !== undefined && { throughSequence: fork.throughSequence }),
+        })
+      ) {
         throw new ConnectionError("Remote session settings exceed the protocol frame limit");
       }
       usedSessions = true;
       const opened = await runtime.runPromise(
         (sessionId === undefined
           ? client.createSession({ ...request, cwd: request.cwd ?? process.cwd() })
-          : client.resumeSession({ ...request, sessionId })
+          : fork
+            ? client.forkSession({
+                ...request,
+                sessionId,
+                ...(fork.throughSequence !== undefined && {
+                  throughSequence: fork.throughSequence,
+                }),
+              })
+            : client.resumeSession({ ...request, sessionId })
         ).pipe(Effect.mapError(failure)),
       );
       return session(opened);
@@ -193,6 +222,13 @@ export async function connect(options: ConnectOptions) {
       createSession: (options: RemoteSessionOptions = {}) => open(options),
       resumeSession: (sessionId: string, options: RemoteSessionOptions = {}) =>
         open(options, sessionId),
+      forkSession: (
+        sessionId: string,
+        { throughSequence, ...options }: RemoteForkSessionOptions = {},
+      ) =>
+        open(options, sessionId, {
+          ...(throughSequence !== undefined && { throughSequence }),
+        }),
       /** Claim a live session on this server with its existing environment. */
       async attachSession(
         sessionId: string,

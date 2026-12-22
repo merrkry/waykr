@@ -25,7 +25,7 @@ export type { Discovery } from "./context.js";
 export type { PathOptions } from "./config.js";
 export type { HostLimits } from "./resources.js";
 export type { ExecutionActivity } from "./execution/supervisor.js";
-export type { HostActivityEvent, HostOptions, SessionOptions } from "./host.js";
+export type { ForkSessionOptions, HostActivityEvent, HostOptions, SessionOptions } from "./host.js";
 export type { McpServer } from "./mcp/client.js";
 
 /** Resolve the user's storage and optional configuration paths without opening a host. */
