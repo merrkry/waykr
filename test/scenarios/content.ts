@@ -36,7 +36,9 @@ const scenario = Effect.gen(function* () {
     args: ["-c", String.raw`printf '\377\360\237\215\216'`],
   });
   yield* runtime.result(processId);
-  const processOutput = (yield* runtime.execution(processId)).output;
+  const proc = yield* runtime.execution(processId);
+  assert.equal(proc.kind, "process");
+  const processOutput = proc.output;
   const invalid = readContent(processOutput, 0, 3);
   assert.deepEqual(invalid.parts, [{ type: "text", text: "�", lossy: true }]);
   assert.equal(invalid.next, 1);
@@ -48,7 +50,9 @@ const scenario = Effect.gen(function* () {
     code: 'text("before"); displayImage(file("one.png")); text("after")',
   });
   yield* runtime.result(id);
-  const output = (yield* runtime.execution(id)).output;
+  const script = yield* runtime.execution(id);
+  assert.equal(script.kind, "quickjs");
+  const output = script.output;
   const all = readContent(output, 0, 4096);
   assert.deepEqual(all.parts, [
     { type: "text", text: "before" },

@@ -12,6 +12,17 @@ const scenario = Effect.gen(function* () {
     return result.value.value;
   });
 
+  assert.deepEqual(
+    yield* run(`
+      const worker=await js("return input + 1", {input:41})
+      const merged=await bash("printf hello")
+      const split=await bash("printf out; printf err >&2; exit 7",{stderr:"separate"})
+      const {output}=await merged.result()
+      const {stdout,stderr,exitCode}=await split.result()
+      return [await worker.result(),await output.text(),await stdout.text(),await stderr.text(),exitCode]
+    `),
+    [42, "hello", "out", "err", 7],
+  );
   // Direct arguments must survive without shell expansion or extra parsing.
   const literal = '$(printf wrong) "two words" $HOME; *';
   assert.deepEqual(
@@ -20,7 +31,7 @@ const scenario = Effect.gen(function* () {
     const p = await spawn({runtime:"process", executable:"printf", args:["%s",input]})
     const status = await p.result()
     const reader = p.content.reader()
-    return [status, (await reader.read()).parts[0].text, (await reader.read()).eof]
+    return [{exitCode:status.exitCode}, (await reader.read()).parts[0].text, (await reader.read()).eof]
   `,
       literal,
     ),
@@ -54,9 +65,9 @@ const scenario = Effect.gen(function* () {
     await p.stdin.write("continued")
     await p.stdin.close()
     const exit = await p.result()
-    const q = await spawn({runtime:"process", executable:"cat", stdin:p.stdout})
+    const q = await spawn({runtime:"process", executable:"cat", stdin:exit.stdout})
     await q.result()
-    return [exit, await q.stdout.text()]
+    return [{exitCode:exit.exitCode}, await q.stdout.text()]
   `,
       server,
     ),

@@ -141,7 +141,7 @@ await runScenario(
       [128, [128, 129]],
     );
     const limited = yield* testRuntime({
-      limits: { maxRunning: 1, historyBytes: 1024, maxResultBytes: 512 },
+      limits: { maxQuickJS: 1, historyBytes: 1024, maxResultBytes: 512 },
     });
     const paused = yield* Deferred.make<Array<Schema.Json>>();
     const owner = yield* limited.evaluate(

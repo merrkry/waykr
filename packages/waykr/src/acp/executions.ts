@@ -36,7 +36,8 @@ function render(item: ExecutionInfo): SessionUpdate {
     toolCallId: idFor(item),
     name: "exec",
     kind: "execute",
-    title: "QuickJS #" + item.id,
+    title:
+      item.kind === "mcp" ? item.server + "." + item.tool + " #" + item.id : "QuickJS #" + item.id,
     status: status === "running" ? "in_progress" : status === "succeeded" ? "completed" : status,
     capabilities,
     content: output.length
@@ -143,7 +144,7 @@ export function trackExecutions(
       if (item.toolCallId) {
         remember(id, closing ? "cancelled" : "failed");
       }
-      if (!closing && item.kind === "quickjs") {
+      if (!closing && item.kind !== "process") {
         await send({
           sessionUpdate: "tool_call_update",
           toolCallId: id,
@@ -209,7 +210,11 @@ export function trackExecutions(
     },
     async cancel(this: void, kind: Work, id: string) {
       const item = live.get(id);
-      if (!item || item.kind !== kind || !(await agent.cancelExecution(item.id))) {
+      if (
+        !item ||
+        (item.kind === "process") !== (kind === "process") ||
+        !(await agent.cancelExecution(item.id))
+      ) {
         throw RequestError.invalidParams();
       }
       return {};

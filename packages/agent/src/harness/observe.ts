@@ -24,9 +24,18 @@ function describe(error: unknown) {
 export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
   const consumer = makeOutputConsumer();
   const peek = Effect.fnUntraced(function* (id: number, maxBytes: number) {
-    const { output } = yield* runtime.execution(id);
+    const job = yield* runtime.execution(id);
     const state = yield* runtime.status(id);
-    const page = yield* Effect.try({ try: () => consumer(output, maxBytes), catch: asInputError });
+    const page =
+      job.kind === "mcp"
+        ? {
+            part: undefined,
+            omittedBytes: 0,
+            eof: state.status !== "running",
+            commit: () => true,
+            more: false,
+          }
+        : yield* Effect.try({ try: () => consumer(job.output, maxBytes), catch: asInputError });
     return { ...state, ...page };
   });
 
@@ -255,7 +264,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
           append({ id, kind, status, output: "Consumed by a concurrent observation" });
           break;
         }
-        // Show live work and retained replies once per observation. Never
+        // Show live work and publications once per observation. Never
         // displace output or its continuation to make room for references.
         if (kind === "quickjs" && !readMore) {
           const linked = { ...update, ...runtime.references(id, referenceLimit) };

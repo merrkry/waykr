@@ -134,8 +134,10 @@ export const serve = Effect.fn("serve")(function* (
           fitsFrame(items) ? Effect.succeed(items) : Effect.fail("tooLarge" as const),
         ),
       ),
-    cancelExecution: ({ handle, id }, { client }) =>
-      request(async () => (await sessions.get(client.id, handle)).cancelExecution(id)),
+    cancelExecution: ({ handle, id, recursive = false }, { client }) =>
+      request(async () =>
+        (await sessions.get(client.id, handle)).cancelExecution(id, { recursive }),
+      ),
     cacheStats: ({ handle }, { client }) =>
       request(async () => (await sessions.get(client.id, handle)).cacheStats()),
     getRun: ({ handle, runId }, { client }) =>

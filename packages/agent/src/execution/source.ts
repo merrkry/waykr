@@ -21,14 +21,13 @@ const ResultSource = Schema.Struct({
   // The model sees the length as a hint. Reads use the stored result's size.
   byteLength: Schema.optionalKey(Schema.Natural),
 });
-const retained = { id: Schema.Natural, attachment: Schema.Natural };
 export const ReplySource = Schema.Struct({
   type: Schema.Literal("reply"),
-  ...retained,
+  id: Schema.Natural,
 });
 export const AttachmentSource = Schema.Struct({
   type: Schema.Literal("attachment"),
-  ...retained,
+  id: Schema.Natural,
   part: Schema.Natural,
 });
 export const McpSource = Schema.Union([ReplySource, AttachmentSource]);

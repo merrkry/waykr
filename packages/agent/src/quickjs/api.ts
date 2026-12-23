@@ -47,19 +47,20 @@ Use await lookup("build") to get a handle for a named job. Names are exact, nonb
   },
   {
     names: [
-      ...members("Job", "id result outcome status observe cancel release"),
+      ...members("Job", "id result outcome status children observe cancel release"),
       "Observation",
       ...members("Outcome", "status value error"),
     ],
     declarations: `interface Observation { readonly __observation: unique symbol }
-interface Job<T = unknown> {
+interface Job<T = unknown, R = ImageReference> {
   id: number
   result(): Promise<T>                 // repeatable, throws on failure or cancellation
   outcome(): Promise<Outcome<T>>
   status(): Promise<Summary>
+  children(): Promise<Summary[]> // retained direct children, including completed jobs
   observe(): Observation               // return job.observe() to show output, status and result. Return job for the handle only.
-  readonly content: Content
-  cancel(): Promise<null> // children survive
+  readonly content: Content<R>
+  cancel(options?:{recursive?:boolean}): Promise<null> // children survive by default
   release(): Promise<null>
 }
 
@@ -67,9 +68,9 @@ type Outcome<T> =
   | {status: "succeeded", value: T}
   | {status: "failed", error: unknown}
   | {status: "cancelled"}`,
-    details: `A script delivers its final return value, or null if omitted. Published snapshots are separate. A process delivers {exitCode} or {signal}, including nonzero exits. Output remains separate.
+    details: `A script delivers its final return value, or null if omitted. Published snapshots are separate. Process results include exitCode or signal and readable output references.
 Use await execution(42).outcome() to inspect failure or cancellation as data. Both result() and outcome() reject for the calling script or an expired result.
-cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result, output and publications for everyone.`,
+cancel() requests cancellation. Pass {recursive:true} to include running descendants, even after this job finishes. Wait for outcome() before release(). Releasing completed work discards its result, output and publications for everyone.`,
   },
   {
     names: [
@@ -96,14 +97,18 @@ Labels are unique per job while retained. Lookup fails immediately if missing. S
     names: [
       "list",
       "Job.status",
-      ...members("Summary", "id parentId label preview kind streams resultAvailable status"),
+      ...members(
+        "Summary",
+        "id parentId label preview kind server tool streams resultAvailable status",
+      ),
     ],
     declarations: `type Summary = {
-  id: number, parentId?: number, label?: string, preview: string, kind: "quickjs" | "process", resultAvailable: boolean
+  id: number, parentId?: number, label?: string, preview: string, kind: "quickjs" | "process" | "mcp", resultAvailable: boolean
+  server?:string, tool?:string
   streams?: "merged" | "separate"
   status: "running" | "succeeded" | "failed" | "cancelled"
 }`,
-    details: `Use await execution(42).status() to inspect one job. Tool output can show a few running children. Find all retained direct children with (await list()).filter(j => j.parentId === 42). The creator's ID stays the same even if its own record expires.
+    details: `Use await execution(42).status() to inspect one job. Tool output can show a few running children. Find all retained direct children with await execution(42).children(). The creator's ID stays the same even if its own record expires.
 Output may remain unread after a job finishes. A process may also close its output before it exits.`,
   },
   {
@@ -116,7 +121,8 @@ Output may remain unread after a job finishes. A process may also close its outp
       "lossy",
     ],
     declarations: `type Budget = {waitMs?: number, maxBytes?: number}
-interface Content<R = {type:"image", source:FileSource | Snapshot | ResultSource}> {
+type ImageReference = {type:"image", source:FileSource | Snapshot | ResultSource}
+interface Content<R = ImageReference> {
   reader(options?: {cursor?: string | null}): ContentReader<R>
 }
 interface ContentReader<R> extends AsyncIterable<ContentChunk<R>> {
@@ -137,6 +143,7 @@ Separate stdout and stderr are decoded independently and tagged by stream. Their
       "bash",
       "spawn",
       "quickjs",
+      "js",
       "process",
       "connect",
       "exitCode",
@@ -147,6 +154,7 @@ Separate stdout and stderr are decoded independently and tagged by stream. Their
     ],
     requires: "execution.spawn",
     declarations: `// Await launch, then await job.result() for completion. Child scripts receive input.
+declare function js(code:string, options?:{input?:Json,label?:string}): Promise<Job>
 declare function spawn(spec: {runtime:"quickjs", code:string, input?:Json, label?:string}): Promise<Job>
 type Options = {label?:string, cwd?:string, stdin?:Data | Source | {type:"interactive"}} // default closed. Data or Source sends input then EOF.
 declare function spawn(spec: Options & {runtime:"process", executable:string, args?:string[]}): Promise<ProcessJob> // always separate stdout and stderr, no stderr option
@@ -154,10 +162,10 @@ declare function bash(command:string, options?:Options): Promise<BashJob>
 declare function bash(command:string, options:Options & {stderr:"separate"}): Promise<ProcessJob>
 declare function connect(command:string | string[], options?:{label?:string, cwd?:string}): Promise<ProcessJob> // interactive stdin, e.g. const p = await connect(["cmd", ...args])
 type Exit = {exitCode:number} | {signal:string}
-interface ProcessJob extends Job<Exit> { stdout:Output, stderr:Output, stdin:Sink }
-interface BashJob extends Job<Exit> { output:Output, stdin:Sink } // merged stdout + stderr`,
+interface ProcessJob extends Job<Exit & {stdout:Output, stderr:Output}> { stdout:Output, stderr:Output, stdin:Sink }
+interface BashJob extends Job<Exit & {output:Output}> { output:Output, stdin:Sink } // merged stdout + stderr. Read with await job.output.text() or await (await job.result()).output.text()`,
     details: String.raw`Use a command string with Bash or an argument array for direct execution in connect(). Both give separate stdout and stderr. For finite input use bash or spawn. stdin defaults to closed. A string, Uint8Array (up to 1 MiB) or source sends data then EOF. Pass file(path), p.stdout or a snapshot to forward bytes without loading them into JS. An input source can fail after launch. Check await p.outcome().
-Each child uses a normal slot. Launches queue if this session is full and may fail with CapacityExceeded if the host is full. A label must be unique while the job is queued or retained.
+QuickJS, process and MCP jobs have independent limits. Launches queue if their session limit is reached and may fail with CapacityExceeded if the host is full. A label must be unique while the job is queued or retained.
 spawn({runtime:"quickjs", code:"return input + 1", input:4}) launches another script. input is a local variable, also available as arguments[0].`,
   },
   {
@@ -270,13 +278,14 @@ Returning a job anywhere keeps its handle. Return job.observe() directly to show
   },
   {
     names: [
+      "McpJob",
       ...members("McpReply", "json source isError"),
       ...members("CallToolResult", "content structuredContent isError _meta"),
       "McpReference",
-      ...members("ReplySource", "type id attachment content"),
-      ...members("ReplyRef", "type id attachment"),
-      ...members("Attachment", "type id attachment part"),
-      ...members("AttachmentRef", "type id attachment part"),
+      ...members("ReplySource", "type id content"),
+      ...members("ReplyRef", "type id"),
+      ...members("Attachment", "type id part"),
+      ...members("AttachmentRef", "type id part"),
       "byteSource",
       "image",
     ],
@@ -294,6 +303,7 @@ export const declarations = topics
 const parents = new Map([
   ["processjob", "job"],
   ["bashjob", "job"],
+  ["mcpjob", "job"],
   ["filesource", "readable"],
   ["resultsource", "readable"],
   ["readable", "source"],

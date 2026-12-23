@@ -161,7 +161,7 @@ export const service = RpcGroup.make(
     error,
   }),
   Rpc.make("cancelExecution", {
-    payload: { ...reference, id: Schema.Int },
+    payload: { ...reference, id: Schema.Int, recursive: Schema.optionalKey(Schema.Boolean) },
     success: Schema.Boolean,
     error,
   }),

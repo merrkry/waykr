@@ -95,7 +95,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
     })
     // Promise resolution and JSON serialization probe these names implicitly.
     const available = key => typeof key === "string" && key !== "then" && key !== "toJSON"
-    const callTool = async (...args) => new McpReply(await invoke("mcp.call", ...args))
+    const callTool = async (...args) => execution(await invoke("mcp.call", ...args))
     globalThis.mcp = new Proxy(callTool, {
       get(_, server) {
         if (!available(server)) return undefined
@@ -127,7 +127,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
   if (bindings.includes("execution.cancel")) {
   ${streamPrelude}
     class ReplySource extends Readable {
-      get content() { return new Content(this.id, this.attachment) }
+      get content() { return new Content(this.id) }
     }
     class Publication extends Readable {
       async value() {
@@ -167,6 +167,9 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
         const { status } = reply
         const data = reply.structured ? restore(reply.structured,reply.data)
           : reply.executionId === undefined ? reply.data : new Execution(reply.executionId)
+        if (reply.kind === "mcp") return { status, value: new McpReply(data) }
+        if (reply.streams === "merged") return { status, value: {...data, output:this.output} }
+        if (reply.streams === "separate") return { status, value: {...data, stdout:this.stdout,stderr:this.stderr} }
         if (status === "succeeded") return { status, value: data }
         if (status === "failed") return { status, error: data }
         return { status }
@@ -179,7 +182,8 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
         failure.id = this.id
         throw failure
       }
-      cancel() { return invoke("execution.cancel", this.id) }
+      children() { return invoke("execution.children", this.id) }
+      cancel(...args) { return invoke("execution.cancel", this.id,...args) }
       release() { return invoke("execution.release", this.id) }
     }
     // A reference passed through JSON needs its methods restored explicitly.
@@ -192,6 +196,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
     globalThis.execution = id => new Execution(id)
     globalThis.lookup = async label => new Execution(await invoke("execution.lookup", label))
     if (bindings.includes("execution.spawn")) {
+      globalThis.js = async (code, options = {}) => spawn({...options,runtime:"quickjs",code})
       globalThis.spawn = async spec => new Execution(await invoke("execution.spawn", processOptions(spec)))
     }
     if (bindings.includes("bash")) {

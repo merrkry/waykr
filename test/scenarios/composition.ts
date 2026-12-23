@@ -21,7 +21,7 @@ const countCode = `
 `;
 
 const composition = Effect.fnUntraced(function* (recursive: boolean) {
-  const runtime = yield* testRuntime({ limits: { maxRunning: recursive ? 3 : 2 } });
+  const runtime = yield* testRuntime({ limits: { maxQuickJS: recursive ? 3 : 2 } });
   const reading = yield* Deferred.make<void>();
   const issues = yield* Deferred.make<Array<number>>();
   let queries = 0;

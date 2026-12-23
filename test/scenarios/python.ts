@@ -8,7 +8,7 @@ import { json } from "#agent/execution/result.js";
 import { runScenario, testHarness, testRuntime } from "./setup.js";
 
 const joinCode = `
-  const reply = await mcp.tracker["list-issues"]({})
+  const reply = await (await mcp.tracker["list-issues"]({})).result()
   if (reply.isError) throw Error("Issue lookup failed")
   const issues = (await reply.json()).structuredContent.issues
   const p = await spawn({
@@ -137,7 +137,7 @@ const scenario = Effect.gen(function* () {
           args: ["-c", "import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))", input.output, String(input.code)]
         })
         const status = await p.result()
-        return [status, await p.stdout.json().catch(e => e.name), await p.stderr.text()]
+        return [{exitCode:status.exitCode}, await status.stdout.json().catch(e => e.name), await status.stderr.text()]
       `,
     });
     assert.deepEqual(yield* runtime.result(id), {

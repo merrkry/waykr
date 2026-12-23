@@ -341,7 +341,7 @@ const scenario = Effect.gen(function* () {
   const h = yield* testHarness({
     ...options,
     systemPrompt: "Custom prompt",
-    limits: { maxRunning: 2 },
+    limits: { maxQuickJS: 2 },
   });
   const requests: Array<Array<Message>> = [];
   const capture = (ctx: TranscriptContext) => {

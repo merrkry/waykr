@@ -91,9 +91,9 @@ const scenario = Effect.gen(function* () {
     const first = await r.read({maxBytes: 2})
     const rest = await p.stdout.textReader({cursor:r.cursor}).read()
     const err = await p.stderr.byteReader().read()
-    return [exit.exitCode,first.data,rest.data,[...err.data],await execution(p.id).result()]
+    return [exit.exitCode,first.data,rest.data,[...err.data],(await execution(p.id).result()).exitCode]
   `),
-    [9, "a", "中b", [101, 114, 114], { exitCode: 9 }],
+    [9, "a", "中b", [101, 114, 114], 9],
   );
 
   const named = yield* runtime.evaluate({

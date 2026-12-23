@@ -50,7 +50,7 @@ const scenario = Effect.gen(function* () {
   });
   let observed: Array<ToolResultMessage> = [];
   const code = `
-   const reply=await mcp.media.plot({query:"mixed"})
+   const reply=await (await mcp.media.plot({query:"mixed"})).result()
    const raw=await reply.json()
    raw.content[1].data="changed"
    const reader=reply.source.content.reader()
@@ -85,12 +85,10 @@ const scenario = Effect.gen(function* () {
   assert.equal(observed.length, 1);
   const shown = observed[0]!.content;
   const updates = shown.flatMap((p) => (p.type === "text" ? [p.text] : []));
-  assert.equal(updates.filter((body) => body.includes('"mcpReplies"')).length, 1);
-  const update = updates.find((body) => body.includes('"mcpReplies"'))!;
-  assert.partialDeepStrictEqual(JSON.parse(update), {
-    id: owner.id,
-    mcpReplies: [{ type: "reply", id: owner.id, attachment: 1 }],
-  });
+  const mcpJob = (yield* runtime.children(owner.id)).find((j) => j.kind === "mcp");
+  assert.ok(mcpJob);
+  assert.partialDeepStrictEqual(mcpJob, { server: "media", tool: "plot", status: "succeeded" });
+  assert.doesNotMatch(updates.join(""), /internal caption/);
   assert.deepEqual(
     shown.filter((p) => p.type === "image"),
     [{ type: "image", mimeType: "image/png", data: png }],
@@ -110,7 +108,9 @@ const scenario = Effect.gen(function* () {
     useReservedSlot: true,
     code: `
     const saved = await execution(${owner.id}).result()
-    const source = byteSource(saved.reply.source)
+    const children = await execution(${owner.id}).children()
+    const plot = children.find(j => j.kind === "mcp" && j.tool === "plot")
+    const {source} = await execution(plot.id).result()
     const {parts} = await source.content.reader({cursor:saved.cursor}).read()
     const picture = parts[0].reference.source
     const chunk = await picture.byteReader().read({maxBytes:4})
@@ -176,6 +176,18 @@ const scenario = Effect.gen(function* () {
   // must not pin any of the attachment past release.
   const pending = yield* runtime.source(Schema.decodeUnknownSync(AttachmentSource)(data.picture));
   yield* runtime.release(owner.id);
+  assert.deepEqual(
+    yield* run(
+      `
+    const job=execution(input)
+    const result=await job.result()
+    return [(await result.json()).structuredContent, (await job.content.reader().read()).parts[0].text]
+  `,
+      mcpJob.id,
+    ),
+    [{ code: 37 }, "internal caption"],
+  );
+  yield* runtime.release(mcpJob.id);
   // A returned attachment references its owner. It does not duplicate the
   // bytes or reissue the MCP request when another observer asks for it.
   const expired = yield* makeObserver(runtime, true)(
@@ -198,13 +210,13 @@ const scenario = Effect.gen(function* () {
  `,
       data,
     ),
-    Array.from({ length: 4 }, () => ["ExecutionExpired", owner.id]),
+    Array.from({ length: 4 }, () => ["ExecutionExpired", mcpJob.id]),
   );
   assert.equal(yield* calls, 1);
 
   assert.deepEqual(
     yield* run(`
-   const r=await mcp("media","plot",{query:"binary"})
+   const r=await (await mcp("media","plot",{query:"binary"})).result()
    const tooLargeJson=await r.json().catch(e=>e.message.includes("1 MiB"))
    const source=(await r.source.content.reader().read()).parts[0].reference.source
    const length=await bash("wc -c",{stdin:source})
@@ -219,8 +231,8 @@ const scenario = Effect.gen(function* () {
   assert.equal(yield* calls, 2);
   assert.deepEqual(
     yield* run(`
-   const a=await mcp.media.plot({query:"failure"})
-   const b=await mcp.media.plot({query:"other"})
+   const a=await (await mcp.media.plot({query:"failure"})).result()
+   const b=await (await mcp.media.plot({query:"other"})).result()
    const reader=a.source.content.reader()
    await reader.read()
    const wrong=await b.source.content.reader({cursor:reader.cursor}).read().catch(e=>e.message.includes("cursor"))
@@ -230,7 +242,7 @@ const scenario = Effect.gen(function* () {
   );
   assert.equal(yield* calls, 4);
   const input = { query: "fields", as: "source", source: true, mode: "inline" };
-  const handle = yield* run("return mcp.source.source(input)", input);
+  const handle = yield* run("return (await mcp.source.source(input)).result()", input);
   assert.ok(handle && typeof handle === "object" && "source" in handle);
   assert.deepEqual(Object.keys(handle).sort(), ["isError", "source"]);
   assert.deepEqual(
@@ -240,7 +252,7 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(
     yield* run(
       `
-      const reply=await mcp("media", "then", input)
+      const reply=await (await mcp("media", "then", input)).result()
       const failed=await Promise.all([
         mcp.media.plot(input, {as:"source"}), mcp("media", "then", null)
       ].map(p=>p.then(()=>false,()=>true)))
@@ -258,14 +270,14 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(inputs, [JSON.stringify(input), JSON.stringify(input)]);
   assert.deepEqual(
     yield* run(`
-      const {source:old}=await mcp.media.plot({query:"binary"})
+      const {source:old}=await (await mcp.media.plot({query:"binary"})).result()
       const child=(await old.content.reader().read()).parts[0].reference.source
-      const {source:current}=await mcp.media.plot({query:"binary"})
+      const {source:current}=await (await mcp.media.plot({query:"binary"})).result()
       const expired=await Promise.all([old.byteReader().read(),old.content.reader().read(),child.bytes()]
-        .map(p=>p.catch(e=>[e.name,e.id === old.id,e.attachment === old.attachment])))
+        .map(p=>p.catch(e=>[e.name,e.id === old.id])))
       return [expired,(await current.content.reader().read()).parts.length]
     `),
-    [Array.from({ length: 3 }, () => ["AttachmentExpired", true, true]), 1],
+    [Array.from({ length: 3 }, () => ["AttachmentExpired", true]), 1],
   );
   assert.equal(yield* calls, 8);
 });

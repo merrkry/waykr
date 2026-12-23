@@ -7,7 +7,9 @@ export const replyWindow = 16 * MiB;
 
 const positive = Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0)));
 export const HostLimits = Schema.Struct({
-  maxRunning: positive,
+  maxQuickJS: positive,
+  maxProcesses: positive,
+  maxMcp: positive,
   activeVmBytes: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(vmMemoryLimit))),
   snapshotBytes: positive,
   replyBytes: positive,
@@ -18,8 +20,11 @@ export type HostLimits = typeof HostLimits.Type;
 
 // Sessions share these budgets. Keep one slot, VM and reply window free
 // for a short script to inspect or cancel work when normal slots are full.
+export const executionLimits = { maxQuickJS: 32, maxProcesses: 32, maxMcp: 32 };
+export type Lane = keyof typeof executionLimits | "reserved";
+
 const defaults = {
-  maxRunning: 32,
+  ...executionLimits,
   activeVmBytes: 12 * vmMemoryLimit,
   snapshotBytes: 256 * MiB,
   replyBytes: 64 * MiB,
@@ -88,7 +93,7 @@ export function makeResources(options: HostLimits = {}) {
   const results = retention(limits.resultBytes);
   const normalReplies = replies(limits.replyBytes);
   const reservedReplies = replies(replyWindow);
-  let running = 0;
+  const running = { maxQuickJS: 0, maxProcesses: 0, maxMcp: 0 };
   let reservedSlotInUse = false;
   let active = 0;
   let reservedVmBytes = 0;
@@ -111,25 +116,25 @@ export function makeResources(options: HostLimits = {}) {
     results,
     normalReplies,
     reservedReplies,
-    acquire(reserved: boolean) {
-      if (reserved) {
+    acquire(lane: Lane) {
+      if (lane === "reserved") {
         if (reservedSlotInUse) {
           return false;
         }
         reservedSlotInUse = true;
       } else {
-        if (running >= limits.maxRunning) {
+        if (running[lane] >= limits[lane]) {
           return false;
         }
-        running++;
+        running[lane]++;
       }
       return true;
     },
-    release(reserved: boolean) {
-      if (reserved) {
+    release(lane: Lane) {
+      if (lane === "reserved") {
         reservedSlotInUse = false;
       } else {
-        running--;
+        running[lane]--;
       }
     },
     hasVmWaiters: () => waiting.size > 0,
@@ -172,7 +177,7 @@ export function makeResources(options: HostLimits = {}) {
       snapshots -= bytes;
     },
     usage: () => ({
-      running,
+      running: running.maxQuickJS + running.maxProcesses + running.maxMcp,
       reservedSlotInUse,
       waitingVMs: waiting.size,
       activeVmBytes: active + reservedVmBytes,

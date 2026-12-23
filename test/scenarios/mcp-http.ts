@@ -175,31 +175,37 @@ const scenario = Effect.gen(function* () {
   yield* check(`return JSON.stringify(await mcpCatalog.servers()).includes("private")`, false);
   for (const name of ["current", "nov", "jun"]) {
     yield* check(
-      `const r=await mcp.${name}.write({key:"${name}"}); return (await r.json()).content[0].text`,
+      `const r=await (await mcp.${name}.write({key:"${name}"})).result(); return (await r.json()).content[0].text`,
       name,
     );
   }
   yield* check(
     `
-    const r=await mcp.current.write({key:"attachment"})
+    const r=await (await mcp.current.write({key:"attachment"})).result()
     const {parts}=await r.source.content.reader().read()
     return [[...await parts[0].reference.source.bytes()],(await r.json()).structuredContent]
   `,
     [[1, 2, 3], { key: "attachment" }],
   );
-  yield* check(`return mcp.nov.write({key:"expire"}).catch(e=>e.name)`, "McpClosedError");
+  yield* check(
+    `return (await mcp.nov.write({key:"expire"})).result().catch(e=>e.cause.name)`,
+    "McpClosedError",
+  );
   assert.equal(serial, 2);
   yield* check(
-    `const r=await mcp.nov.write({key:"again"}); return (await r.json()).content[0].text`,
+    `const r=await (await mcp.nov.write({key:"again"})).result(); return (await r.json()).content[0].text`,
     "again",
   );
   assert.equal(serial, 3);
   yield* check(
-    `return mcp.current.write({key:"denied"}).catch(e=>[e.name,e.message.includes("403"),e.message.includes("private")])`,
+    `return (await mcp.current.write({key:"denied"})).result().catch(e=>[e.cause.name,e.cause.message.includes("403"),e.cause.message.includes("private")])`,
     ["McpHttpError", true, false],
   );
   for (const key of ["redirect", "lost"]) {
-    yield* check(`return mcp.current.write({key:"${key}"}).catch(e=>e.name)`, "McpTransportError");
+    yield* check(
+      `return (await mcp.current.write({key:"${key}"})).result().catch(e=>e.cause.name)`,
+      "McpTransportError",
+    );
   }
   assert.deepEqual(writes, [
     "current",

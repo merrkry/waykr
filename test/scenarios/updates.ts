@@ -18,9 +18,9 @@ const scenario = Effect.gen(function* () {
     const p = await bash("printf ok; exit 7")
     const exit = await p.result()
     return [(await p.status()).streams,Object.keys(p), JSON.stringify(p) === JSON.stringify({id:p.id}),
-      (await p.status()).status, await p.output.text(), exit, await p.result()]
+      (await p.status()).status, await exit.output.text(), exit.exitCode, (await p.result()).exitCode]
   `),
-    ["merged", ["id"], true, "succeeded", "ok", { exitCode: 7 }, { exitCode: 7 }],
+    ["merged", ["id"], true, "succeeded", "ok", 7, 7],
   );
   const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
   assert.equal(

@@ -188,8 +188,7 @@ export const valuePrelude = String.raw`
           if (v.type === "stdin") return objects[id] = execution(v.id).stdin
           const options = {cursor:v.cursor}
           if (v.source) return objects[id] = byteSource(v.source)[v.type](options)
-          const content = v.attachment === null ? execution(v.id).content
-            : byteSource({type:"reply",id:v.id,attachment:v.attachment}).content
+          const content = execution(v.id).content
           return objects[id] = v.type === "content" ? content : content.reader(options)
         }
         case "source": return objects[id] = byteSource(v)
