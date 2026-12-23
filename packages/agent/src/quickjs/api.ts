@@ -262,7 +262,13 @@ Returning a job anywhere keeps its handle. Return job.observe() directly to show
   },
 
   {
-    names: members("mcpCatalog", "servers tools search describe"),
+    names: [
+      ...members("mcpCatalog", "servers tools search describe"),
+      "McpServer",
+      "McpTool",
+      "McpSearch",
+      "CatalogResult",
+    ],
     requires: "mcpCatalog.servers",
     lookupOnly: true,
     declarations: catalogGuide,
@@ -279,6 +285,7 @@ Returning a job anywhere keeps its handle. Return job.observe() directly to show
   {
     names: [
       "McpJob",
+      "McpBlock",
       ...members("McpReply", "json source isError"),
       ...members("CallToolResult", "content structuredContent isError _meta"),
       "McpReference",
