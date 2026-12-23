@@ -114,6 +114,18 @@ function outputKind(execution: Execution) {
   };
 }
 
+// Scoped diagnostics. Never include program text, arguments or result contents.
+export type ExecutionTrace =
+  | ({ type: "settled"; id: number; status: State["status"] } & ReturnType<typeof outputKind>)
+  | { type: "waiting"; id: number; caller: number }
+  | {
+      type: "read";
+      id: number;
+      caller: number;
+      source: RetainedSource["type"] | "result";
+      bytes: number;
+    };
+
 export interface Observation {
   waitMs?: number;
   offset?: number;
@@ -125,8 +137,19 @@ export const makeSupervisor = <B extends Execution = Execution>(
   onPressure: (event: CapacityPressure) => void = () => {},
   generation = 0,
   resources = makeResources(),
+  onTrace?: (event: ExecutionTrace) => void,
 ) =>
   Effect.gen(function* () {
+    // A diagnostic sink must never strand a slot or prevent waiter delivery.
+    const trace =
+      onTrace &&
+      ((event: ExecutionTrace) => {
+        try {
+          onTrace?.(event);
+        } catch {
+          onTrace = undefined;
+        }
+      });
     const limits = { ...defaults, ...options };
     for (const [name, value] of Object.entries(limits)) {
       if (!Number.isSafeInteger(value) || value <= 0) {
@@ -229,6 +252,12 @@ export const makeSupervisor = <B extends Execution = Execution>(
       // Closing a channel can immediately resume a waiting consumer. Publish
       // the terminal state and result before waking it.
       const closeChannels = () => {
+        trace?.({
+          type: "settled",
+          id,
+          ...outputKind(entry.execution),
+          status: entry.state.status,
+        });
         releaseSlot(slot);
         for (const channel of entry.channels) {
           channel.end();
@@ -535,19 +564,26 @@ export const makeSupervisor = <B extends Execution = Execution>(
       ref: RetainedSource,
       offset: number,
       limit: number,
+      caller?: number,
     ) {
+      let page;
       if (ref.type === "publication") {
         const stored = yield* publication(ref);
-        return yield* Effect.try({ try: () => stored.read(offset, limit), catch: asInputError });
+        page = yield* Effect.try({ try: () => stored.read(offset, limit), catch: asInputError });
+      } else {
+        const { reply: group } = yield* lookup(ref.id);
+        if (!group) {
+          return yield* new AttachmentExpired({ id: ref.id });
+        }
+        page = yield* Effect.try({
+          try: () => group.read(ref, offset, limit),
+          catch: asInputError,
+        });
       }
-      const { reply: group } = yield* lookup(ref.id);
-      if (!group) {
-        return yield* new AttachmentExpired({ id: ref.id });
+      if (caller !== undefined && page.data.length) {
+        trace?.({ type: "read", id: ref.id, caller, source: ref.type, bytes: page.data.length });
       }
-      return yield* Effect.try({
-        try: () => group.read(ref, offset, limit),
-        catch: asInputError,
-      });
+      return page;
     });
 
     const content = Effect.fnUntraced(function* (
@@ -600,6 +636,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
       const { state } = yield* lookup(id);
       if (state.status === "running") {
+        if (caller !== undefined) {
+          trace?.({ type: "waiting", id, caller });
+        }
         return yield* Deferred.await(state.done);
       }
       if (state.error) {
@@ -649,6 +688,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
     });
 
     return {
+      trace,
       start,
       lookupLabel,
       reservedSlotTimeoutMs: limits.reservedSlotTimeoutMs,

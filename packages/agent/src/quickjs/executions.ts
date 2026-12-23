@@ -107,10 +107,17 @@ export function executionBindings(
       Effect.map(
         host.publication(ref),
         ({ ref: { byteLength, format }, read }) =>
-          new ResultRead(
-            byteLength + 64,
-            () => new WithBytes({ format }, read(0, byteLength).data),
-          ),
+          new ResultRead(byteLength + 64, () => {
+            const data = read(0, byteLength).data;
+            host.trace?.({
+              type: "read",
+              source: "publication",
+              id: ref.id,
+              caller,
+              bytes: data.length,
+            });
+            return new WithBytes({ format }, data);
+          }),
       ),
     ),
     "execution.outcome": binding(IdArgs, ([id]) =>
@@ -120,6 +127,7 @@ export function executionBindings(
           // Reserve room for the status and the data or executionId envelope.
           new ResultRead(stored.size + 64, () => {
             const result = stored.read();
+            host.trace?.({ type: "read", source: "result", id, caller, bytes: stored.size });
             if (result.status === "cancelled") {
               return result;
             }

@@ -83,7 +83,7 @@ export function processTools(runtime: Host, parentId?: number) {
       return { data, next, eof: next === stored.size };
     }
     if (ref.type === "attachment" || ref.type === "reply" || ref.type === "publication") {
-      return yield* runtime.readRetained(ref, offset, maxBytes);
+      return yield* runtime.readRetained(ref, offset, maxBytes, parentId);
     }
     return yield* read(ref, offset, maxBytes);
   });

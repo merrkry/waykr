@@ -16,6 +16,21 @@ import type { Launch, Execution } from "./supervisor.js";
 
 const task = (run: Launch<Execution>["run"]) => () => ({ execution: { kind: "task" }, run });
 
+it.effect("a failed diagnostic sink cannot block completion or leak the last slot", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const s = yield* makeSupervisor({ maxQuickJS: 1 }, undefined, 0, undefined, () => {
+      calls++;
+      throw Error("sink closed");
+    });
+    for (const n of [1, 2]) {
+      const id = yield* s.start("job", task(Effect.succeed(json(n))));
+      expect(yield* s.result(id)).toEqual({ status: "succeeded", value: json(n) });
+    }
+    expect(calls).toBe(1);
+  }),
+);
+
 it.effect("one observer times out while the dependency keeps waiting for the result", () =>
   Effect.gen(function* () {
     const s = yield* makeSupervisor();
