@@ -4,19 +4,18 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { Effect } from "effect";
 import { response } from "./response.js";
-import { runScenario, testHarness, testRuntime } from "./setup.js";
+import { runScenario, testHarness } from "./setup.js";
 
 function checkGuide(tools: unknown, timeoutMs: number) {
   const text = JSON.stringify(tools);
   assert.match(text, /Bash, Python and JavaScript in any combination/);
   assert.match(text, new RegExp(`useReservedSlot.*${timeoutMs} ms`));
-  assert.doesNotMatch(text, /\\u2019|declare function text\(/);
+  assert.doesNotMatch(text, /\\u2019/);
+  assert.match(text, /declare function text\(value:Json\)/);
   assert.match(text, /declare function lookup\(label/);
-  assert.match(text, /const r = p\.stdout\.reader\(\)/);
-  assert.match(text, /await \w+\.checkpoint\(\)/);
-  assert.match(text, /\.reader\(\{cursor:\s*\w+\.cursor\}\)/);
-  assert.match(text, /await Promise\.all\(\[.*execution\(\d+\)\.result\(\)/);
-  assert.match(text, /await spawn\(\{runtime:/);
+  assert.match(text, /textReader\(options.*Reader<string,C>/);
+  assert.match(text, /byteReader\(options.*Reader<Uint8Array,C>/);
+  assert.match(text, /declare function spawn\(/);
   assert.match(text, /declare function image\(/);
 }
 
@@ -159,31 +158,6 @@ const scenario = Effect.gen(function* () {
   assert.match(JSON.stringify(tool), /Send JavaScript directly/);
   checkGuide(tool, 2000);
 
-  // The example should find a child even when its original reader consumed the line.
-  const example = tool.description.split("\n\n").find((block) => block.includes(".checkpoint()"));
-  assert.ok(example);
-  for (const merged of [false, true]) {
-    const runtime = yield* testRuntime();
-    const start = yield* runtime.evaluate({
-      code: String.raw`
-        const options = {stdin:{type:"interactive"}}
-        if (!input) options.stderr = "separate"
-        const child = await bash("printf 'é\\n'; read -r line", options)
-        const out = input ? child.output : child.stdout
-        return await out.reader().readLine()
-      `,
-      input: merged,
-    });
-    assert.deepEqual(yield* runtime.result(start), {
-      status: "succeeded",
-      value: { type: "json", value: "é\n" },
-    });
-    const exampleId: number = yield* runtime.evaluate({ code: example });
-    assert.deepEqual(yield* runtime.result(exampleId), {
-      status: "succeeded",
-      value: { type: "json", value: { text: "é\n", cursor: 3, byteLength: 3, eof: false } },
-    });
-  }
   assert.equal(tool.format.syntax, "lark");
   const input = requests[1]!.input;
   assert.equal(input.find((i) => i.type === "custom_tool_call")?.input, source);

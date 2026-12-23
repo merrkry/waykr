@@ -19,14 +19,12 @@ const scenario = Effect.gen(function* () {
   assert.match(content, /Promise<ContentChunk<R>>/);
   assert.doesNotMatch(content, /Uint8Array|read\(stream/);
   const bytes = String(yield* run('return api("Reader.read")'));
-  assert.match(bytes, /readExactly\(length:number/);
+  assert.match(bytes, /read\(options\?:Budget\)/);
   assert.doesNotMatch(bytes, /ContentChunk|read\(stream/);
   assert.match(String(yield* run('return api("Output.byteReader")')), /cursor\?:C/);
   assert.match(String(yield* run('return api("Content.reader")')), /cursor\?: string/);
-  assert.match(String(yield* run('return api("reader")')), /Content\.reader.*Readable\.reader/);
-  assert.match(String(yield* run('return api("RecordReader.readLine")')), /TimeoutError/);
-  assert.match(String(yield* run('return api("Reader.readUntil")')), /delimiter:string/);
-  assert.match(String(yield* run('return api("FileSource.reader")')), /RecordReader/);
+  assert.match(String(yield* run('return api("Output.bytesSnapshot")')), /Promise<Snapshot>/);
+  assert.match(String(yield* run('return api("FileSource.byteReader")')), /Reader<Uint8Array,C>/);
   assert.match(String(yield* run('return api("lookup")')), /original ID/);
   assert.match(String(yield* run('return api("Sink.end")')), /last chunk/);
   assert.match(String(yield* run('return api("return")')), /BigInt/);
@@ -78,7 +76,7 @@ const scenario = Effect.gen(function* () {
     yield* run(`
     const {id} = (await list()).find(x=>x.kind==="process")
     const p = execution(id)
-    const q = await bash("cat", {stdin: await p.output.snapshot()})
+    const q = await bash("cat", {stdin: await p.output.bytesSnapshot()})
     const r = await bash("cat", {stdin: q.output})
     return [await p.output.text(), await q.output.text(), await r.output.text()]
   `),
@@ -176,7 +174,7 @@ const scenario = Effect.gen(function* () {
     try { displayImage(p.output) } catch (error) { return error.message }
   `),
     ),
-    /snapshot/,
+    /bytesSnapshot/,
   );
   const count = (yield* runtime.list()).length;
   const display = yield* runtime.evaluate({
@@ -185,7 +183,7 @@ const scenario = Effect.gen(function* () {
     const p = await bash("cat", {stdin:file(input)})
     await p.result()
     text("before")
-    displayImage(await p.output.snapshot())
+    displayImage(await p.output.bytesSnapshot())
     displayImage(file(input))
     text("after")
     return p.id

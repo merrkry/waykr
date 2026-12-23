@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import { controlled } from "../../eval/controlled.js";
+import { open } from "../../eval/open.js";
+import { grade } from "../../eval/contract.js";
+import type { Evidence } from "../../eval/contract.js";
+import { summarize } from "../../eval/report.js";
+import { prompt } from "../../eval/run.js";
+import { play, script } from "./evaluation-support.js";
+
+for (const create of Object.values(controlled)) {
+  const task = create(3);
+  assert.equal(task.turns.length, 1);
+  assert.equal(task.suite, "controlled");
+}
+for (const create of Object.values(open)) {
+  const task = create(3);
+  assert.equal(task.suite, "open");
+  assert.ok(Object.keys(task.tools).length);
+  assert.match(prompt(task, 0), /Bash, Python/);
+}
+
+const read = controlled.readFile(3);
+const trial = await play(
+  read,
+  script('return file("package.json").json()'),
+  reply('{"version":"2.4.3"}'),
+);
+assert.ok(trial.pass);
+assert.ok(
+  !grade(read, { ...trial.evidence, replies: [{ reason: "completed", text: '"2.4.2"' }] }).pass,
+);
+const edit = controlled.editSetting(3);
+const saved = await play(
+  edit,
+  script(`return apply_patch(\u0060*** Begin Patch
+*** Update File: settings.json
+@@
+-{"limit":10,"theme":"system"}
++{"theme":"system", "limit":23}
+*** End Patch\u0060)`),
+  reply("Done"),
+);
+assert.ok(saved.pass, JSON.stringify(saved.evidence));
+assert.ok(!grade(edit, { ...saved.evidence, files: { "settings.json": '{"limit":23}' } }).pass);
+
+const running = await play(
+  controlled.liveLog(3),
+  script("return execution(1).stdout.textReader().read()"),
+  reply('{"port":4003}'),
+);
+assert.ok(running.pass, JSON.stringify(running.evidence));
+const stopped = await play(
+  controlled.stopServer(),
+  script("await execution(1).cancel(); return execution(1).outcome()"),
+  reply("Stopped"),
+);
+assert.ok(stopped.pass, JSON.stringify(stopped.evidence));
+assert.ok(!grade(controlled.stopServer(), running.evidence).pass);
+const previous = await play(
+  controlled.previousResult(3),
+  script("return execution(1).result()"),
+  reply('"release/3"'),
+);
+assert.ok(previous.pass);
+const lookup = controlled.lookupBuild(3);
+const found = await play(
+  lookup,
+  script('return (await mcp.ci.build({id:"3"})).json()'),
+  reply('"passed"'),
+);
+assert.ok(found.pass);
+assert.ok(
+  !grade(lookup, {
+    ...found.evidence,
+    events: found.evidence.events.filter((e) => e.name !== "result:build"),
+  }).pass,
+);
+
+// Exercise observable constraints independently of the program and model.
+function evidence(names: Array<string>, answers: Array<unknown>): Evidence {
+  return {
+    events: names.map((name, at) => ({ name, at })),
+    replies: answers.map((answer) => ({ reason: "completed", text: JSON.stringify(answer) })),
+    states: {},
+  };
+}
+const audit = open.auditExport(3);
+const messages = ["started", ["acct-15", "acct-18", "acct-24", "acct-30", "acct-36"]];
+const events = ["turn:0", "call:export", "reply:0", "turn:1", "result:export", "reply:1"];
+assert.ok(grade(audit, evidence(events, messages)).pass);
+assert.ok(
+  !grade(
+    audit,
+    evidence(["turn:0", "call:export", "result:export", "reply:0", "turn:1", "reply:1"], messages),
+  ).pass,
+);
+assert.ok(!grade(audit, evidence(events.toSpliced(4, 0, "call:export"), messages)).pass);
+
+const queue = open.reviewQueue(3);
+const snapshot = evidence(
+  ["turn:0", "call:queue", "result:queue", "reply:0", "turn:1", "reply:1", "turn:2", "reply:2"],
+  [35, [345, 366, 339], { core: 11, infra: 11, docs: 13 }],
+);
+assert.ok(grade(queue, snapshot).pass);
+const refreshed = {
+  ...snapshot,
+  events: snapshot.events.toSpliced(5, 0, { name: "call:queue", at: 4 }),
+};
+assert.ok(!grade(queue, refreshed).pass);
+assert.equal(summarize(lookup, found).mcpCalls, 1);
+console.log(process.versions.bun ? "bun" : "node");

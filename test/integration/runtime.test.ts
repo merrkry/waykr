@@ -44,6 +44,8 @@ for (const scenario of [
   "loop",
   "run",
   "exec",
+  "evaluation",
+  "evaluation-io",
   "providers",
   "chatgpt",
   "patch",
@@ -79,7 +81,7 @@ for (const scenario of [
           : undefined;
         const host = yield* ChildProcess.make(
           runtime,
-          [...flags, `test/dist/scenarios/${scenario}.js`, ...(root ? [root] : [])],
+          [...flags, `dist/test/scenarios/${scenario}.js`, ...(root ? [root] : [])],
           {
             ...(root && { env: { HOME: root + "/home" }, extendEnv: true }),
             stderr: "inherit",

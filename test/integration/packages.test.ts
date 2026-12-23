@@ -46,8 +46,8 @@ it("runs the packed CLI, QuickJS worker and history reader outside the workspace
       await readFile(join(app, "package.json"), "utf8"),
     );
     await writeFile(join(root, "package.json"), JSON.stringify({ type: "module" }));
-    await copyFile("test/dist/scenarios/packed.js", join(root, "packed.js"));
-    await copyFile("test/dist/scenarios/response.js", join(root, "response.js"));
+    await copyFile("dist/test/scenarios/packed.js", join(root, "packed.js"));
+    await copyFile("dist/test/scenarios/response.js", join(root, "response.js"));
     for (const runtime of ["node", "bun"]) {
       const options = { cwd: root, encoding: "utf8", timeout: 10_000 } as const;
       const output = execFileSync(runtime, [join(app, bin.waykr), "--version"], options);

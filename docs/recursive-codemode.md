@@ -49,7 +49,7 @@ In the example, the harness can stop observing execution 42 to handle the new re
 
 ## What an execution exposes
 
-While an execution runs, **input** and **output** carry data. Each reader has its own cursor. A program can read a text header, consume the declared number of binary bytes and read the next header with the same reader. A timeout, decoding error or short exact read leaves the cursor in place. A saved cursor does not keep old output from expiring.
+While an execution runs, **input** and **output** carry data. Each reader has its own cursor. Byte readers return raw bytes. Text readers advance only past complete UTF-8 characters. A timeout or decoding error leaves the cursor in place. A saved cursor does not keep old output from expiring.
 
 **Control signals** can change how the execution proceeds or ask it to stop. A program can send a final input chunk and close the pipe in one operation. Only the receiver can confirm that it processed the data.
 

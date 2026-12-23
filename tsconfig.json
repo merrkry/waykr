@@ -4,5 +4,5 @@
     "rootDir": ".",
     "noEmit": true
   },
-  "include": ["test", "packages/*/src/**/*.test.ts", "oxlint.config.ts"]
+  "include": ["test", "eval", "packages/*/src/**/*.test.ts", "oxlint.config.ts"]
 }

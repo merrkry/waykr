@@ -1,11 +1,14 @@
-import { Effect, Option, Predicate, Stream } from "effect";
+import { Clock, Effect, Option, Predicate, Stream } from "effect";
 import { asInputError, invalid } from "../input.js";
+import { decodeText } from "../execution/io.js";
 import { OutputExpired } from "../execution/supervisor.js";
 import type { ReadOptions } from "../execution/consumer.js";
 import type { OutputSource as Output, ByteSource } from "../execution/source.js";
 import { inlineBytes } from "./backend.js";
 import type { ProcessSpec, BashOptions, InlineBytes } from "./executions.js";
 import type { Host } from "../runtime.js";
+
+type Cursor = number | { offset: number; stamp: string };
 
 const encoder = new TextEncoder();
 
@@ -48,21 +51,16 @@ export function processTools(runtime: Host, parentId?: number) {
     return { data, next, eof };
   });
 
-  // Fetch raw pages. The guest owns record boundaries, UTF-8 decoding and
-  // the logical position, which may lag behind the last page it requested.
-  const readNext = Effect.fnUntraced(function* (
+  const readPage = Effect.fnUntraced(function* (
     ref: ByteSource,
-    position: number | { offset: number; stamp: string },
-    { waitMs, maxBytes = 65_536 }: ReadOptions,
+    position: Cursor,
+    maxBytes: number,
+    waitMs: number | undefined,
   ) {
-    if (maxBytes < 1 || maxBytes > inlineBytes) {
-      return yield* invalid("Invalid byte range");
-    }
     const offset = typeof position === "number" ? position : position.offset;
     if (ref.type === "file") {
       const expected = typeof position === "number" ? undefined : position.stamp;
-      const { data, eof, stamp } = yield* runtime.pageFile(ref.path, offset, maxBytes, expected);
-      return { data, eof, next: { offset: offset + data.length, stamp } };
+      return yield* runtime.pageFile(ref.path, offset, maxBytes, expected);
     }
     if (typeof position !== "number") {
       return yield* invalid("Expected a numeric offset");
@@ -87,21 +85,51 @@ export function processTools(runtime: Host, parentId?: number) {
     if (ref.type === "attachment" || ref.type === "reply") {
       return yield* runtime.readAttachment(ref, offset, maxBytes);
     }
-    const page = yield* read(ref, offset, maxBytes);
-    if (page.data.length || page.eof) {
-      return page;
+    return yield* read(ref, offset, maxBytes);
+  });
+
+  const readNext = Effect.fnUntraced(function* (
+    ref: ByteSource,
+    position: Cursor,
+    { waitMs, maxBytes = 65_536 }: ReadOptions,
+    format: "bytes" | "text",
+  ) {
+    if (maxBytes < 1 || maxBytes > inlineBytes) {
+      return yield* invalid("Invalid byte range");
     }
-    if (waitMs === 0) {
-      return undefined;
+    const offset = typeof position === "number" ? position : position.offset;
+    const deadline = waitMs === undefined ? undefined : (yield* Clock.currentTimeMillis) + waitMs;
+    for (;;) {
+      const page = yield* readPage(ref, position, maxBytes, waitMs);
+      if (!page) {
+        return undefined;
+      }
+      const data =
+        format === "bytes"
+          ? page.data
+          : yield* decodeText(page.data, page.eof && (ref.type !== "snapshot" || ref.eof));
+      if (data.length || page.eof) {
+        const end = offset + Buffer.byteLength(data);
+        return { data, next: "stamp" in page ? { offset: end, stamp: page.stamp } : end };
+      }
+      if (page.data.length === maxBytes) {
+        return yield* invalid("Increase maxBytes to fit a UTF-8 character");
+      }
+      if (ref.type !== "output" || waitMs === 0) {
+        return undefined;
+      }
+      // Wait past any partial character, then read again at its first byte.
+      const { log } = yield* runtime.output(ref);
+      const ready = log.waitFor(offset + page.data.length);
+      if (deadline === undefined) {
+        yield* ready;
+      } else {
+        const remaining = deadline - (yield* Clock.currentTimeMillis);
+        if (remaining <= 0 || Option.isNone(yield* Effect.timeoutOption(ready, remaining))) {
+          return undefined;
+        }
+      }
     }
-    const ready = (yield* runtime.output(ref)).log.waitFor(offset);
-    if (waitMs === undefined) {
-      yield* ready;
-    } else {
-      yield* Effect.timeoutOption(ready, waitMs);
-    }
-    const next = yield* read(ref, offset, maxBytes);
-    return next.data.length || next.eof ? next : undefined;
   });
 
   const spawn = Effect.fnUntraced(function* (
