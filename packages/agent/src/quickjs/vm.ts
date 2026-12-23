@@ -1,30 +1,39 @@
 import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import { constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import type { Schema } from "effect";
 import { MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
 import type { JSValueHandle, Snapshot } from "quickjs-wasi";
 import { vmMemoryLimit } from "./protocol.js";
+import { standalone } from "../application.js";
 import { parseJson } from "../json.js";
+import { assetPath, engine, extensions } from "./assets.js";
 import { bootstrap } from "./prelude.js";
 import { urlBinding } from "./url.js";
 
 const maxPendingCalls = 64;
 const maxPendingArgBytes = 16 * 1024 * 1024;
 
-async function compile(specifier: string) {
-  const data = await readFile(new URL(import.meta.resolve(specifier)));
+declare const Bun: { embeddedFiles: ReadonlyArray<File> };
+
+async function compile(file: string) {
+  if (standalone) {
+    const asset = Bun.embeddedFiles.find((entry) => basename(entry.name) === file);
+    if (!asset) {
+      throw new Error("Missing embedded QuickJS module: " + file);
+    }
+    return WebAssembly.compile(await asset.arrayBuffer());
+  }
+  const data = await readFile(assetPath(file));
   return WebAssembly.compile(data);
 }
 
 async function compileModules() {
-  const names = ["encoding", "headers", "structured-clone"];
-  const [wasm, extensions] = await Promise.all([
-    compile("quickjs-wasi/quickjs.wasm"),
-    Promise.all(
-      names.map(async (name) => ({ name, wasm: await compile(`quickjs-wasi/${name}.so`) })),
-    ),
+  const [wasm, modules] = await Promise.all([
+    compile(engine),
+    Promise.all(extensions.map(async ({ name, file }) => ({ name, wasm: await compile(file) }))),
   ]);
-  return { wasm, extensions };
+  return { wasm, extensions: modules };
 }
 
 export type WasmModules = Awaited<ReturnType<typeof compileModules>>;
