@@ -7,6 +7,7 @@ import type { Limits, Origin } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
 import type { Environment } from "./environment.js";
 import type { Registry } from "./mcp/registry.js";
+import type { McpExecution } from "./quickjs/mcp.js";
 import { catalogBindings, mcpBinding } from "./quickjs/mcp.js";
 import { withApi } from "./quickjs/api.js";
 import { processBindings } from "./quickjs/bash.js";
@@ -29,7 +30,7 @@ const makeHost = Effect.fnUntraced(function* (
   generation: number,
   resources: Resources,
 ) {
-  const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution>(
+  const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution | McpExecution>(
     limits,
     publish,
     generation,
@@ -47,17 +48,17 @@ const makeHost = Effect.fnUntraced(function* (
       label?: string | undefined;
     } = {},
   ) {
-    return yield* supervisor.start(
-      preview,
-      yield* environment.prepareProcess(command),
-      parentId === undefined ? { label } : { parentId, label },
-    );
+    return yield* supervisor.start(preview, yield* environment.prepareProcess(command), {
+      lane: "maxProcesses",
+      label,
+      ...(parentId === undefined ? null : { parentId }),
+    });
   });
   const output = Effect.fnUntraced(function* (ref: OutputSource) {
     const execution = yield* supervisor.execution(ref.id);
     if (execution.kind !== "process") {
       return yield* invalid(
-        `QuickJS execution ${ref.id} has no ${ref.stream}. Use execution(${ref.id}).result() for its return value or return execution(${ref.id}).observe() to see output and status.`,
+        `${execution.kind === "quickjs" ? "QuickJS" : "MCP"} execution ${ref.id} has no ${ref.stream}. Use execution(${ref.id}).result() for its return value or return execution(${ref.id}).observe() to see output and status.`,
       );
     }
     const primary = execution.output;

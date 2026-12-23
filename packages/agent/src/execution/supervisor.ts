@@ -1,13 +1,14 @@
 import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope, Schema } from "effect";
 import type { Fiber } from "effect";
-import { makeAttachments, AttachmentExpired } from "./attachments.js";
+import { retainReply, AttachmentExpired } from "./attachments.js";
 import type { Part } from "./attachments.js";
 import { makePublications, PublicationExpired } from "./publications.js";
 import type { PublicationRef, RetainedSource } from "./source.js";
-import { makeResources } from "../resources.js";
+import type { Lane } from "../resources.js";
+import { executionLimits, makeResources } from "../resources.js";
 import { CapacityExceeded, ReservedSlotBusy, makeAdmission } from "./admission.js";
 import type { CapacityPressure, Slot } from "./admission.js";
-import { readContent, readDisplay, waitForOutput } from "./consumer.js";
+import { readDisplay, waitForOutput } from "./consumer.js";
 import type { Output, ReadOptions, Position } from "./consumer.js";
 import { asInputError, invalid, Label } from "../input.js";
 import { makeHistory } from "./history.js";
@@ -34,6 +35,8 @@ export { CapacityExceeded } from "./admission.js";
 export interface Execution {
   readonly kind: string;
   readonly output?: Output;
+  readonly server?: string;
+  readonly tool?: string;
 }
 
 export interface Launch<B extends Execution> {
@@ -48,7 +51,7 @@ export type Prepare<B extends Execution> = (
 ) => Launch<B>;
 
 const defaults = {
-  maxRunning: 32,
+  ...executionLimits,
   reservedSlotTimeoutMs: 2000,
   maxRecords: 1024,
   maxResultBytes: 8 * 1024 * 1024,
@@ -58,9 +61,16 @@ const defaults = {
 
 export type Limits = Partial<typeof defaults>;
 type DeliveryError = InvalidResult | ResultTooLarge;
+interface Lineage {
+  readonly id: number;
+  readonly parent: Lineage | undefined;
+}
+
 type State =
   | {
       status: "running";
+      lineage: Lineage;
+      cancelling: boolean;
       fiber: Fiber.Fiber<Payload, Error | Payload>;
       done: Deferred.Deferred<StoredResult, DeliveryError | SupervisorClosed>;
     }
@@ -70,7 +80,7 @@ export type Origin =
   | { parentId: number; slot?: never; toolCallId?: never }
   | { parentId?: never; slot?: Slot; toolCallId?: string | undefined };
 
-type StartOptions = Origin & { label?: string | undefined };
+type StartOptions = Origin & { lane?: Exclude<Lane, "reserved">; label?: string | undefined };
 
 const validLabel = Schema.is(Label);
 
@@ -88,7 +98,7 @@ interface Entry<B extends Execution> {
   preview: string;
   execution: B;
   channels: Array<History>;
-  attachments?: ReturnType<typeof makeAttachments>;
+  reply?: ReturnType<typeof retainReply> | null;
   publications?: ReturnType<typeof makePublications>;
   state: State;
 }
@@ -96,6 +106,8 @@ interface Entry<B extends Execution> {
 function outputKind(execution: Execution) {
   return {
     kind: execution.kind,
+    ...(execution.server !== undefined &&
+      execution.tool !== undefined && { server: execution.server, tool: execution.tool }),
     ...(execution.kind === "process" && {
       streams: execution.output?.stderr ? "separate" : "merged",
     }),
@@ -142,7 +154,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return yield* new Cause.IllegalArgumentError("Invalid supervisor generation");
     }
     let nextId = firstId;
-    const slots = makeAdmission(Math.min(limits.maxRunning, limits.maxRecords), onPressure);
+    const slots = makeAdmission(limits, onPressure);
     const closed = () => scope.state._tag === "Closed";
 
     function dropResult(id: number) {
@@ -163,7 +175,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
         channel.dispose();
       }
       entry.runningChildren?.clear();
-      entry.attachments?.dispose();
+      entry.reply?.dispose();
       entry.publications?.dispose();
       dropResult(id);
       completed.delete(id);
@@ -199,17 +211,18 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return yield* new UnknownExecution({ id });
     });
 
-    function releaseSlot(slot: Slot) {
-      resources.release(slot === "reserved");
+    function releaseSlot(slot: Lane) {
+      resources.release(slot);
       slots.release(slot);
     }
 
-    function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, slot: Slot) {
+    function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, slot: Lane) {
       if (entry.state.status !== "running") {
         return;
       }
       const { done } = entry.state;
       const { parentId, id } = entry.identity;
+      slots.stopWaiting(id);
       if (parentId !== undefined) {
         entries.get(parentId)?.runningChildren?.delete(entry);
       }
@@ -248,7 +261,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
 
     // Keep the observer outside start so it cannot retain the preparation
     // closure and its input for the lifetime of a suspended execution.
-    function onExit(entry: Entry<B>, slot: Slot, onSettled: Launch<B>["onSettled"]) {
+    function onExit(entry: Entry<B>, slot: Lane, onSettled: Launch<B>["onSettled"]) {
       return (exit: Exit.Exit<Payload, Error | Payload>) => {
         try {
           onSettled?.();
@@ -262,20 +275,28 @@ export const makeSupervisor = <B extends Execution = Execution>(
     const launch = Effect.fnUntraced(function* (
       preview: string,
       prepare: Prepare<B>,
-      { label, parentId, slot = "normal", toolCallId }: StartOptions,
+      { label, parentId, slot: priority, lane = "maxQuickJS", toolCallId }: StartOptions,
     ) {
       if (closed()) {
         return yield* new SupervisorClosed();
       }
+      const slot = priority === "reserved" ? "reserved" : lane;
       if (parentId !== undefined) {
         const parent = yield* lookup(parentId);
-        if (parent.state.status !== "running") {
+        if (parent.state.status !== "running" || parent.state.cancelling) {
           return yield* invalid(`Execution ${parentId} has already finished`);
         }
       }
       yield* slots.acquire(slot, parentId);
+      // Cancellation may have raced a queued launch. Do not retain the parent
+      // record while waiting, or allow a cancelled subtree to grow.
+      const owner = parentId === undefined ? undefined : entries.get(parentId)?.state;
+      if (parentId !== undefined && (owner?.status !== "running" || owner.cancelling)) {
+        slots.release(slot);
+        return yield* invalid("Parent execution stopped before launch");
+      }
       // Do not wait on another session while holding a local slot.
-      if (!resources.acquire(slot === "reserved")) {
+      if (!resources.acquire(slot)) {
         slots.release(slot);
         return yield* slot === "reserved" ? new ReservedSlotBusy() : new CapacityExceeded();
       }
@@ -337,7 +358,13 @@ export const makeSupervisor = <B extends Execution = Execution>(
         execution,
         toolCallId,
         channels,
-        state: { status: "running", fiber, done: Deferred.makeUnsafe() },
+        state: {
+          status: "running",
+          fiber,
+          done: Deferred.makeUnsafe(),
+          cancelling: false,
+          lineage: { id, parent: owner?.status === "running" ? owner.lineage : undefined },
+        },
       };
       entries.set(id, entry);
       // A child can finish before addObserver returns.
@@ -440,15 +467,12 @@ export const makeSupervisor = <B extends Execution = Execution>(
         id: child.identity.id,
         ...outputKind(child.execution),
       }));
-      const mcpReplies = entry?.attachments?.replies(limit) ?? [];
       const publications = entry?.publications?.list(limit) ?? [];
       return {
         ...(children.length && { children }),
-        ...(mcpReplies.length && { mcpReplies }),
         ...(publications.length && { publications }),
         ...((entry?.publications?.size() ?? 0) > limit && { morePublications: true }),
         ...((entry?.runningChildren?.size ?? 0) > limit && { moreChildren: true }),
-        ...((entry?.attachments?.size() ?? 0) > limit && { moreMcpReplies: true }),
       };
     }
 
@@ -495,20 +519,16 @@ export const makeSupervisor = <B extends Execution = Execution>(
       parts: Iterable<Part>,
     ) {
       const entry = yield* lookup(id);
-      const attachments = (entry.attachments ??= makeAttachments(id, open));
-      return yield* Effect.try({
-        try: () => attachments.retain(reply, parts),
+      if (entry.reply !== undefined) {
+        return yield* invalid("Execution already has a reply");
+      }
+      entry.reply = yield* Effect.try({
+        try: () =>
+          retainReply(id, open, reply, parts, () => {
+            entry.reply = null;
+          }),
         catch: asInputError,
       });
-    });
-
-    const attachments = Effect.fnUntraced(function* (id: number, attachment: number) {
-      const entry = yield* lookup(id);
-      const group = entry.attachments?.get(attachment);
-      if (!group) {
-        return yield* new AttachmentExpired({ id, attachment });
-      }
-      return group;
     });
 
     const readRetained = Effect.fnUntraced(function* (
@@ -520,7 +540,10 @@ export const makeSupervisor = <B extends Execution = Execution>(
         const stored = yield* publication(ref);
         return yield* Effect.try({ try: () => stored.read(offset, limit), catch: asInputError });
       }
-      const group = yield* attachments(ref.id, ref.attachment);
+      const { reply: group } = yield* lookup(ref.id);
+      if (!group) {
+        return yield* new AttachmentExpired({ id: ref.id });
+      }
       return yield* Effect.try({
         try: () => group.read(ref, offset, limit),
         catch: asInputError,
@@ -531,25 +554,17 @@ export const makeSupervisor = <B extends Execution = Execution>(
       id: number,
       offset: Position,
       { waitMs, maxBytes = 65_536 }: ReadOptions = {},
-      attachment?: number,
     ) {
-      if (attachment !== undefined) {
-        if (typeof offset !== "number") {
-          return yield* invalid("Invalid attachment cursor");
-        }
-        const group = yield* attachments(id, attachment);
-        return yield* Effect.try({
-          try: () => readContent(group.output, offset, maxBytes),
-          catch: asInputError,
-        });
-      }
       if (waitMs !== undefined && (!Number.isSafeInteger(waitMs) || waitMs < 0)) {
         return yield* new Cause.IllegalArgumentError("Invalid content wait");
       }
       const deadline = waitMs === undefined ? undefined : (yield* Clock.currentTimeMillis) + waitMs;
       for (;;) {
         const entry = yield* lookup(id);
-        const { output } = entry.execution;
+        if (entry.reply === null) {
+          return yield* new AttachmentExpired({ id });
+        }
+        const output = entry.reply?.output ?? entry.execution.output;
         const changed = output && waitForOutput(output);
         const page = output
           ? yield* Effect.try({
@@ -597,13 +612,32 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return retained.stored;
     });
 
-    const cancel = Effect.fnUntraced(function* (id: number) {
-      const { state } = yield* lookup(id);
-      if (state.status === "running") {
-        state.fiber.interruptUnsafe(yield* Effect.fiberId);
-        return true;
+    const cancel = Effect.fnUntraced(function* (
+      id: number,
+      { recursive = false }: { recursive?: boolean } = {},
+    ) {
+      const root = yield* lookup(id);
+      const caller = yield* Effect.fiberId;
+      const targets = [];
+      for (const entry of recursive ? entries.values() : [root]) {
+        const { state } = entry;
+        if (state.status !== "running") {
+          continue;
+        }
+        for (let node: Lineage | undefined = state.lineage; node; node = node.parent) {
+          if (node.id === id) {
+            state.cancelling = true;
+            targets.push(state);
+            break;
+          }
+        }
       }
-      return false;
+      // Mark the entire subtree before interrupting any fiber can free a slot.
+      for (const state of targets) {
+        slots.stopWaiting(state.lineage.id);
+        state.fiber.interruptUnsafe(caller);
+      }
+      return targets.length > 0;
     });
 
     const release = Effect.fnUntraced(function* (id: number) {
@@ -656,6 +690,13 @@ export const makeSupervisor = <B extends Execution = Execution>(
       release,
       shutdown,
       execution: (id: number) => Effect.map(lookup(id), (entry) => entry.execution),
+      children: (id: number) =>
+        Effect.sync(() =>
+          Array.from(
+            Iterable.filter(entries.values(), (entry) => entry.identity.parentId === id),
+            summary,
+          ),
+        ),
       list: () => Effect.sync(() => Array.from(entries.values(), summary)),
       usage: () =>
         Effect.sync(() => ({

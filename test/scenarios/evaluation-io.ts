@@ -17,8 +17,10 @@ const task: Task = {
 assert.doesNotMatch(prompt(task, 0), /verified/);
 const result = await play(
   task,
-  script('return (await mcp.tracker.listOpen({repo:"atlas"})).json()'),
-  script('await mcp.ci.verifiedFixes({repo:"atlas"});return execution(1).result()'),
+  script('return (await (await mcp.tracker.listOpen({repo:"atlas"})).result()).json()'),
+  script(
+    'await (await mcp.ci.verifiedFixes({repo:"atlas"})).result();return execution(1).result()',
+  ),
   reply("[1015,1022,1007,1011]"),
   script("return execution(1).result()"),
   reply('{"platform":[1015],"client":[1022,1007],"storage":[1011]}'),
@@ -45,22 +47,22 @@ const batch: Task = {
 const published = await play(
   batch,
   script(`
-    const {issues} = (await (await mcp.tracker.listOpen({repo:"atlas"})).json()).structuredContent
+    const {issues} = (await (await (await mcp.tracker.listOpen({repo:"atlas"})).result()).json()).structuredContent
     const numbers = [...new Set([...(await file("commits.txt").text()).matchAll(/#([0-9]+)/g)].map(m=>Number(m[1])))]
     const matches = numbers.flatMap(n=>issues.filter(i=>i.number===n).map(({number,owner})=>({number,owner})))
     await publish(matches,"matches")
     const batch = await mcp.artifacts.process({numbers:matches.map(m=>m.number).join(",")})
-    return (await batch.json()).structuredContent.ticket
+    return (await (await batch.result()).json()).structuredContent.ticket
   `),
   script(`
     const matches = await (await execution(1).publication("matches")).value()
-    const {verified} = (await (await mcp.ci.verifiedFixes({repo:"atlas"})).json()).structuredContent
+    const {verified} = (await (await (await mcp.ci.verifiedFixes({repo:"atlas"})).result()).json()).structuredContent
     return matches.filter(m=>!verified.includes(m.number)).map(m=>m.number)
   `),
   reply("[1015,1022,1007,1011]"),
   script(`
     const matches = await (await execution(1).publication("matches")).value()
-    const result = {}, kept = await execution(2).result()
+    const result = {}, kept = await execution(4).result()
     for (const {number,owner} of matches) if (kept.includes(number)) (result[owner]??=[]).push(number)
     return result
   `),
@@ -88,7 +90,7 @@ const compare: Task = { ...regression, suite: "controlled" };
 const runs = await play(
   compare,
   script(
-    'return Promise.all(["v1.3","v1.4"].map(async tag=>(await mcp.ci.jobTimes({tag})).json()))',
+    'return Promise.all(["v1.3","v1.4"].map(async tag=>(await (await mcp.ci.jobTimes({tag})).result()).json()))',
   ),
   reply('{"job":"compile","increaseSeconds":25}'),
 );
@@ -99,7 +101,7 @@ const failed = open.incidentOwner(3);
 const fallback = await play(
   { ...failed, suite: "controlled" },
   script(
-    'const alert=await mcp.alerts.incident({id:"INC-124"}); const rotation=await mcp.oncall.current({team:"edge"});return rotation.isError',
+    'const alert=await (await mcp.alerts.incident({id:"INC-124"})).result(); const rotation=await (await mcp.oncall.current({team:"edge"})).result();return rotation.isError',
   ),
   reply('{"team":"edge","engineer":"engineer-26","source":"fallback"}'),
 );
@@ -116,7 +118,7 @@ if (process.env.WAYKR_EVAL_SANDBOX) {
       'await (await bash("echo hello > /scratch/message")).result(); return (await bash("cat /scratch/message")).output.text()',
     ),
     script(
-      'const id=(await (await mcp.ci.latestRun({branch:"main"})).json()).structuredContent.id;return (await mcp.ci.testReport({runId:id})).json()',
+      'const id=(await (await (await mcp.ci.latestRun({branch:"main"})).result()).json()).structuredContent.id;return (await (await mcp.ci.testReport({runId:id})).result()).json()',
     ),
     reply('{"runId":"run-718","failures":["cart.add","search.empty"]}'),
   );

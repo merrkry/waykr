@@ -176,9 +176,10 @@ const scenario = Effect.gen(function* () {
     [png],
   );
 
-  // While both normal slots are full, recover an unnamed worker and the
-  // stored reply using only the references in the model's observation.
-  const full = yield* testRuntime({ limits: { maxRunning: 2, reservedSlotTimeoutMs: 2000 } });
+  // Recover an unnamed worker from a bounded observation.
+  const full = yield* testRuntime({
+    limits: { maxQuickJS: 1, maxProcesses: 1, reservedSlotTimeoutMs: 2000 },
+  });
   const parent = yield* full.evaluate({
     label: "report",
     input: image.length,
@@ -200,9 +201,6 @@ const scenario = Effect.gen(function* () {
     { type: "text", text: "waiting for body" },
   ]);
   assert.equal((yield* full.usage()).running, 2);
-  for (let i = 1; i <= 6; i++) {
-    yield* full.retain(parent, new TextEncoder().encode(JSON.stringify({ value: i })), []);
-  }
   const view = makeObserver(full, true);
   const tiny = text((yield* view(parent, 0, newBatch(128_000, 144))).content);
   assert.partialDeepStrictEqual(JSON.parse(tiny), {
@@ -211,24 +209,20 @@ const scenario = Effect.gen(function* () {
     chunk: "waiting for body",
     continueWith: `return execution(${parent}).observe()`,
   });
-  assert.doesNotMatch(tiny, /children|mcpReplies/);
+  assert.doesNotMatch(tiny, /children/);
   const update = text((yield* view(parent, 0, batch())).content);
   const worker = (yield* full.list()).find((job) => job.parentId === parent);
   assert.ok(worker);
   assert.partialDeepStrictEqual(JSON.parse(update), {
     children: [{ id: worker.id, kind: "process", streams: "separate" }],
-    mcpReplies: [1, 2, 3, 4].map((attachment) => ({ type: "reply", id: parent, attachment })),
-    moreMcpReplies: true,
   });
   assert.doesNotMatch(update, /waiting for body|"value"/);
   const finish = yield* full.evaluate({
     useReservedSlot: true,
     input: { update, image },
     code: `
-    const {children, mcpReplies}=JSON.parse(input.update)
-    if (children.length !== 1 || mcpReplies.length !== 4) throw Error("unexpected references")
-    const reply = await byteSource(mcpReplies[3]).json()
-    if (reply.value !== 4) throw Error("wrong reply")
+    const {children}=JSON.parse(input.update)
+    if(children.length!==1)throw Error("unexpected references")
     const child=execution(children[0].id)
     await child.stdin.end(new Uint8Array(input.image))
     return (await lookup("report")).observe()

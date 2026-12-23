@@ -184,9 +184,9 @@ export function remoteRuns(
         client.executions(checked({ ...ref, watch })).pipe(Effect.mapError(failure)),
       );
     },
-    async cancelExecution(id: number) {
+    async cancelExecution(id: number, options?: { recursive?: boolean }) {
       return Effect.runPromise(
-        client.cancelExecution(checked({ ...ref, id })).pipe(Effect.mapError(failure)),
+        client.cancelExecution(checked({ ...ref, id, ...options })).pipe(Effect.mapError(failure)),
       );
     },
     async cacheStats() {

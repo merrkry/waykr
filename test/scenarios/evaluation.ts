@@ -66,7 +66,7 @@ assert.ok(previous.pass);
 const lookup = controlled.lookupBuild(3);
 const found = await play(
   lookup,
-  script('return (await mcp.ci.build({id:"3"})).json()'),
+  script('return (await (await mcp.ci.build({id:"3"})).result()).json()'),
   reply('"passed"'),
 );
 assert.ok(found.pass);

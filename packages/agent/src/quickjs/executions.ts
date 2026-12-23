@@ -49,10 +49,8 @@ const PageArgs = Schema.Tuple([Schema.Natural, Schema.Natural]);
 const IdArgs = Schema.Tuple([Schema.Natural]);
 const Cursor = Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)));
 
-function cursor(id: number, attachment: number | null, offset: Position) {
-  return Buffer.from(id + ":" + (attachment ?? "") + ":" + JSON.stringify(offset)).toString(
-    "base64url",
-  );
+function cursor(id: number, offset: Position) {
+  return Buffer.from(id + ":" + JSON.stringify(offset)).toString("base64url");
 }
 
 const decodePosition = Schema.decodeUnknownOption(
@@ -117,8 +115,8 @@ export function executionBindings(
     ),
     "execution.outcome": binding(IdArgs, ([id]) =>
       Effect.map(
-        host.storedResult(id, caller),
-        (stored) =>
+        Effect.all([host.status(id), host.storedResult(id, caller)]),
+        ([{ kind, streams }, stored]) =>
           // Reserve room for the status and the data or executionId envelope.
           new ResultRead(stored.size + 64, () => {
             const result = stored.read();
@@ -126,7 +124,11 @@ export function executionBindings(
               return result;
             }
             const payload = result.status === "failed" ? result.error : result.value;
-            const metadata = { status: result.status };
+            const metadata = {
+              status: result.status,
+              ...(result.status === "succeeded" && kind === "mcp" && { kind }),
+              ...(result.status === "succeeded" && streams && { streams }),
+            };
             if (payload.type === "execution") {
               return { ...metadata, executionId: payload.value };
             }
@@ -143,15 +145,15 @@ export function executionBindings(
     "execution.lookup": binding(Schema.Tuple([Label]), ([label]) => host.lookupLabel(label)),
     "execution.status": binding(IdArgs, ([id]) => host.status(id)),
     "execution.content": binding(
-      Schema.Tuple([Schema.Natural, Schema.NullOr(Schema.Natural), Cursor, ReadOptions]),
-      ([id, attachment, position, options]) =>
+      Schema.Tuple([Schema.Natural, Cursor, ReadOptions]),
+      ([id, position, options]) =>
         Effect.gen(function* () {
           let offset: Position = 0;
           if (position !== null) {
             const decoded = decodePosition(
-              Buffer.from(position, "base64url").toString().split(":")[2],
+              Buffer.from(position, "base64url").toString().split(":")[1],
             );
-            if (decoded._tag === "None" || cursor(id, attachment, decoded.value) !== position) {
+            if (decoded._tag === "None" || cursor(id, decoded.value) !== position) {
               return yield* invalid("Invalid content cursor for this execution");
             }
             offset = decoded.value;
@@ -162,16 +164,18 @@ export function executionBindings(
           ) {
             return yield* invalid("Content reads require maxBytes between 1 and 1048576");
           }
-          const { next, ...page } = yield* host.content(
-            id,
-            offset,
-            options,
-            attachment ?? undefined,
-          );
-          return { ...page, next: cursor(id, attachment, next) };
+          const { next, ...page } = yield* host.content(id, offset, options);
+          return { ...page, next: cursor(id, next) };
         }),
     ),
-    "execution.cancel": binding(IdArgs, ([id]) => Effect.as(host.cancel(id), null)),
+    "execution.children": binding(IdArgs, ([id]) => host.children(id)),
+    "execution.cancel": binding(
+      Schema.Tuple([
+        Schema.Natural,
+        Schema.optionalKey(Schema.Struct({ recursive: Schema.optionalKey(Schema.Boolean) })),
+      ]),
+      ([id, options]) => Effect.as(host.cancel(id, options), null),
+    ),
     "execution.release": binding(IdArgs, ([id]) => Effect.as(host.release(id), null)),
     list: binding(Schema.Tuple([]), () => host.list()),
   };

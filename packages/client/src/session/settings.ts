@@ -19,7 +19,9 @@ export const sessionDefaults = {
   ),
   limits: Schema.optionalKey(
     Schema.Struct({
-      maxRunning: limit,
+      maxQuickJS: limit,
+      maxProcesses: limit,
+      maxMcp: limit,
       reservedSlotTimeoutMs: limit,
       maxRecords: limit,
       maxResultBytes: limit,

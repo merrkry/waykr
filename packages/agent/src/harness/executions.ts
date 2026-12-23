@@ -20,7 +20,18 @@ export function executionControls(runtime: Runtime, batch: () => Batch | undefin
         new Set(watch),
         ({ identity, execution, status, preview, toolCallId }) => {
           const foreground = batch()?.observing.has(identity.id) ?? false;
-          const { kind, output } = execution;
+          const { kind } = execution;
+          if (execution.kind === "mcp") {
+            return {
+              ...identity,
+              status,
+              kind,
+              foreground,
+              server: execution.server,
+              tool: execution.tool,
+              output: new Uint8Array(),
+            };
+          }
           if (execution.kind === "process") {
             return {
               ...identity,
@@ -35,6 +46,7 @@ export function executionControls(runtime: Runtime, batch: () => Batch | undefin
           }
           // QuickJS output can contain atomic image references. Only expose
           // the leading text, never an encoded reference or a partial record.
+          const { output } = execution;
           const { start } = output.info();
           return {
             ...identity,
@@ -47,9 +59,11 @@ export function executionControls(runtime: Runtime, batch: () => Batch | undefin
         },
       );
     },
-    /** Accept cancellation of this execution only. Its final state arrives later. */
-    async cancelExecution(id: number) {
-      return Effect.runPromise(runtime.cancel(id).pipe(Effect.catch(() => Effect.succeed(false))));
+    /** Request cancellation, optionally including descendants. Its final state arrives later. */
+    async cancelExecution(id: number, options?: { recursive?: boolean }) {
+      return Effect.runPromise(
+        runtime.cancel(id, options).pipe(Effect.catch(() => Effect.succeed(false))),
+      );
     },
   };
 }

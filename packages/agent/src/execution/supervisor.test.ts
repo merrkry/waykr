@@ -81,7 +81,7 @@ it.effect(
 
 it.effect("keeps capacity reserved during cleanup and rejects release of live work", () =>
   Effect.gen(function* () {
-    const s = yield* makeSupervisor({ maxRunning: 1 });
+    const s = yield* makeSupervisor({ maxQuickJS: 1 });
     const started = yield* Deferred.make<void>();
     const cleanup = yield* Deferred.make<void>();
     const id = yield* s.start(
@@ -322,7 +322,7 @@ it.effect("shuts down live work, releases records and rejects late submissions",
 
 it.effect("never evicts live work to admit concurrent submissions", () =>
   Effect.gen(function* () {
-    const s = yield* makeSupervisor({ maxRecords: 3, maxRunning: 4 });
+    const s = yield* makeSupervisor({ maxRecords: 3, maxQuickJS: 4 });
     const old = yield* s.start("old", task(Effect.succeed(json(null))));
     yield* s.result(old);
     const attempts = yield* Effect.forEach(
@@ -390,27 +390,58 @@ it.effect("indexes direct running children without tying their lifetime to the p
   }),
 );
 
-it.effect("references only the retained replies of the observed execution", () =>
+it.effect(
+  "cancels a live subtree through released intermediates, even after the root finishes",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* makeSupervisor();
+      const root = yield* s.start("root", task(Effect.never));
+      const middle = yield* s.start("middle", task(Effect.never), { parentId: root });
+      const leaf = yield* s.start("leaf", task(Effect.never), { parentId: middle });
+      const unrelated = yield* s.start("unrelated", task(Effect.never));
+      yield* s.cancel(middle);
+      yield* s.result(middle);
+      yield* s.release(middle);
+      yield* s.cancel(root);
+      yield* s.result(root);
+      expect((yield* s.status(leaf)).status).toBe("running");
+      expect(yield* s.cancel(root, { recursive: true })).toBe(true);
+      expect(yield* s.result(leaf)).toEqual({ status: "cancelled" });
+      expect((yield* s.status(unrelated)).status).toBe("running");
+    }),
+);
+
+it.effect("cancels queued launches while an unrelated backend is saturated", () =>
   Effect.gen(function* () {
-    const s = yield* makeSupervisor({ historyBytes: 2048 });
-    const id = yield* s.start("owner", task(Effect.never));
-    const other = yield* s.start("other", task(Effect.never));
-    for (let i = 1; i <= 3; i++) {
-      yield* s.retain(id, Uint8Array.of(i), []);
-    }
-    expect(s.references(other, 4)).toEqual({});
-    expect(s.references(id, 1)).toEqual({
-      mcpReplies: [{ type: "reply", id, attachment: 2 }],
-      moreMcpReplies: true,
+    const s = yield* makeSupervisor({ maxQuickJS: 1, maxProcesses: 1, maxMcp: 1 });
+    const root = yield* s.start("root", task(Effect.never));
+    const proc = yield* s.start("busy", task(Effect.never), { lane: "maxProcesses" });
+    const queued = yield* Effect.forkChild(
+      s.start("queued", task(Effect.never), {
+        parentId: root,
+        lane: "maxProcesses",
+        label: "queued",
+      }),
+      { startImmediately: true },
+    );
+    const call = yield* s.start("call", task(Effect.never), { lane: "maxMcp", parentId: root });
+    expect(yield* s.cancel(root, { recursive: true })).toBe(true);
+    expect(Exit.isFailure(yield* Fiber.await(queued))).toBe(true);
+    expect(yield* s.result(call)).toEqual({ status: "cancelled" });
+    expect((yield* s.status(proc)).status).toBe("running");
+    yield* s.cancel(proc);
+    yield* s.result(proc);
+    const later = yield* s.start("other", task(Effect.never), {
+      lane: "maxProcesses",
+      label: "queued",
     });
-    yield* s.retain(other, Uint8Array.of(4), []);
-    expect(s.references(id, 4)).toEqual({ mcpReplies: [{ type: "reply", id, attachment: 3 }] });
+    expect(later).toBe(call + 1);
   }),
 );
 
 it.effect("admits a burst of internal launches in order as a slot becomes available", () =>
   Effect.gen(function* () {
-    const s = yield* makeSupervisor({ maxRunning: 4 });
+    const s = yield* makeSupervisor({ maxQuickJS: 4 });
     const parents = yield* Effect.forEach([1, 2, 3], () => s.start("parent", task(Effect.never)));
     const blocker = yield* s.start("busy", task(Effect.never));
     const burst = parents.flatMap((id) => Array<number>(64).fill(id));
@@ -434,7 +465,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const events: Array<unknown> = [];
-      const s = yield* makeSupervisor({ maxRunning: 3 }, (event) => events.push(event));
+      const s = yield* makeSupervisor({ maxQuickJS: 3 }, (event) => events.push(event));
       const p = yield* s.start("p", task(Effect.never));
       const q = yield* s.start("q", task(Effect.never));
       const a = yield* s.start("a", task(Effect.never));
@@ -447,7 +478,9 @@ it.effect(
       yield* TestClock.adjust(999);
       expect(events).toEqual([]);
       yield* TestClock.adjust(5000);
-      expect(events).toEqual([{ type: "capacityPressure", limit: 3, waiting: [p, q] }]);
+      expect(events).toEqual([
+        { type: "capacityPressure", resource: "maxQuickJS", limit: 3, waiting: [p, q] },
+      ]);
       yield* s.cancel(a);
       const b = yield* Fiber.join(first);
       expect((yield* s.status(a)).status).toBe("cancelled");
@@ -496,7 +529,7 @@ it.effect(
   "claims a label before waiting for a slot and releases it on rejection or interruption",
   () =>
     Effect.gen(function* () {
-      const s = yield* makeSupervisor({ maxRunning: 1 });
+      const s = yield* makeSupervisor({ maxQuickJS: 1 });
       const parent = yield* s.start("parent", task(Effect.never));
       let prepared = 0;
       const run = () => {

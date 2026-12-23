@@ -109,7 +109,7 @@ export function makeHandles({ maxSessions = 8, idleTimeoutMs = 300_000 }: Detach
       steer: (content: string) => current().steer(content),
       abort: (runId?: string) => current().abort(runId),
       executions: (watch) => current().executions(watch),
-      cancelExecution: (id) => current().cancelExecution(id),
+      cancelExecution: (id, options) => current().cancelExecution(id, options),
       cacheStats: () => current().cacheStats(),
       transcript: () => current().transcript(),
       async currentRunId() {

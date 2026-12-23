@@ -98,7 +98,7 @@ export function describe(server: string, name: string, catalog: Catalog) {
     status: "ready",
     call: callHint(server, name),
     returns:
-      "McpReply. Use await reply.json() for MCP fields. For media use reply.source.content.reader(). Return image(part.reference.source) or pass the source to stdin. Both views read the same call.",
+      "McpJob. Use const reply = await job.result(), then await reply.json() for MCP fields. For media use reply.source.content.reader(). Return image(part.reference.source) or pass the source to stdin. Both views read the same call.",
     tool,
   });
   if (Buffer.byteLength(encoded) > 1024 * 1024) {
@@ -162,6 +162,7 @@ export function listTools(server: string, catalog: Catalog, cursor?: string) {
     server,
     status: "ready",
     count: catalog.tools.size,
+    returns: "McpJob. Use const reply = await job.result(), then await reply.json().",
     search: searchHint(server),
     describe: "mcpCatalog.describe(" + JSON.stringify(server) + ", tool.name)",
     ...(catalog.instructions && { instructions: clip(catalog.instructions, 1024) }),
@@ -203,7 +204,7 @@ function searchResults(
     return {
       ...brief,
       call: callHint(server, tool.name),
-      returns: "McpReply",
+      returns: "McpJob",
       ...(Buffer.byteLength(JSON.stringify(required)) <= 2048 && { required }),
     };
   });

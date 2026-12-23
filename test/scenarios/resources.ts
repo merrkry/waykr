@@ -14,7 +14,11 @@ const until = (ready: () => boolean) =>
 
 await runScenario(
   Effect.gen(function* () {
-    const resources = makeResources({ maxRunning: 3, activeVmBytes: vmMemoryLimit });
+    const resources = makeResources({
+      maxQuickJS: 3,
+      maxProcesses: 1,
+      activeVmBytes: vmMemoryLimit,
+    });
     const clean = resources.usage();
     const a = yield* testRuntime({ resources });
     const b = yield* testRuntime({ resources });
@@ -47,8 +51,9 @@ await runScenario(
     assert.equal(resources.usage().activeVmBytes, vmMemoryLimit);
     assert.ok(resources.usage().snapshotBytes > 0);
     assert.ok(resources.usage().replyBytes > 0);
+    const proc = yield* b.spawn({ executable: "cat", stdin: "interactive" });
     assert.ok(
-      Predicate.isTagged(yield* Effect.flip(b.spawn({ executable: "true" })), "CapacityExceeded"),
+      Predicate.isTagged(yield* Effect.flip(a.spawn({ executable: "true" })), "CapacityExceeded"),
     );
     // The session has room, but a reserved script cannot lend its slot to a child.
     const launch = yield* b.evaluate({ code: 'return bash("true")', useReservedSlot: true });
@@ -56,13 +61,12 @@ await runScenario(
       status: "failed",
       error: { value: { name: "CapacityExceeded" } },
     });
-    yield* a.cancel(queued);
-    assert.equal((yield* a.result(queued)).status, "cancelled");
-    assert.equal(resources.usage().waitingVMs, 1);
-    const proc = yield* b.spawn({ executable: "cat", stdin: "interactive" });
     assert.ok(
       Predicate.isTagged(yield* Effect.flip(a.evaluate({ code: "return 0" })), "CapacityExceeded"),
     );
+    yield* a.cancel(queued);
+    assert.equal((yield* a.result(queued)).status, "cancelled");
+    assert.equal(resources.usage().waitingVMs, 1);
     const recovery = yield* b.evaluate({
       code: `await execution(${spin}).cancel();return 5`,
       useReservedSlot: true,

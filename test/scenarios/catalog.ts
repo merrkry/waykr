@@ -76,9 +76,9 @@ await assert.rejects(
   reopened.resumeSession(first.sessionId, {
     ...settings,
     cwd: child,
-    limits: { maxRunning: 0 },
+    limits: { maxQuickJS: 0 },
   }),
-  /Invalid maxRunning/,
+  /Invalid maxQuickJS/,
 );
 assert.deepEqual((await reader.listSessions()).sessions[0], latest);
 await rename(cwd, moved);

@@ -5,7 +5,7 @@ import { WithBytes } from "#agent/quickjs/backend.js";
 import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
-  const runtime = yield* testRuntime({ limits: { maxRunning: 2 } });
+  const runtime = yield* testRuntime({ limits: { maxQuickJS: 2 } });
   const web = yield* runtime.evaluate({
     code: `
       const url = new URL("https://example.org/?tag=a&tag=b")
@@ -109,7 +109,7 @@ const scenario = Effect.gen(function* () {
   assert.deepEqual(yield* runtime.result(clean), { status: "succeeded", value: json("undefined") });
 
   // Many suspended scripts parked behind a shared dependency remain unaffected by a CPU loop.
-  const many = yield* testRuntime({ limits: { maxRunning: 32 } });
+  const many = yield* testRuntime({ limits: { maxQuickJS: 32 } });
   const sharedGate = yield* Deferred.make<number>();
   const producer = yield* many.evaluate(
     { code: "return await waitShared()" },
@@ -198,7 +198,7 @@ const scenario = Effect.gen(function* () {
 
   // The reserved script must finish within its default timeout while every
   // normal slot is still occupied, including time to start a new worker.
-  const saturated = yield* testRuntime({ limits: { maxRunning: 8 } });
+  const saturated = yield* testRuntime({ limits: { maxQuickJS: 8 } });
   yield* saturated.result(yield* saturated.evaluate({ code: "return 1" }));
   let startedLoops = 0;
   const allLoopsStarted = yield* Deferred.make<void>();
@@ -223,7 +223,7 @@ const scenario = Effect.gen(function* () {
   yield* saturated.shutdown;
 
   // Normal work does not serialize behind a burst of CPU loops.
-  const burst = yield* testRuntime({ limits: { maxRunning: 16 } });
+  const burst = yield* testRuntime({ limits: { maxQuickJS: 16 } });
   yield* burst.result(yield* burst.evaluate({ code: "return 1" }));
   let burstStarted = 0;
   const allBurstStarted = yield* Deferred.make<void>();

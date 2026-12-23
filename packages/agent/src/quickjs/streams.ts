@@ -24,29 +24,27 @@ export const streamPrelude = String.raw`
 
     class Content {
       #id
-      #attachment
-      constructor(id, attachment = null) {
+      constructor(id) {
         this.#id = id
-        this.#attachment = attachment
-        endpoints.set(this, {ref:{type:"content", id, attachment}})
+        endpoints.set(this, {ref:{type:"content", id}})
       }
       reader({cursor = null} = {}) {
-        return new ContentReader(this.#id, this.#attachment, cursor)
+        return new ContentReader(this.#id, cursor)
       }
     }
 
     class ContentReader {
       #queue
       #cursor
-      constructor(id, attachment, cursor) {
-        this.#queue = new Sequence(this, {type:"contentReader", id, attachment})
+      constructor(id, cursor) {
+        this.#queue = new Sequence(this, {type:"contentReader", id})
         this.#cursor = cursor
       }
       get cursor() { return this.#cursor }
       read(options = {}) {
         return this.#queue.run(async () => {
-          const {id,attachment} = this.#queue.ref
-          const {next,...chunk} = await invoke("execution.content", id, attachment, this.#cursor, options)
+          const {id} = this.#queue.ref
+          const {next,...chunk} = await invoke("execution.content", id, this.#cursor, options)
           for (const part of chunk.parts) {
             if (part.type === "reference" && part.reference.source) {
               part.reference.source = byteSource(part.reference.source)

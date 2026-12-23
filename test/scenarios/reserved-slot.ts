@@ -9,7 +9,7 @@ const scenario = Effect.gen(function* () {
   const events: Array<RuntimeEvent> = [];
   const pressure = yield* Deferred.make<void>();
   const host = yield* testRuntime({
-    limits: { maxRunning: 2, maxRecords: 2, reservedSlotTimeoutMs: 500 },
+    limits: { maxQuickJS: 2, maxRecords: 2, reservedSlotTimeoutMs: 500 },
     publish: (event) => {
       events.push(event);
       if (event.type === "capacityPressure") {
@@ -29,7 +29,7 @@ const scenario = Effect.gen(function* () {
   yield* Deferred.await(pressure);
   assert.deepEqual(events, [
     { type: "notification", id: parent, message: "starting" },
-    { type: "capacityPressure", limit: 2, waiting: [parent] },
+    { type: "capacityPressure", resource: "maxRecords", limit: 2, waiting: [parent] },
   ]);
   const stuck = yield* reserve('text("busy");while(true){}');
   assert.ok(Predicate.isTagged(yield* Effect.flip(reserve("return 1")), "ReservedSlotBusy"));
@@ -42,7 +42,7 @@ const scenario = Effect.gen(function* () {
   const inspect = yield* reserve(`return [
     (await list()).length, (await api()).includes("spawn"),
     (await api("bash")).includes("declare function bash"),
-    (await api("Job.cancel")).includes("cancel()")
+    (await api("Job.cancel")).includes("cancel(options")
   ]`);
   assert.deepEqual(yield* host.result(inspect), {
     status: "succeeded",
@@ -52,7 +52,9 @@ const scenario = Effect.gen(function* () {
   yield* host.result(cancel);
   assert.deepEqual(yield* host.result(parent), { status: "succeeded", value: json("42") });
 
-  const runtime = yield* testRuntime({ limits: { maxRunning: 1, reservedSlotTimeoutMs: 750 } });
+  const runtime = yield* testRuntime({
+    limits: { maxQuickJS: 1, maxProcesses: 1, reservedSlotTimeoutMs: 750 },
+  });
   const run = (code: string) => runtime.evaluate({ code, useReservedSlot: true });
   const sh = processTools(runtime);
   const bytes = yield* runtime.evaluate({ code: "return new Uint8Array([0,255])" });
@@ -61,7 +63,7 @@ const scenario = Effect.gen(function* () {
 
   // Pending launches leave the queue when the reserved script times out.
   const queued = yield* run(`return Promise.all([
-    bash("echo queued"), spawn({runtime:"quickjs", code:"return 1"})
+    bash("echo queued"), bash("echo queued again")
   ])`);
   assert.partialDeepStrictEqual(yield* runtime.result(queued), {
     status: "failed",

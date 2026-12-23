@@ -37,6 +37,7 @@ const scenario = Effect.gen(function* () {
       const h = yield* testHarness({
         model: faux.getModel(),
         models,
+        limits: { maxQuickJS: 1, maxProcesses: 1, maxMcp: 1 },
         mcpServers: {
           search: server,
           nov: legacy("nov", "2025-11-25"),
@@ -55,14 +56,14 @@ const scenario = Effect.gen(function* () {
       });
       yield* check(
         `const obj = await Promise.resolve(mcp.search)
-      const failures = await Promise.all([mcp.wrong.echo(),mcp.search.unknown(),mcp.search.echo([]),mcp.search.echo(null),mcp.search.echo({},{})].map(p=>p.then(()=>false,()=>true)))
+      const failures = await Promise.all([mcp.wrong.echo(),mcp.search.unknown().then(j=>j.result()),mcp.search.echo([]),mcp.search.echo(null),mcp.search.echo({},{})].map(p=>p.then(()=>false,()=>true)))
       return [JSON.stringify(obj), typeof obj.then, typeof obj.toJSON, typeof mcp.then, failures]`,
         ["{}", "undefined", "undefined", "undefined", [true, true, true, true, true]],
       );
       assert.equal(yield* calls, 0);
       for (const name of ["nov", "jun"]) {
         yield* check(
-          `const reply=await mcp.${name}.bash({query:"ok"}); return (await reply.json()).structuredContent`,
+          `const reply=await (await mcp.${name}.bash({query:"ok"})).result(); return (await reply.json()).structuredContent`,
           {
             name: "bash",
             query: "ok",
@@ -74,7 +75,7 @@ const scenario = Effect.gen(function* () {
         'return (await mcpCatalog.tools("mismatch")).error',
         "MCP discovery failed: UnsupportedError",
       );
-      yield* check('return (await mcp.search.echo({query:"failure"})).json()', {
+      yield* check('return (await (await mcp.search.echo({query:"failure"})).result()).json()', {
         isError: true,
         content: [
           { type: "text", text: "private fallback" },
@@ -85,7 +86,7 @@ const scenario = Effect.gen(function* () {
       });
       yield* check(
         `const detail=await mcpCatalog.describe("git.hub","list.open")
-      const data=async p=>(await (await p).json()).structuredContent
+      const data=async p=>(await (await (await p).result()).json()).structuredContent
       const {servers} = await mcpCatalog.servers()
       return [detail.call, detail.returns.includes("reply.json()"), (await mcpCatalog.describe("search","then")).call, servers.find(s=>s.name==="git.hub").search,
         (await data(mcp["git.hub"]["list.open"]())),
@@ -104,31 +105,37 @@ const scenario = Effect.gen(function* () {
         ],
       );
       yield* check(
-        'return mcp.search.echo({query:"protocol"}).catch(e=>[e.name,e.message.includes("private")])',
+        'return (await mcp.search.echo({query:"protocol"})).result().catch(e=>[e.cause.name,e.cause.message.includes("private")])',
         ["McpProtocolError", false],
       );
 
       const before = yield* calls;
       yield* check(
-        'return mcp.search.echo({query:"disconnect"}).catch(e=>e.name)',
+        'return (await mcp.search.echo({query:"disconnect"})).result().catch(e=>e.cause.name)',
         "McpTransportError",
       );
       assert.equal(yield* calls, before + 1);
       yield* check(
-        "const r=await mcp.search.echo(); return (await r.json()).structuredContent.name",
+        "const r=await (await mcp.search.echo()).result(); return (await r.json()).structuredContent.name",
         "echo",
       );
       assert.equal(yield* calls, before + 2);
       assert.equal((yield* log).split("server/discover").length - 1, 2);
 
-      yield* check('return mcp("then","bash",{query:"wait"}).catch(e=>e.name)', "McpTimeoutError");
-      yield* check('return mcp.search.echo({query:"large"}).catch(e=>e.name)', "McpLimitError");
+      yield* check(
+        'return (await mcp("then","bash",{query:"wait"})).result().catch(e=>e.cause.name)',
+        "McpTimeoutError",
+      );
+      yield* check(
+        'return (await mcp.search.echo({query:"large"})).result().catch(e=>e.cause.name)',
+        "McpLimitError",
+      );
       assert.equal(yield* calls, before + 3);
       let observed: unknown;
       faux.setResponses([
         reply(
           fauxToolCall("exec", {
-            code: 'const r=await mcp.search.echo({query:"selected"}); return (await r.json()).structuredContent.query',
+            code: 'const r=await (await mcp.search.echo({query:"selected"})).result(); return (await r.json()).structuredContent.query',
             waitMs: 3000,
           }),
           { stopReason: "toolUse" },
@@ -150,7 +157,10 @@ const scenario = Effect.gen(function* () {
       const waiting = yield* calls;
       faux.setResponses([
         reply(
-          fauxToolCall("exec", { code: 'return mcp.search.echo({query:"wait"})', waitMs: 30_000 }),
+          fauxToolCall("exec", {
+            code: 'return (await mcp.search.echo({query:"wait"})).result()',
+            waitMs: 30_000,
+          }),
           { stopReason: "toolUse" },
         ),
       ]);
@@ -165,20 +175,68 @@ const scenario = Effect.gen(function* () {
       const running = (yield* h.runtime.list()).find((e) => e.status === "running");
       assert.ok(running);
       assert.doesNotMatch(yield* log, /notifications\/cancelled/);
+      assert.equal(running.kind, "quickjs");
+      const [child] = yield* h.runtime.children(running.id);
+      assert.ok(child);
+      assert.partialDeepStrictEqual(child, {
+        kind: "mcp",
+        server: "search",
+        tool: "echo",
+        status: "running",
+      });
       yield* h.runtime.cancel(running.id);
       assert.deepEqual(yield* h.runtime.result(running.id), { status: "cancelled" });
+      yield* h.runtime.release(running.id);
+      assert.equal((yield* h.runtime.status(child.id)).status, "running");
+      yield* h.runtime.cancel(child.id);
+      assert.deepEqual(yield* h.runtime.result(child.id), { status: "cancelled" });
       yield* check(
-        "const r=await mcp.search.echo(); return (await r.json()).structuredContent.name",
+        "const r=await (await mcp.search.echo()).result(); return (await r.json()).structuredContent.name",
         "echo",
       );
       assert.match(yield* log, /notifications\/cancelled/);
       assert.equal(yield* calls, waiting + 2);
-      const last = yield* h.runtime.evaluate({ code: 'return mcp.search.echo({query:"wait"})' });
+      // Each backend can run at capacity while one script controls both.
+      const parent = yield* h.runtime.evaluate({
+        code: `
+          await bash("cat",{stdin:{type:"interactive"}})
+          await mcp.search.echo({query:"wait"})
+          await mcp.search.echo({query:"queued"})
+        `,
+      });
       yield* calls.pipe(
         Effect.repeat({ until: (n) => n === waiting + 3, schedule: Schedule.spaced(5) }),
         Effect.timeout(3000),
       );
-      assert.equal((yield* h.runtime.observe(last)).status, "running");
+      const control = yield* h.runtime.evaluate({
+        useReservedSlot: true,
+        code: `
+          const root=execution(${parent})
+          await root.cancel({recursive:true})
+          const children=await root.children()
+          return Promise.all(children.map(async c=>[c.kind,(await execution(c.id).outcome()).status]))
+        `,
+      });
+      assert.deepEqual(yield* h.runtime.result(control), {
+        status: "succeeded",
+        value: json([
+          ["process", "cancelled"],
+          ["mcp", "cancelled"],
+        ]),
+      });
+      assert.equal((yield* h.runtime.result(parent)).status, "cancelled");
+      assert.equal(yield* calls, waiting + 3);
+      const last = yield* h.runtime.evaluate({
+        code: 'await mcp.search.echo({query:"wait"})',
+      });
+      yield* calls.pipe(
+        Effect.repeat({ until: (n) => n === waiting + 4, schedule: Schedule.spaced(5) }),
+        Effect.timeout(3000),
+      );
+      assert.equal((yield* h.runtime.result(last)).status, "succeeded");
+      assert.partialDeepStrictEqual(yield* h.runtime.children(last), [
+        { kind: "mcp", status: "running" },
+      ]);
     }),
   );
   assert.match(yield* log, /notifications\/cancelled\nclosed\n$/);

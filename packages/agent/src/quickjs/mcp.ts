@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { CallToolResult } from "effect/ai/McpSchema";
+import { json } from "../execution/result.js";
 import type { Part } from "../execution/attachments.js";
 import { describe, listTools, search, servers, withCatalog } from "../mcp/discovery.js";
 import type { Registry } from "../mcp/registry.js";
@@ -76,26 +77,46 @@ function* parts(result: CallToolResult): Iterable<Part> {
   }
 }
 
-export function mcpBinding(registry: Registry, host: Host, id: number) {
+export interface McpExecution {
+  readonly kind: "mcp";
+  readonly server: string;
+  readonly tool: string;
+}
+
+export function mcpBinding(registry: Registry, host: Host, parentId: number) {
   return binding(
-    Schema.Tuple([Schema.String, Schema.String, Schema.optionalKey(Schema.JsonObject)]),
-    Effect.fnUntraced(function* ([alias, name, args]) {
+    Schema.Tuple([Server, ToolName, Schema.optionalKey(Schema.JsonObject)]),
+    Effect.fnUntraced(function* ([alias, tool, args]) {
       const server = registry.server(alias);
       if (!server) {
         return yield* Effect.fail(new Error("Unknown MCP server. Check mcpCatalog.servers()."));
       }
-      const result = yield* server.call(name, args ?? {});
-      const encoded = yield* encode(result).pipe(
-        Effect.mapError(() => new Error("Cannot encode MCP result. The tool has already run.")),
+      return yield* host.start(
+        alias + "." + tool,
+        (_, id) => ({
+          execution: { kind: "mcp", server: alias, tool },
+          run: Effect.gen(function* () {
+            const result = yield* server.call(tool, args ?? {});
+            const encoded = yield* encode(result).pipe(
+              Effect.mapError(
+                () => new Error("Cannot encode MCP result. The tool has already run."),
+              ),
+            );
+            yield* host
+              .retain(id, encoder.encode(encoded), parts(result))
+              .pipe(
+                Effect.mapError(
+                  () =>
+                    new Error(
+                      "Cannot retain MCP reply in output history. The tool has already run.",
+                    ),
+                ),
+              );
+            return json({ isError: result.isError ?? false, source: { type: "reply", id } });
+          }),
+        }),
+        { parentId, lane: "maxMcp" },
       );
-      const attachment = yield* host
-        .retain(id, encoder.encode(encoded), parts(result))
-        .pipe(
-          Effect.mapError(
-            () => new Error("Cannot retain MCP reply in output history. The tool has already run."),
-          ),
-        );
-      return { isError: result.isError ?? false, source: { type: "reply", id, attachment } };
     }),
   );
 }
