@@ -1,4 +1,5 @@
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
+import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Outcome } from "@waykr/client/contract";
@@ -180,12 +181,13 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         );
         initial = replacement.initial;
         await run.compacted(sequence);
+        phase = "provider_error";
+        return changed ? 0 : estimateMessageTokens(initial);
       }
       phase = "provider_error";
-      return !!replacement;
     }
     async function infer() {
-      await replace();
+      const sharedTokens = await replace();
       await updateServers();
       const base = messages();
       const target = Math.min(responseReserve, room(model, base, ""));
@@ -194,19 +196,24 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       if (content) {
         await persist(session.append({ ...notice, role: "notice" }));
       }
-      const request = (items: Array<Message>, attempt: number) =>
-        generate(normalizeContext({ messages: content ? [...items, notice] : items }), {
-          purpose: "conversation",
-          attempt,
-        });
-      const { reply, streamed } = await request(base, 1);
-      if (
-        !streamed &&
-        !reply.content.length &&
-        isContextOverflow(reply, model.contextWindow) &&
-        (await replace(content))
-      ) {
-        return (await request(messages(), 2)).reply;
+      const noticeTokens = estimateTextTokens(content);
+      const request = (items: Array<Message>, attempt: number, shared: number | undefined) =>
+        generate(
+          normalizeContext({ messages: content ? [...items, notice] : items }),
+          {
+            purpose: "conversation",
+            attempt,
+          },
+          shared === undefined
+            ? { phase: "append", noticeTokens }
+            : { phase: "post_compaction", sharedTokens: shared, noticeTokens },
+        );
+      const { reply, streamed } = await request(base, 1, sharedTokens);
+      if (!streamed && !reply.content.length && isContextOverflow(reply, model.contextWindow)) {
+        const retry = await replace(content);
+        if (retry !== undefined) {
+          return (await request(messages(), 2, retry)).reply;
+        }
       }
       return reply;
     }

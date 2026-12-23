@@ -67,9 +67,16 @@ globalThis.fetch = async (_, init) => {
     { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text },
   ];
   if (!blocked) {
+    const usage = prompt?.startsWith("private cache ")
+      ? {
+          input_tokens: 8192,
+          input_tokens_details: { cached_tokens: prompt === "private cache warm" ? 7680 : 0 },
+          output_tokens: 5,
+        }
+      : undefined;
     events.push(
       { type: "response.output_item.done", output_index: 0, item },
-      { type: "response.completed", response: { status: "completed" } },
+      { type: "response.completed", response: { status: "completed", usage } },
     );
   }
   const body = events.map((e) => "data: " + JSON.stringify(e) + "\n\n").join("");

@@ -12,6 +12,7 @@ import {
 import type { Message, Context, Models } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { Deferred, Effect } from "effect";
+import type { DiagnosticEvent } from "waykr";
 import { runScenario, testHarness } from "./setup.js";
 
 function provider() {
@@ -236,6 +237,52 @@ const interrupted = Effect.gen(function* () {
   ]);
 });
 
+const summaryCache = Effect.gen(function* () {
+  const { faux, options, requests } = provider();
+  const { store } = yield* testHarness(options);
+  const source = yield* store.open();
+  for (const part of ["first", "second", "third"]) {
+    yield* source.append({ role: "user", timestamp: 1, content: part + ".".repeat(27_000) });
+  }
+  const warnings: Array<DiagnosticEvent> = [];
+  const h = yield* testHarness({
+    ...options,
+    store,
+    sessionId: source.id,
+    diagnose(event) {
+      warnings.push(event);
+    },
+    models: {
+      streamSimple(model, context, request) {
+        // Pi's faux provider simulates a separate cache per session. Evict
+        // the summary prompt just before the third pass.
+        return options.models.streamSimple(model, context, {
+          ...request,
+          sessionId: requests.length < 2 ? "warm" : "evicted",
+        });
+      },
+    },
+  });
+  const retained = "Keep this decision. ".repeat(250);
+  faux.setResponses([
+    reply(retained + "one"),
+    reply(retained + "two"),
+    reply("final summary"),
+    reply("ok"),
+  ]);
+  const result = yield* Effect.promise(() => h.run("continue"));
+  assert.equal(result.reason, "completed");
+  assert.equal(result.requests, 4);
+  assert.equal(warnings.length, 1);
+  const warning = warnings[0];
+  assert.ok(warning?.type === "cache_miss");
+  assert.equal(warning.requestIndex, 3);
+  assert.equal(warning.phase, "summary");
+  assert.equal(warning.cacheRead, 0);
+  assert.ok(warning.expectedRead > 1024 && warning.expectedRead < 2000);
+  assert.match(contentText(requests[3]!.messages[1]!.content), /final summary/);
+});
+
 const rejected = () => reply([], { stopReason: "error", errorMessage: "prompt is too long" });
 const overflow = Effect.gen(function* () {
   const { faux, options, requests } = provider();
@@ -297,6 +344,7 @@ await runScenario(
     yield* refresh;
     yield* failure;
     yield* interrupted;
+    yield* summaryCache;
     yield* overflow;
     yield* oversized;
   }),
