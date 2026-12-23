@@ -102,16 +102,12 @@ assert.match(initial, /^Base[\s\S]*Global[\s\S]*Home[\s\S]*Organization[\s\S]*Lo
 assert.equal(initial.match(/Organization/g)?.length, 1);
 assert.doesNotMatch(initial, /Above home/);
 assert.ok(initial.includes(join(cwd, "AGENTS.md")));
-assert.equal(
-  initial.slice(initial.indexOf("## Skills")),
-  [
-    "## Skills",
-    "",
-    `- org: Shared (${link}/SKILL.md)`,
-    `- test: Run tests (${test})`,
-    `- user: User skill (${user})`,
-  ].join("\n"),
-);
+assert.match(initial, /## Skills\n+.*read.*SKILL\.md/);
+assert.deepEqual(initial.slice(initial.indexOf("## Skills")).match(/^- .+$/gm), [
+  `- org: Shared (${link}/SKILL.md)`,
+  `- test: Run tests (${test})`,
+  `- user: User skill (${user})`,
+]);
 assert.deepEqual(
   requests[0]!.messages.map((m) => m.role),
   ["system", "user"],

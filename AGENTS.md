@@ -12,6 +12,8 @@ Prefer Effect and its ecosystem when choosing dependencies. Check for an existin
 
 ## Documentation
 
+When changing the JavaScript API or how it works, check whether the initial prompt and the corresponding `api()` help need updates.
+
 Keep the [README](README.md) focused on what Waykr does and the question it explores.
 
 - [Architecture decisions](docs/adr/) use [MADR](https://adr.github.io/madr/). Record choices that would be costly to reverse, the alternatives, and the trade-offs. Keep changeable API details out of the decision.

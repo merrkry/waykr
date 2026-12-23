@@ -169,6 +169,14 @@ export const loadContext = Effect.fn("loadContext")(function* (
   const catalog = discovery.skills ? yield* skills(roots) : [];
   return {
     ...(instructions.length && { project_context: instructions.join("\n\n") }),
-    ...(catalog.length && { skills: ["## Skills", "", ...catalog].join("\n") }),
+    ...(catalog.length && {
+      skills: [
+        "## Skills",
+        "",
+        "When a skill matches the task, read its SKILL.md for instructions.",
+        "",
+        ...catalog,
+      ].join("\n"),
+    }),
   };
 });

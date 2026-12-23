@@ -70,6 +70,7 @@ const scenario = Effect.gen(function* () {
         `return (await mcpCatalog.describe("git.hub","list.open")).tool.description`,
         "github",
       );
+      yield* check(`return (await api("execution")).includes("McpJob")`, true);
       yield* check(
         `const docs = await Promise.all(["mcp", "mcpCatalog.search", "McpReply.json", "CallToolResult.structuredContent", "mcp.issues.bash"].map(name=>api(name)))
         return [docs.every(d=>typeof d==="string"),docs[1].includes("mcpCatalog.search("),
@@ -171,7 +172,9 @@ const scenario = Effect.gen(function* () {
           prompt = JSON.stringify(context.messages);
           const description = getCurrentTools(context.messages)[0]!.description;
           assert.match(description, /mcpCatalog[\s\S]*inputSchema/);
-          assert.match(description, /McpJob[\s\S]*execution\(id\)\.result\(\)/);
+          assert.match(description, /execution\(id\)\.result\(\)/);
+          assert.match(description, /execution\(id: number\).*McpJob/);
+          assert.match(description, /kind: .*"mcp".*server\?.*tool\?/);
           assert.match(description, /content:McpBlock\[\]/);
           assert.doesNotMatch(description, /mcp\.tracker\.|mcp\.issues\.|item_30/);
           return reply("ok");
@@ -209,11 +212,12 @@ const scenario = Effect.gen(function* () {
       assert.equal((yield* Effect.promise(() => other.run("reopen"))).reason, "completed");
       assert.match(prompt, /No MCP servers are configured/);
       const id = yield* other.runtime.evaluate({
-        code: 'return [typeof mcp,typeof mcpCatalog,(await api()).includes("McpReply")]',
+        code: `return [typeof mcp, typeof mcpCatalog, (await api()).includes("McpReply"),
+          (await api("execution")).includes("McpJob")]`,
       });
       assert.deepEqual(yield* other.runtime.result(id), {
         status: "succeeded",
-        value: json(["undefined", "undefined", false]),
+        value: json(["undefined", "undefined", false, false]),
       });
       const aliases = Array.from({ length: 32 }, (_, i) => "service_" + String(i).padStart(2, "0"));
       const many = yield* testHarness({
