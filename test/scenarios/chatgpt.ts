@@ -198,14 +198,17 @@ assert.match(quota.error, /subscription_sharing_usage_limit_exceeded/);
 assert.equal(requests.at(-1)?.bearer, "Bearer second");
 replies.push(stream({ type: "response.created", response: { id: "cut" } }));
 assert.equal((await reopened.run("interrupted")).reason, "provider_error");
+const longSummary = "x".repeat(40_000);
 replies.push(
   Response.json({ error: { message: "prompt is too long" } }, { status: 400 }),
-  answer("x".repeat(40_000)),
+  answer(longSummary),
+  answer("continued"),
 );
-const tooLong = await peer.run("long summary");
-assert.equal(tooLong.reason, "compaction_error");
-assert.match(tooLong.error, /budget/);
-assert.equal(tooLong.compactions, 0);
+const continued = await peer.run("long summary");
+assert.equal(continued.reason, "completed");
+assert.equal(continued.text, "continued");
+assert.equal(continued.compactions, 1);
+assert.ok(JSON.stringify(requests.at(-1)!.body).includes(longSummary));
 
 replies.push(Response.json({ detail: "denied" }, { status: 401 }));
 const rejected = await reopened.run("access denied");

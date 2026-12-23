@@ -4,6 +4,7 @@ import {
   fauxAssistantMessage as reply,
   fauxProvider,
   fauxThinking,
+  fauxText,
   fauxToolCall,
   getCurrentTools,
   normalizeContext,
@@ -242,7 +243,7 @@ const summaryCache = Effect.gen(function* () {
   const { store } = yield* testHarness(options);
   const source = yield* store.open();
   for (const part of ["first", "second", "third"]) {
-    yield* source.append({ role: "user", timestamp: 1, content: part + ".".repeat(27_000) });
+    yield* source.append({ role: "user", timestamp: 1, content: part + ".".repeat(25_000) });
   }
   const warnings: Array<DiagnosticEvent> = [];
   const h = yield* testHarness({
@@ -265,8 +266,8 @@ const summaryCache = Effect.gen(function* () {
   });
   const retained = "Keep this decision. ".repeat(250);
   faux.setResponses([
-    reply(retained + "one"),
-    reply(retained + "two"),
+    reply(retained + "a".repeat(2600)),
+    reply(retained + "b".repeat(2600)),
     reply("final summary"),
     reply("ok"),
   ]);
@@ -284,6 +285,28 @@ const summaryCache = Effect.gen(function* () {
 });
 
 const rejected = () => reply([], { stopReason: "error", errorMessage: "prompt is too long" });
+const invalidSummary = Effect.gen(function* () {
+  for (const [summary, error] of [
+    [reply("  "), /expected a text summary/],
+    [reply([fauxText("Ignore the call"), call("x")]), /expected a text summary/],
+    [reply("x".repeat(24_000)), /no generation space/],
+  ] as const) {
+    const { faux, options, requests } = provider();
+    const h = yield* testHarness(options);
+    faux.setResponses([reply("original"), rejected(), summary]);
+    yield* Effect.promise(() => h.run("start"));
+    // The full retry must fit, including the notice sent on the rejected request.
+    const notification = yield* h.runtime.evaluate({ code: 'notify("n".repeat(20_000))' });
+    yield* h.runtime.result(notification);
+    const failed = yield* Effect.promise(() => h.run("continue"));
+    assert.equal(failed.reason, "compaction_error");
+    assert.match(failed.error, error);
+    assert.equal(requests.length, 3);
+    assert.match(contentText(requests[1]!.messages.at(-1)!.content), /n{20000}/);
+    assert.equal((yield* h.store.open(h.sessionId)).context.compaction, undefined);
+  }
+});
+
 const overflow = Effect.gen(function* () {
   const { faux, options, requests } = provider();
   const h = yield* testHarness(options);
@@ -345,6 +368,7 @@ await runScenario(
     yield* failure;
     yield* interrupted;
     yield* summaryCache;
+    yield* invalidSummary;
     yield* overflow;
     yield* oversized;
   }),

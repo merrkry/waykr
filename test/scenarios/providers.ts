@@ -183,17 +183,16 @@ await assert.rejects(
 
 const models = builtInModels();
 const model = models.getModel(deepseek.provider, deepseek.id)!;
-const request = {
-  runId: first.runId,
-  index: 1,
-  startedAt: 0,
-  purpose: "conversation",
-  attempt: 1,
-} as const;
+// All four prompts leave room for the full model output, including the summary.
+for (const { body } of routing.calls) {
+  assert.ok("max_tokens" in body);
+  assert.equal(body.max_tokens, model.maxTokens);
+}
+
 // Keep routing independent of Pi's session-keyed resources for every API
 // the built-in catalog uses, including Anthropic thread continuation.
 for (const target of models.getModels("opencode-go")) {
-  const options = await requestOptions({ model: target, models }, first.sessionId, request);
+  const options = await requestOptions({ model: target, models }, first.sessionId);
   assert.equal(options.sessionId, undefined);
   assert.equal(options.headers?.["x-opencode-session"], first.sessionId);
 }
@@ -210,11 +209,7 @@ for (const target of [
     sessionId: "injected",
     headers: { "x-opencode-session": "injected" },
   };
-  const options = await requestOptions(
-    { model: target, models, inference },
-    first.sessionId,
-    request,
-  );
+  const options = await requestOptions({ model: target, models, inference }, first.sessionId);
   assert.deepEqual(options, neutral.inference);
   const stream = models.streamSimple(
     target,

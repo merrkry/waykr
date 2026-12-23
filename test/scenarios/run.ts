@@ -189,8 +189,6 @@ async function scored(cwd: string) {
       ["conversation", 2, "stop"],
     ],
   );
-  assert.equal(requests[0]?.maxTokens, undefined);
-  assert.ok(requests[2]?.maxTokens);
   assert.ok(
     requests.every(
       (r) =>
@@ -208,7 +206,7 @@ async function scored(cwd: string) {
       .prepare(`
       SELECT r.session_id, r.reason, r.after_sequence, r.through_sequence, r.total_tokens AS total,
         q.request_index, q.purpose, q.stop_reason, q.started_at, q.ended_at, q.total_tokens,
-        q.cache_read_tokens, q.total_cost, q.max_tokens
+        q.cache_read_tokens, q.total_cost
       FROM runs r JOIN requests q ON q.run_id=r.id WHERE r.id=? ORDER BY q.request_index
     `)
       .all(result.runId);
@@ -228,7 +226,6 @@ async function scored(cwd: string) {
         total_tokens: q.usage?.totalTokens ?? null,
         cache_read_tokens: q.usage?.cacheRead ?? null,
         total_cost: q.usage?.cost.total ?? null,
-        max_tokens: q.maxTokens ?? null,
       })),
     );
   }

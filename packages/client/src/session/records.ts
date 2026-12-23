@@ -65,23 +65,22 @@ export const RunRecord = Schema.Union([
 ]);
 export type RunRecord = typeof RunRecord.Type;
 
-const conversation = {
-  purpose: Schema.Literal("conversation"),
+const spec = Schema.Struct({
+  purpose: Schema.Literals(["conversation", "summary"]),
   attempt: Schema.Int,
-  maxTokens: Schema.optionalKey(Schema.Never),
-};
-const summary = { purpose: Schema.Literal("summary"), attempt: Schema.Int, maxTokens: Schema.Int };
-const request = { runId: Schema.String, index: Schema.Int, startedAt: Schema.Int };
-const spec = Schema.Union([Schema.Struct(conversation), Schema.Struct(summary)]);
+});
 export type RequestSpec = typeof spec.Type;
 
-export const RequestStart = Schema.Union([
-  Schema.Struct({ ...conversation, ...request }),
-  Schema.Struct({ ...summary, ...request }),
-]);
+export const RequestStart = Schema.Struct({
+  ...spec.fields,
+  runId: Schema.String,
+  index: Schema.Int,
+  startedAt: Schema.Int,
+});
 export type RequestStart = typeof RequestStart.Type;
 
-const response = {
+export const RequestRecord = Schema.Struct({
+  ...RequestStart.fields,
   endedAt: Schema.Int,
   stopReason: Schema.Literals([
     "pending",
@@ -96,9 +95,5 @@ const response = {
   responseModel: Schema.optionalKey(Schema.String),
   httpResponses: Schema.Int,
   lastHttpStatus: Schema.optionalKey(Schema.Int),
-};
-export const RequestRecord = Schema.Union([
-  Schema.Struct({ ...conversation, ...request, ...response }),
-  Schema.Struct({ ...summary, ...request, ...response }),
-]);
+});
 export type RequestRecord = typeof RequestRecord.Type;
