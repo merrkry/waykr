@@ -169,7 +169,11 @@ const scenario = Effect.gen(function* () {
       faux.setResponses(
         Array.from({ length: 2 }, () => (context) => {
           prompt = JSON.stringify(context.messages);
-          assert.match(getCurrentTools(context.messages)[0]!.description, /MCP tool discovery/);
+          const description = getCurrentTools(context.messages)[0]!.description;
+          assert.match(description, /mcpCatalog[\s\S]*inputSchema/);
+          assert.match(description, /McpJob[\s\S]*execution\(id\)\.result\(\)/);
+          assert.match(description, /content:McpBlock\[\]/);
+          assert.doesNotMatch(description, /mcp\.tracker\.|mcp\.issues\.|item_30/);
           return reply("ok");
         }),
       );
@@ -197,7 +201,7 @@ const scenario = Effect.gen(function* () {
           prompt = JSON.stringify(context.messages);
           assert.doesNotMatch(
             getCurrentTools(context.messages)[0]!.description,
-            /MCP tool discovery/,
+            /mcpCatalog|McpJob|McpBlock/,
           );
           return reply("ok");
         },
