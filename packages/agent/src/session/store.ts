@@ -276,7 +276,11 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     yield* fs.makeDirectory(owners, { recursive: true, mode: 0o700 });
     yield* claimSession(paths.join(owners, id));
   });
-  const acquire = Effect.fn("acquireSession")(function* (existing?: string, directory?: string) {
+  const acquire = Effect.fn("acquireSession")(function* (
+    existing?: string,
+    directory?: string,
+    virtualCwd?: string,
+  ) {
     const id = existing ?? randomUUID();
     if (existing !== undefined) {
       if (!isSessionId(id)) {
@@ -287,14 +291,17 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
       // A concurrent resume can change the stored directory.
       yield* claim(id);
     }
-    const requested =
-      directory ?? (existing === undefined ? undefined : yield* catalog.directory(id));
-    if (requested === "") {
-      return yield* invalid("Expected a working directory");
-    }
-    const cwd = paths.resolve(requested ?? ".");
-    if ((yield* fs.stat(cwd)).type !== "Directory") {
-      return yield* invalid("Expected a working directory: " + cwd);
+    let cwd = virtualCwd;
+    if (cwd === undefined) {
+      const requested =
+        directory ?? (existing === undefined ? undefined : yield* catalog.directory(id));
+      if (requested === "") {
+        return yield* invalid("Expected a working directory");
+      }
+      cwd = paths.resolve(requested ?? ".");
+      if ((yield* fs.stat(cwd)).type !== "Directory") {
+        return yield* invalid("Expected a working directory: " + cwd);
+      }
     }
     if (existing === undefined) {
       yield* claim(id);

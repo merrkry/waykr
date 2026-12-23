@@ -270,7 +270,7 @@ notify("ready") can end an observation early. Queued notifications share 32 KiB 
 // -old
 // +new
 // *** End Patch`,
-      details: `Wrap the patch in *** Begin Patch and *** End Patch. Use a space for context, - for removed lines and + for additions. Edit UTF-8 files and return one change summary per file. Updates read up to ${maxPatchFileMiB} MiB per file.
+      details: `Wrap the patch in *** Begin Patch and *** End Patch. Use a space for context, - for removed lines and + for additions. Edit UTF-8 files and return one change summary per file. Local updates read up to ${maxPatchFileMiB} MiB per file. Other environments may impose different limits.
 Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with one or more @@ hunks in file order.
 To rename, put *** Move to: new/path immediately after the Update File line. Add and move destinations must be new.
 If context does not match, read the current file before retrying.`,

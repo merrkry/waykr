@@ -48,6 +48,7 @@ for (const scenario of [
   "evaluation",
   "evaluation-io",
   "providers",
+  "tool-environment",
   "chatgpt",
   "patch",
   "environment",
@@ -76,6 +77,7 @@ for (const scenario of [
           "submission",
           "detach",
           "providers",
+          "tool-environment",
           "chatgpt",
         ].includes(scenario)
           ? yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
