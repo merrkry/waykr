@@ -28,4 +28,4 @@ const decode: (body: string) => { input: Array<{ type: string; output?: string }
 const output = decode(requests[1]!).input.find(
   (item) => item.type === "custom_tool_call_output",
 )?.output;
-assert.ok(output?.includes('"value":391'));
+assert.ok(output?.includes('"value":391'), output);

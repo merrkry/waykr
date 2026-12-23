@@ -16,7 +16,7 @@ const data = await Promise.all(
   ),
 );
 
-// Bun 1.4.5 differs on IDNA, opaque origins and ports even outside QuickJS.
+// Bun differs on IDNA, opaque origins and ports even outside QuickJS.
 // Run these cases too. A changed failure or an unexpected pass needs review.
 const failures: Record<string, Record<string, string>> = process.versions.bun ? bunFailures : {};
 

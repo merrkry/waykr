@@ -1,6 +1,6 @@
 [tools]
 node = "24.23.0"
-bun = "1.4.5"
+bun = "1.5.0"
 pnpm = "12.28.0"
 "github:oxc-project/oxc" = { version = "0.83.0", version_prefix = "oxfmt_v", rename_exe = "oxfmt" }
 rumdl = "0.4.2"
@@ -50,3 +50,13 @@ run = "pnpm exec vitest run --dir packages"
 description = "List or run Recursive Codemode evaluations"
 depends = ["build"]
 run = "node dist/eval/cli.js"
+
+[tasks.package]
+description = "Compile the standalone Waykr executable for this machine"
+depends = ["build:packages"]
+run = "node scripts/package.ts"
+
+[tasks."test:package"]
+description = "Test the standalone archive without an installed runtime"
+depends = ["package", "build"]
+run = "node scripts/package.ts --test"

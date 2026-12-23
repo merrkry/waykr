@@ -6,6 +6,7 @@ import { SessionError } from "@waykr/client/contract";
 import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
+import { standalone } from "../application.js";
 import { asInputError, invalid } from "../input.js";
 import { makeCatalog } from "./catalog.js";
 import { rowsOrError, tables } from "./history.js";
@@ -21,7 +22,9 @@ const isSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 const makeReader = Effect.fnUntraced(function* (path: string) {
   const spawn = yield* ChildProcessSpawner.ChildProcessSpawner;
   const pool = yield* Semaphore.make(2);
-  const script = fileURLToPath(new URL("./query.js", import.meta.url));
+  const script = standalone
+    ? "--waykr-history-reader"
+    : fileURLToPath(new URL("./query.js", import.meta.url));
   const read = Effect.fnUntraced(function* (sql: string, params: typeof parameters.Type) {
     const input = JSON.stringify({ path, sql, params });
     const child = yield* spawn.spawn(

@@ -1,0 +1,30 @@
+name: Nightly
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: pnpm install --frozen-lockfile
+      - run: mise run test:package
+        env:
+          WAYKR_VERSION: 0.0.0-nightly.${{ github.run_number }}.g${{ github.sha }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: waykr-nightly-${{ runner.os }}-${{ runner.arch }}
+          path: dist/waykr-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
