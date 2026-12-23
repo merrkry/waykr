@@ -135,7 +135,16 @@ await host.close();
 assert.equal((await pending.completion)?.reason, "aborted");
 await using restored = await peer.resumeSession(other.sessionId, options);
 assert.equal((await restored.getRun(pending.runId))?.reason, "aborted");
-await using live = await openHost({ dataDir });
+let stalled: AbortSignal | undefined;
+await using live = await openHost({
+  dataDir,
+  onDiagnostic(record, signal) {
+    if (record.type === "execution_start") {
+      stalled = signal;
+      return new Promise<never>(() => {});
+    }
+  },
+});
 const local = {
   cwd: dataDir,
   limits,
@@ -152,4 +161,7 @@ await reattach(
   live.attachSession,
   (id) => live.resumeSession(id, local),
 );
+await live.close();
+assert.equal(stalled?.aborted, true);
+assert.ok(live.droppedDiagnostics() > 1);
 console.log(process.versions.bun ? "bun" : "node");

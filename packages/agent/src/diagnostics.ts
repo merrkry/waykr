@@ -7,9 +7,14 @@ export interface RequestOrigin {
   requestIndex: number;
 }
 
-export interface ExecutionOrigin extends RequestOrigin {
+interface ExecutionOrigin extends RequestOrigin {
   /** Position in the transcript, independent of provider-assigned IDs. */
   toolCallId: string;
+}
+
+export interface ExecutionSource {
+  origin: ExecutionOrigin;
+  diagnose: Diagnose | undefined;
 }
 
 interface ExecutionFields extends ExecutionOrigin {
@@ -27,6 +32,7 @@ export type DiagnosticEvent =
       durationMs: number;
       exitCode?: number;
       signal?: string;
+      mcpIsError?: boolean;
       resultError?: "InvalidResult" | "ResultTooLarge";
     });
 

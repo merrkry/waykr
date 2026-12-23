@@ -1,4 +1,3 @@
-import type { Diagnose } from "../diagnostics.js";
 import { randomUUID } from "node:crypto";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { Api, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
@@ -15,6 +14,7 @@ import type {
   SubmitOptions,
 } from "@waykr/client/contract";
 import { Data, Effect, Predicate } from "effect";
+import type { Diagnose } from "../diagnostics.js";
 import { makeSubmissions, snapshot } from "./submission.js";
 import type { Insertion } from "./submission.js";
 import type { Session, SessionStore } from "../session/store.js";
@@ -117,6 +117,9 @@ function trackRun(
     sessionId,
     runId,
     diagnose,
+    executionSource(toolCallId: string) {
+      return { origin: { sessionId, runId, requestIndex: requests, toolCallId }, diagnose };
+    },
     signal,
     stopObserving() {
       onEvent = undefined;

@@ -32,8 +32,9 @@ import { openSessionStore } from "./session/store.js";
 export interface HostOptions extends PathOptions {
   detached?: DetachedOptions;
   /** Best effort across all sessions. Return promptly or use a promise for I/O.
-   * One write at a time, 256 queued records. Close allows 250 ms to drain
-   * before aborting the current write. */
+   * Writes are serial. Beyond 256 queued records new arrivals are dropped.
+   * diagnostics_dropped counts losses since the last successful report.
+   * Close allows 250 ms to drain before aborting the current write. */
   onDiagnostic?: DiagnosticSink;
   /** Shared execution budgets. Supplied fields override the JSONC file. */
   hostLimits?: HostLimits;

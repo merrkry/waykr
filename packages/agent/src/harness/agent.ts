@@ -1,9 +1,9 @@
-import type { Diagnose } from "../diagnostics.js";
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Outcome } from "@waykr/client/contract";
 import { Deferred, Effect, Predicate } from "effect";
+import type { Diagnose } from "../diagnostics.js";
 import { summary as mcpSummary } from "../mcp/discovery.js";
 import { makeRegistry } from "../mcp/registry.js";
 import type { McpServer } from "../mcp/client.js";
