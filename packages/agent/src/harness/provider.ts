@@ -4,7 +4,7 @@ import type {
   SimpleStreamOptions,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
-import type { RequestSpec, RequestStart } from "@waykr/client/contract";
+import type { RequestSpec } from "@waykr/client/contract";
 import { Effect, Predicate } from "effect";
 import { identity } from "effect/Function";
 import type { Run } from "./run.js";
@@ -40,7 +40,7 @@ export function makeGenerate(
       // releases the run when the provider ignores cancellation.
       const response = await Effect.runPromise(
         Effect.tryPromise({
-          try: (requestSignal) => send(context, requestSignal, start, onResponse),
+          try: (requestSignal) => send(context, requestSignal, spec.purpose, onResponse),
           catch: identity,
         }),
         { signal },
@@ -89,13 +89,13 @@ export function makeGenerate(
   async function send(
     context: TranscriptContext,
     requestSignal: AbortSignal,
-    spec: RequestStart,
+    purpose: RequestSpec["purpose"],
     onResponse: NonNullable<SimpleStreamOptions["onResponse"]>,
   ) {
     signal.throwIfAborted();
     let explicitZero = false;
     const options = {
-      ...(await requestOptions(provider, run.sessionId, spec, requestSignal)),
+      ...(await requestOptions(provider, run.sessionId, requestSignal)),
       signal: requestSignal,
       onResponse,
       ...(run.diagnose && {
@@ -114,7 +114,7 @@ export function makeGenerate(
       // A late event must not reach the consumer or update the next run's counters.
       signal.throwIfAborted();
       if (
-        spec.purpose === "conversation" &&
+        purpose === "conversation" &&
         event.type !== "start" &&
         event.type !== "done" &&
         event.type !== "error"

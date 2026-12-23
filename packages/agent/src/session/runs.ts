@@ -40,7 +40,7 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
   yield* sql`CREATE INDEX IF NOT EXISTS running_sessions ON runs(session_id) WHERE reason = 'running'`;
   yield* sql`CREATE TABLE IF NOT EXISTS requests (
     run_id TEXT NOT NULL REFERENCES runs(id), request_index INTEGER NOT NULL,
-    purpose TEXT NOT NULL, attempt INTEGER NOT NULL, max_tokens INTEGER,
+    purpose TEXT NOT NULL, attempt INTEGER NOT NULL,
     started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, stop_reason TEXT NOT NULL,
     response_model TEXT, http_responses INTEGER NOT NULL, last_http_status INTEGER,
     ${sql.literal(usageColumns)}, PRIMARY KEY(run_id,request_index)
@@ -75,7 +75,6 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
         request_index: request.index,
         purpose: request.purpose,
         attempt: request.attempt,
-        max_tokens: request.maxTokens ?? null,
         started_at: request.startedAt,
         ended_at: request.endedAt,
         stop_reason: request.stopReason,
@@ -98,7 +97,7 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
         return yield* invalid("Invalid request page");
       }
       const rows = yield* sql`
-        SELECT run_id AS runId, request_index AS "index", purpose, attempt, max_tokens AS maxTokens,
+        SELECT run_id AS runId, request_index AS "index", purpose, attempt,
           started_at AS startedAt, ended_at AS endedAt, stop_reason AS stopReason,
           response_model AS responseModel, http_responses AS httpResponses, last_http_status AS lastHttpStatus, usage
         FROM requests WHERE run_id=${id} AND request_index > ${after} ORDER BY request_index LIMIT ${limit}

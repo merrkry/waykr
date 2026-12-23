@@ -4,7 +4,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { SignInRequiredError, authMessage } from "@waykr/client/contract";
-import type { Auth, RequestStart } from "@waykr/client/contract";
+import type { Auth } from "@waykr/client/contract";
 import { Effect, Predicate, Struct } from "effect";
 import { application } from "./application.js";
 import { connectChatGPTPlan } from "./auth/plan.js";
@@ -121,7 +121,6 @@ function identity(model: Model<Api>, sessionId: string): SimpleStreamOptions {
 export async function requestOptions(
   { model, inference, chatGPT }: Provider,
   sessionId: string,
-  request: RequestStart,
   signal?: AbortSignal,
 ): Promise<SimpleStreamOptions> {
   if (chatGPT) {
@@ -147,6 +146,5 @@ export async function requestOptions(
   return {
     ...Struct.pick(inference ?? {}, inferenceKeys),
     ...identity(model, sessionId),
-    ...(request.purpose === "summary" && { maxTokens: request.maxTokens }),
   };
 }

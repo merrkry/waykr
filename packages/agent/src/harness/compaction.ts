@@ -101,7 +101,8 @@ export function room(model: Model<Api>, messages: Array<Message>, notice: string
   return clampMaxTokensToContext(model, context, model.maxTokens);
 }
 
-function summaryLimit(model: Model<Api>) {
+// Reserve space when packing inputs. Pi sizes the output from the actual prompt.
+function summaryReserve(model: Model<Api>) {
   return Math.min(8192, model.maxTokens, Math.floor(model.contextWindow / 8));
 }
 
@@ -115,7 +116,7 @@ export function observationBudget(model: Model<Api>, initial: Message, call: Mes
   );
   return Math.max(
     0,
-    available - estimateMessageTokens(call) - summaryLimit(model) - responseReserve,
+    available - estimateMessageTokens(call) - summaryReserve(model) - responseReserve,
   );
 }
 
@@ -145,8 +146,7 @@ export async function compact(
     }
     return;
   }
-  const maxTokens = summaryLimit(model);
-  const summary = await summarize(options, entries.slice(0, start), compaction, maxTokens);
+  const summary = await summarize(options, entries.slice(0, start), compaction);
   const event: Compaction = {
     role: "compaction",
     timestamp: Date.now(),
@@ -156,7 +156,8 @@ export async function compact(
   };
   const initial = await options.readInitial();
   const replaced = [initial, summaryMessage(event), ...entries.slice(start).map((e) => e.message)];
-  if (room(model, replaced, "") === 1 && model.maxTokens > 1) {
+  // A retry replays its notice verbatim. Pending notices can still be deferred.
+  if (room(model, replaced, force ? notice : "") === 1 && model.maxTokens > 1) {
     throw new Error("Compacted conversation leaves no generation space");
   }
   return { event, initial };
@@ -175,9 +176,9 @@ async function summarize(
   options: Options,
   entries: Array<ConversationEntry>,
   previous: Compaction | undefined,
-  maxTokens: number,
 ) {
   const { model } = options;
+  const reserve = summaryReserve(model);
   let summary = previous?.summary;
   let index = 0;
   let offset = 0;
@@ -188,7 +189,7 @@ async function summarize(
       (summary ? `Previous summary\n${summary}\n\n` : "") +
       (offset ? `Continuing [${entry.sequence}] ${entry.message.role}\n` : "New events\n");
     const fits = (text: string) =>
-      clampMaxTokensToContext(model, summaryContext(header + text), maxTokens) === maxTokens;
+      clampMaxTokensToContext(model, summaryContext(header + text), model.maxTokens) >= reserve;
 
     let text = render(entry).slice(offset);
     let end = index + 1;
@@ -233,13 +234,7 @@ async function summarize(
       if (!text) {
         throw new Error("No space for additional history in the summary request");
       }
-      const result = await requestSummary(
-        options,
-        header + text,
-        maxTokens,
-        ++attempt,
-        sharedTokens,
-      );
+      const result = await requestSummary(options, header + text, ++attempt, sharedTokens);
       if (result !== undefined) {
         summary = result;
         offset = end === index ? offset + text.length : 0;
@@ -265,18 +260,13 @@ async function summarize(
 async function requestSummary(
   options: Options,
   content: string,
-  maxTokens: number,
   attempt: number,
   sharedTokens: number,
 ) {
   const { model } = options;
   const { reply } = await options.generate(
     summaryContext(content),
-    {
-      purpose: "summary",
-      attempt,
-      maxTokens,
-    },
+    { purpose: "summary", attempt },
     { phase: "summary", sharedTokens },
   );
   if (reply.stopReason === "error" && isContextOverflow(reply, model.contextWindow)) {
@@ -291,11 +281,6 @@ async function requestSummary(
     throw new Error(
       `Compaction failed: ${reply.errorMessage ?? (reply.stopReason === "stop" ? "expected a text summary" : reply.stopReason)}`,
     );
-  }
-  // Some providers cannot enforce maxTokens on the wire. Reject an oversized
-  // replacement before it becomes the input to the next summarization pass.
-  if (estimateTextTokens(summary) > maxTokens) {
-    throw new Error("Compaction summary exceeded the local token budget");
   }
   return summary;
 }
