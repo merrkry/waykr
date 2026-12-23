@@ -29,7 +29,7 @@ run = [
 
 [tasks.build]
 depends = ["build:packages"]
-description = "Compile workspace packages and integration scenarios"
+description = "Compile packages, integration scenarios and evaluations"
 run = "pnpm exec tsc -p tsconfig.build.json"
 
 [tasks."fetch:wpt"]
@@ -45,3 +45,8 @@ run = "pnpm exec vitest run"
 depends = ["build:packages"]
 description = "Run deterministic tests without building runtime scenarios"
 run = "pnpm exec vitest run --dir packages"
+
+[tasks.eval]
+description = "List or run Recursive Codemode evaluations"
+depends = ["build"]
+run = "node dist/eval/cli.js"

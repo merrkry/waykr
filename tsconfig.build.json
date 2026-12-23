@@ -1,9 +1,9 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "test",
-    "outDir": "test/dist",
+    "rootDir": ".",
+    "outDir": "dist",
     "declaration": false
   },
-  "include": ["test/scenarios"]
+  "include": ["test/scenarios", "eval"]
 }
