@@ -34,7 +34,7 @@ const scenario = Effect.gen(function* () {
       numbers:[NaN,-Infinity,Infinity,-0,9007199254740993n],
       obj:JSON.parse('{"__proto__":{"bad":true},"executionId":2,"type":"image","image":0}'),
       fake:{type:"Uint8Array",byteLength:1,offset:0},
-      out:job.output, snap:await job.output.snapshot(),
+      out:job.output, snap:await job.output.bytesSnapshot(),
       custom:{toJSON(key){return {key, value:3n}}}
     }
     value.cycle=value
@@ -82,7 +82,7 @@ const scenario = Effect.gen(function* () {
     const job=await spawn({runtime:"quickjs",code:"return new Uint16Array([0xffff,0x0101])"})
     const source=byteSource({type:"result", id:job.id})
     const pipe = await bash("wc -c",{stdin:source})
-    const a=await source.reader().readExactly(4)
+    const a=(await source.byteReader().read({maxBytes:4})).data
     return [await job.result() instanceof Uint16Array, [...a], Number(await pipe.output.text())]
   `),
     [true, [255, 255, 1, 1], 4],
@@ -121,7 +121,7 @@ const scenario = Effect.gen(function* () {
       String.raw`
     const child = await spawn({runtime:"quickjs",input, code:"return {saved:file(input),photo:image(file(input)),raw:image(new Uint8Array([1,2]))}"})
     const {value} = await child.outcome()
-    return [await value.saved.reader().readLine(),await value.photo.source.text(),[...value.raw.source]]
+    return [await value.saved.text(),await value.photo.source.text(),[...value.raw.source]]
   `,
       path,
     ),
@@ -133,16 +133,14 @@ const scenario = Effect.gen(function* () {
     code: String.raw`
     const p = await bash("printf 'first\\nsecond\\nthird\\n'")
     await p.result()
-    const reader = p.output.reader()
-    await reader.readLine()
-    const lines = p.output.lines()
-    await lines.next()
+    const reader = p.output.textReader()
+    await reader.read({maxBytes:6})
     const content = p.content.reader()
     await content.read({maxBytes:6})
     const fileReader = file(input).textReader()
     await fileReader.read({maxBytes:2})
     const echo = await connect(["cat"])
-    return {reader,again:reader,lines,content,all:p.content,bytes:p.output.byteReader({cursor:13}),
+    return {reader,again:reader,content,all:p.content,bytes:p.output.byteReader({cursor:13}),
       fileReader,stdin:echo.stdin,echo}
     `,
     input: path,
@@ -156,8 +154,8 @@ const scenario = Effect.gen(function* () {
       String.raw`
     const x=await execution(input).result()
     await x.stdin.end("ack")
-    return [x.reader===x.again,x.reader.cursor,await x.reader.readLine(),await x.again.readLine(),
-      (await x.lines.next()).value,(await x.bytes.read()).data[0],(await x.content.read()).parts[0].text,
+    return [x.reader===x.again,x.reader.cursor,(await x.reader.read({maxBytes:7})).data,(await x.again.read()).data,
+      (await x.bytes.read()).data[0],(await x.content.read()).parts[0].text,
       (await x.all.reader().read()).parts[0].text,(await x.fileReader.read()).data,await x.echo.stdout.text()]
   `,
       ports,
@@ -167,7 +165,6 @@ const scenario = Effect.gen(function* () {
       6,
       "second\n",
       "third\n",
-      "second",
       116,
       "second\nthird\n",
       "first\nsecond\nthird\n",
@@ -176,15 +173,18 @@ const scenario = Effect.gen(function* () {
     ],
   );
   assert.equal(
-    yield* run("return (await execution(input).result()).reader.readLine()", ports),
+    yield* run(
+      "const {reader}=await execution(input).result(); return (await reader.read({maxBytes:7})).data",
+      ports,
+    ),
     "second\n",
   );
 
   const pending = yield* host.evaluate({
     code: `
     const p = await connect("cat")
-    const r = p.stdout.reader()
-    r.readLine()
+    const r = p.stdout.textReader()
+    r.read()
     return {port:r}
     `,
   });

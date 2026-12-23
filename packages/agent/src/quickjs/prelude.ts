@@ -187,7 +187,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
   ${valuePrelude}
   globalThis.displayImage = source => {
     if (source?.type === "output")
-      throw new TypeError("Use displayImage(await stream.snapshot()) for process output")
+      throw new TypeError("Use displayImage(await stream.bytesSnapshot()) for process output")
     output(encode(source), "image")
   }
   globalThis.notify = message => {

@@ -19,11 +19,21 @@ export function processBindings(sh: ReturnType<typeof processTools>): Bindings {
           Schema.Struct({ offset: Schema.Natural, stamp: Schema.String }),
         ]),
         ReadOptions,
+        Schema.Literals(["bytes", "text"]),
       ]),
-      ([ref, offset, options]) =>
-        Effect.map(sh.readNext(ref, offset, options), (page) =>
-          page ? new WithBytes({ next: page.next, eof: page.eof }, page.data) : null,
-        ),
+      ([ref, cursor, options, format]) =>
+        Effect.map(sh.readNext(ref, cursor, options, format), (page) => {
+          if (!page) {
+            return { next: cursor, status: "pending" };
+          }
+          const { data, next } = page;
+          if (!data.length) {
+            return { next, status: "eof" };
+          }
+          return typeof data === "string"
+            ? { next, status: "data", data }
+            : new WithBytes({ next, status: "data" }, data);
+        }),
     ),
     write: binding(
       Schema.Tuple([

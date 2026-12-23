@@ -22,7 +22,7 @@ const scenario = Effect.gen(function* () {
     await p.stdin.write("[1")
     const reader = p.content.reader()
     const first = await reader.read()
-    const prefix = await p.stdout.snapshot()
+    const prefix = await p.stdout.bytesSnapshot()
     const pending = p.stdout.json()
     const partial = await prefix.json().catch(e => e.name)
     await p.stdin.write(",2]")
@@ -50,7 +50,7 @@ const scenario = Effect.gen(function* () {
     const p = await bash("printf 'é\\344'; read -r line; printf '\\270\\255'; read -r line", {stdin:{type:"interactive"}})
     const raw = p.output.byteReader()
     while (raw.cursor < 3) await raw.read()
-    const cut = await p.output.snapshot()
+    const cut = await p.output.bytesSnapshot()
     const r = cut.textReader()
     const first = await r.read()
     const end = await r.read()
@@ -59,7 +59,7 @@ const scenario = Effect.gen(function* () {
     const next = await live.read()
     await p.stdin.close()
     await p.result()
-    const final = await p.output.snapshot()
+    const final = await p.output.bytesSnapshot()
     const saved = byteSource(JSON.parse(JSON.stringify(cut)))
     const copy = await bash("cat",{stdin:cut})
     return [cut.until,cut.eof,first.data,end.status,r.cursor,next.data,live.cursor,
@@ -74,10 +74,10 @@ const scenario = Effect.gen(function* () {
         String.raw`
       const p=await bash("printf '\\"+input.toString(8)+"'; read -r line",{stdin:{type:"interactive"}})
       await p.output.byteReader().read()
-      const cut=await p.output.snapshot()
+      const cut=await p.output.bytesSnapshot()
       await p.stdin.close()
       await p.result()
-      const final=await p.output.snapshot()
+      const final=await p.output.bytesSnapshot()
       const read=s=>Promise.all([s.text().catch(e=>e.name),s.textReader().read().then(v=>v.status,e=>e.name)])
       return [await read(cut),await read(final)]
     `,

@@ -150,12 +150,11 @@ interface Sink { // interactive stdin only, up to 65536 bytes per write
   {
     names: [
       "file",
-      "snapshot",
       "Json",
       "FileCursor",
       ...members("Source", "text json bytes"),
-      ...members("Readable", "reader byteReader textReader lines jsonLines pipeTo"),
-      ...members("Output", "type snapshot checkpoint"),
+      ...members("Readable", "byteReader textReader"),
+      ...members("Output", "type bytesSnapshot"),
       ...members("Snapshot", "type until eof"),
       ...members("FileSource", "type path"),
       ...members("ResultRef", "type id byteLength"),
@@ -164,23 +163,18 @@ interface Sink { // interactive stdin only, up to 65536 bytes per write
     ],
     requires: "execution.collect",
     declarations: `type Json = string | number | boolean | null | Json[] | {[key:string]:Json}
-interface Source { // full reads wait for EOF, up to 1 MiB
+interface Source { // whole source, up to 1 MiB
   text(): Promise<string>
   json(): Promise<Json>
   bytes(): Promise<Uint8Array>
 }
-interface Readable<C = number> extends Source { // each reader starts at byte 0 or a saved cursor
-  reader(options?:{cursor?:C}): RecordReader<C>
+interface Readable<C = number> extends Source { // independent readers start at byte 0 or a saved cursor
   byteReader(options?:{cursor?:C}): Reader<Uint8Array,C>
   textReader(options?:{cursor?:C}): Reader<string,C>
-  lines(options?:{cursor?:C}): Lines<string,C> // strips LF or CRLF, unlike readLine()
-  jsonLines(options?:{cursor?:C}): Lines<Json,C>
-  pipeTo(stdin:Sink, options?:{preventClose?:boolean}): Promise<void>
 }
-interface Output extends Readable {
+interface Output extends Readable { // text(), bytes() and json() wait for EOF
   readonly type:"output"
-  snapshot(): Promise<Snapshot>
-  checkpoint(options?:{cursor?:number}): Promise<{text:string, cursor:number, byteLength:number, eof:boolean}>
+  bytesSnapshot(): Promise<Snapshot> // fixed range for images or stdin, without waiting for EOF
 }
 interface Snapshot extends Readable { type:"snapshot", until:number, eof:boolean }
 type FileCursor = number | {offset:number, stamp:string}
@@ -189,43 +183,17 @@ type ResultRef = {type:"result",id:number,byteLength?:number}
 type ResultSource = Readable & ResultRef
 declare function file(path:string): FileSource
 declare function byteSource(ref:ResultRef): ResultSource`,
-    details: `p.stdout.snapshot() fixes the current byte range without waiting for the process to exit. eof says whether the original stream ended. until may split a UTF-8 character. checkpoint() returns available UTF-8 text and the next complete character boundary. Resume with the returned cursor. Snapshots and cursors do not pin history. Expired bytes raise OutputExpired.
-For a file, keep the full cursor. Its stamp detects replacements and common edits between reads. For a script returning binary data, byteSource({type:"result",id}) reads those bytes in pages.
-lines() strips LF or CRLF. jsonLines() parses each line before advancing. pipeTo(stdin) forwards from byte zero and closes on successful EOF unless preventClose is true.`,
+    details: `Use a reader for incremental output. A snapshot holds a range of bytes from the start of the stream. Its end may split a UTF-8 character. Snapshots and cursors do not pin history.
+For a file, keep the full cursor. Its stamp detects replacements and common edits between reads. For a script returning binary data, byteSource({type:"result",id}) reads those bytes in pages.`,
   },
   {
-    names: [
-      "Chunk",
-      "Wait",
-      "TimeoutError",
-      ...members("RecordReader", "readLine readUntil readExactly readText readBytes cursor"),
-      ...members("Reader", "read cursor"),
-      ...members("Lines", "next cursor"),
-    ],
+    names: members("Reader", "read cursor"),
     requires: "execution.read",
-    declarations: `type Wait = {waitMs?:number}
-type Chunk<T> = {status:"data", data:T} | {status:"pending" | "eof"}
-// Reuse one reader across frames, e.g. const r = p.stdout.reader()
-interface RecordReader<C = number> {
-  readonly cursor:C // record timeouts throw TimeoutError and preserve the cursor
-  readLine(options?:Wait): Promise<string | null> // keeps LF if present, null at EOF
-  readUntil(delimiter:string, options?:Wait): Promise<string | null> // UTF-8 including delimiter. Use text.slice(0, -delimiter.length) for the body.
-  readUntil(delimiter:Uint8Array, options?:Wait): Promise<Uint8Array | null> // raw bytes, e.g. readUntil(Uint8Array.of(10))
-  readExactly(length:number, options?:Wait): Promise<Uint8Array>
-  readText(options?:Budget): Promise<Chunk<string>>
-  readBytes(options?:Budget): Promise<Chunk<Uint8Array>>
-}
-interface Reader<T,C = number> extends RecordReader<C>, AsyncIterable<T> {
-  read(options?:Budget): Promise<Chunk<T>>
-}
-type Lines<T,C> = AsyncIterableIterator<T> & {readonly cursor:C}`,
-    details: `const r = p.stdout.reader()
-const header = JSON.parse(await r.readLine())
-const frame = await r.readExactly(header.bytes)
-
-Each reader starts at byte zero or a saved cursor. Reads on one reader run in order. Only successful reads advance past consumed bytes. Each read is limited to 1 MiB. readUntil includes the delimiter. Pass bytes to read binary records without decoding. At EOF, readLine and readUntil return a final unterminated record once, then null. A snapshot of a live stream leaves incomplete records unread.
-readLine, readUntil and readExactly throw TimeoutError on timeout. Short exact reads throw Unexpected EOF. Invalid UTF-8, timeouts and short reads preserve the cursor and buffered data. Use the built-in waitMs to avoid leaving an abandoned read pending.
-Chunk reads default to 65536 bytes. They return pending on timeout. Use waitMs:0 to poll. Text waits for a complete UTF-8 character. Increase maxBytes if it cannot fit. textReader() and byteReader() also support for await.`,
+    declarations: `interface Reader<T,C = number> extends AsyncIterable<T> {
+  readonly cursor:C // position after the last successful read
+  read(options?:Budget): Promise<{status:"data",data:T} | {status:"pending" | "eof"}> // waits by default, waitMs:0 polls
+}`,
+    details: `Each read returns up to maxBytes (default 65536, maximum 1 MiB). Chunks can split or combine messages. Text reads return complete UTF-8 characters. Invalid UTF-8 throws. A failed read or timeout leaves the cursor unchanged. Resume on the same source with the saved cursor.`,
   },
   {
     names: ["byteSource"],
@@ -238,20 +206,20 @@ declare function byteSource(ref:{type:"snapshot",id:number,stream:"stdout" | "st
       "Use byteSource to restore a descriptor passed as JSON input. A returned source retains its methods through job.result().",
   },
   {
-    names: ["image", "ImageInput", "notify"],
+    names: ["image", "ImageInput", "notify", "text"],
     declarations: `type ImageInput = FileSource | Snapshot | ResultRef | Uint8Array | ArrayBuffer | SharedArrayBuffer | ArrayBufferView
 declare function image(source:ImageInput): {readonly source:FileSource | Snapshot | ResultSource | Uint8Array} // return {caption, plot:image(file(path))}
+declare function text(value:Json): void // stream progress to job.content
 declare function notify(message:string): void // wake the model while work continues`,
-    details: `image() marks a PNG, JPEG, GIF or WebP for display in a return value. Use image(await p.stdout.snapshot()) for process bytes. Returned references keep their original lifetime. Inline bytes travel with the result. A text-only model receives a description. Images share a 4 MiB batch allowance and a context limit. Resume deferred images with continueWith.
+    details: `image() marks a PNG, JPEG, GIF or WebP for display in a return value. Use image(await p.stdout.bytesSnapshot()) for process bytes. Returned references keep their original lifetime. Inline bytes travel with the result. A text-only model receives a description. Images share a 4 MiB batch allowance and a context limit. Resume deferred images with continueWith.
 notify("ready") can end an observation early. Queued notifications share 32 KiB per request. Excess notifications are counted as dropped.`,
   },
   {
-    names: ["text", "displayImage"],
+    names: ["displayImage"],
     lookupOnly: true,
-    declarations: `declare function text(value:Json): void
-declare function displayImage(source:FileSource | Snapshot | ResultSource): void`,
+    declarations: `declare function displayImage(source:FileSource | Snapshot | ResultSource): void`,
     details:
-      "Emit progress before the script finishes. Use return to publish a reusable value. To return pictures inside an object or array, wrap each one with image().",
+      "Emit progress before the script finishes. To return pictures inside an object or array, wrap each one with image().",
   },
   {
     names: ["return"],
@@ -304,7 +272,6 @@ const parents = new Map([
   ["bashjob", "job"],
   ["filesource", "readable"],
   ["resultsource", "readable"],
-  ["reader", "recordreader"],
   ["readable", "source"],
   ["output", "readable"],
   ["snapshot", "readable"],

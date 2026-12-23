@@ -33,7 +33,7 @@ const scenario = Effect.gen(function* () {
     code: `
     const ref = JSON.parse(input).result
     const source = byteSource(ref)
-    const header = await source.reader().readExactly(4)
+    const header = (await source.byteReader().read({maxBytes:4})).data
     const copy = await bash("cat", {stdin:source})
     return {header:Array.from(header), size:(await copy.output.bytes()).length, photo:image(ref)}
   `,
@@ -143,10 +143,13 @@ const scenario = Effect.gen(function* () {
     code: String.raw`
     const worker=await connect(["cat"])
     await worker.stdin.write(input+"\n")
-    const reader=worker.stdout.reader()
-    const size=Number(await reader.readLine())
+    const header=worker.stdout.textReader()
+    const size=Number((await header.read()).data)
     text("waiting for body")
-    const frame=await reader.readExactly(size)
+    const reader=worker.stdout.byteReader({cursor:header.cursor})
+    const frame=new Uint8Array(size)
+    let offset=0
+    for await(const part of reader){ frame.set(part,offset); offset+=part.length }
     await worker.result()
     return {cursor:reader.cursor, sample:image(frame)}
   `,

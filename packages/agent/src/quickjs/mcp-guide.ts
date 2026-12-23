@@ -7,7 +7,7 @@ type McpReference =
   | {type:"resource_link", uri:string, name:string}
 type ReplySource = Readable & ReplyRef & {content:Content<McpReference>}
 type CallToolResult = {content:Json[], structuredContent?:Json, isError?:boolean, _meta?:Json}
-interface McpReply { // return this reference to reuse the response without repeating the call
+interface McpReply {
   readonly isError:boolean
   readonly source:ReplySource // use reply.source.content.reader() for attachment references
   json(): Promise<CallToolResult> // whole reply, 1 MiB max including Base64

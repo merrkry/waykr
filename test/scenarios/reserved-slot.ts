@@ -76,7 +76,7 @@ const scenario = Effect.gen(function* () {
     const next = r.read()
     text("waiting")
     const chunk = await next
-    const snapshot = await p.stdout.snapshot()
+    const snapshot = await p.stdout.bytesSnapshot()
     await p.stdin.write("6")
     await p.stdin.close()
     return [poll, chunk, [...await snapshot.bytes()], await p.stdout.json(),

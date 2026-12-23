@@ -13,7 +13,7 @@ export const valuePrelude = String.raw`
   class ImageValue {
     constructor(source) {
       if (source?.type === "output")
-        throw new TypeError("Use image(await stream.snapshot()) for process output")
+        throw new TypeError("Use image(await stream.bytesSnapshot()) for process output")
       if (isBuffer(source) || ArrayBuffer.isView(source)) this.source = binaryView(source)
       else if (["file","snapshot","result","attachment"].includes(source?.type)) this.source = byteSource(source)
       else throw new TypeError("Expected image bytes, a file, snapshot, result or attachment")
