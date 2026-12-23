@@ -1,6 +1,8 @@
 import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope, Schema } from "effect";
 import type { ExecutionSource } from "../diagnostics.js";
 import type { Fiber } from "effect";
+import { safeTrace, traceResult } from "./diagnostics.js";
+import type { Trace } from "./diagnostics.js";
 import { retainReply, AttachmentExpired } from "./attachments.js";
 import type { Part } from "./attachments.js";
 import { makePublications, PublicationExpired } from "./publications.js";
@@ -129,8 +131,10 @@ export const makeSupervisor = <B extends Execution = Execution>(
   onPressure: (event: CapacityPressure) => void = () => {},
   generation = 0,
   resources = makeResources(),
+  onTrace?: Trace,
 ) =>
   Effect.gen(function* () {
+    const trace = onTrace && safeTrace(onTrace);
     const limits = { ...defaults, ...options };
     for (const [name, value] of Object.entries(limits)) {
       if (!Number.isSafeInteger(value) || value <= 0) {
@@ -263,6 +267,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       const closeChannels = () => {
         if (entry.state.status !== "running") {
           record(entry);
+          trace?.({ type: "settled", id, kind: entry.execution.kind, status: entry.state.status });
         }
         releaseSlot(slot);
         for (const channel of entry.channels) {
@@ -572,19 +577,26 @@ export const makeSupervisor = <B extends Execution = Execution>(
       ref: RetainedSource,
       offset: number,
       limit: number,
+      caller?: number,
     ) {
+      let page;
       if (ref.type === "publication") {
         const stored = yield* publication(ref);
-        return yield* Effect.try({ try: () => stored.read(offset, limit), catch: asInputError });
+        page = yield* Effect.try({ try: () => stored.read(offset, limit), catch: asInputError });
+      } else {
+        const { reply: group } = yield* lookup(ref.id);
+        if (!group) {
+          return yield* new AttachmentExpired({ id: ref.id });
+        }
+        page = yield* Effect.try({
+          try: () => group.read(ref, offset, limit),
+          catch: asInputError,
+        });
       }
-      const { reply: group } = yield* lookup(ref.id);
-      if (!group) {
-        return yield* new AttachmentExpired({ id: ref.id });
+      if (caller !== undefined && page.data.length) {
+        trace?.({ type: "read", id: ref.id, caller, source: ref.type, bytes: page.data.length });
       }
-      return yield* Effect.try({
-        try: () => group.read(ref, offset, limit),
-        catch: asInputError,
-      });
+      return page;
     });
 
     const content = Effect.fnUntraced(function* (
@@ -636,17 +648,25 @@ export const makeSupervisor = <B extends Execution = Execution>(
         return yield* invalid(`A script cannot wait for its own result (execution ${id})`);
       }
       const { state } = yield* lookup(id);
+      let stored: StoredResult;
       if (state.status === "running") {
-        return yield* Deferred.await(state.done);
+        if (caller !== undefined) {
+          trace?.({ type: "waiting", id, caller });
+        }
+        stored = yield* Deferred.await(state.done);
+      } else {
+        if (state.error) {
+          return yield* state.error;
+        }
+        const retained = results.get(id);
+        if (!retained) {
+          return yield* new ResultExpired({ id });
+        }
+        stored = retained.stored;
       }
-      if (state.error) {
-        return yield* state.error;
-      }
-      const retained = results.get(id);
-      if (!retained) {
-        return yield* new ResultExpired({ id });
-      }
-      return retained.stored;
+      return trace && caller !== undefined
+        ? traceResult(trace, stored, id, caller, state.status === "running")
+        : stored;
     });
 
     const cancel = Effect.fnUntraced(function* (
@@ -686,6 +706,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
     });
 
     return {
+      trace,
       start,
       lookupLabel,
       reservedSlotTimeoutMs: limits.reservedSlotTimeoutMs,

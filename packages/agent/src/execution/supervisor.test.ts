@@ -12,9 +12,51 @@ import {
   SupervisorClosed,
   UnknownExecution,
 } from "./supervisor.js";
+import type { ExecutionTrace } from "./diagnostics.js";
 import type { Launch, Execution } from "./supervisor.js";
 
 const task = (run: Launch<Execution>["run"]) => () => ({ execution: { kind: "task" }, run });
+
+it.effect("a failed diagnostic sink cannot block completion or leak the last slot", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const s = yield* makeSupervisor({ maxQuickJS: 1 }, undefined, 0, undefined, () => {
+      calls++;
+      throw Error("sink closed");
+    });
+    for (const n of [1, 2]) {
+      const id = yield* s.start("job", task(Effect.succeed(json(n))));
+      expect(yield* s.result(id)).toEqual({ status: "succeeded", value: json(n) });
+    }
+    expect(calls).toBe(1);
+  }),
+);
+
+it.effect("only a read from the completed wait records delivery", () =>
+  Effect.gen(function* () {
+    const events: Array<ExecutionTrace> = [];
+    const s = yield* makeSupervisor({}, undefined, 0, undefined, (event) => events.push(event));
+    const done = yield* Deferred.make<Payload>();
+    const id = yield* s.start("private code", task(Deferred.await(done)));
+    const timed = yield* Effect.forkChild(Effect.timeoutOption(s.storedResult(id, 2), 10));
+    yield* TestClock.adjust(10);
+    yield* Fiber.join(timed);
+    const waiting = yield* Effect.forkChild(s.storedResult(id, 3), { startImmediately: true });
+    yield* Deferred.succeed(done, bytes(Uint8Array.of(42, 43, 44)));
+    const value = yield* Fiber.join(waiting);
+    value.binary?.read(0, 2);
+    value.binary?.read(2, 1);
+    yield* s.result(id, 2);
+    expect(events).toEqual([
+      { type: "waiting", id, caller: 2 },
+      { type: "waiting", id, caller: 3 },
+      { type: "settled", id, kind: "task", status: "succeeded" },
+      { type: "read", id, caller: 3, source: "result", bytes: 2, waited: true },
+      { type: "read", id, caller: 3, source: "result", bytes: 1, waited: false },
+      { type: "read", id, caller: 2, source: "result", bytes: 3, waited: false },
+    ]);
+  }),
+);
 
 it.effect("one observer times out while the dependency keeps waiting for the result", () =>
   Effect.gen(function* () {
