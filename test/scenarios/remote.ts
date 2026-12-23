@@ -191,6 +191,26 @@ async function nextExecution() {
   }
 }
 
+async function cacheWarning() {
+  await using client = await connect({ socket });
+  await using session = await client.createSession({ cwd });
+  assert.equal((await session.run("private cache warm")).reason, "completed");
+  const result = await session.run("private cache miss");
+  assert.equal(result.reason, "completed");
+  const { value } = await output.next();
+  assert.ok(value);
+  assert.doesNotMatch(value, /private|sk-placeholder|missing/);
+  const event = parseRecord(value);
+  assert.equal(event.type, "cache_miss");
+  assert.equal(event.level, "warning");
+  assert.equal(event.sessionId, session.sessionId);
+  assert.equal(event.runId, result.runId);
+  assert.equal(event.requestIndex, 1);
+  assert.equal(event.phase, "append");
+  assert.equal(event.expectedRead, 7680);
+  assert.equal(event.cacheRead, 0);
+}
+
 async function betweenRuns() {
   await using first = await connect({ socket });
   const session = await first.createSession({ cwd, onDisconnect: "detach" });
@@ -273,6 +293,7 @@ async function betweenRuns() {
 let pending;
 try {
   assert.match((await output.next()).value ?? "", /listening/);
+  await cacheWarning();
   pending = await betweenRuns();
   await using client = await connect({ socket });
   await using other = await connect({ socket });

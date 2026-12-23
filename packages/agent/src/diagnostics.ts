@@ -25,6 +25,16 @@ interface ExecutionFields extends ExecutionOrigin {
 
 // Only fixed-size metadata and locally generated identifiers belong here.
 export type DiagnosticEvent =
+  | (RequestOrigin & {
+      type: "cache_miss";
+      level: "warning";
+      phase: "append" | "summary" | "post_compaction";
+      expectedRead: number;
+      cacheRead: number;
+      cacheWrite: number;
+      promptTokens: number;
+      gapMs: number;
+    })
   | (ExecutionFields & { type: "execution_start" })
   | (ExecutionFields & {
       type: "execution_end";

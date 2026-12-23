@@ -1,4 +1,5 @@
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
+import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Outcome } from "@waykr/client/contract";
@@ -25,7 +26,7 @@ import { execDescription, systemPrompt } from "./prompt.js";
 import { makeGenerate } from "./provider.js";
 import type { Provider } from "../providers.js";
 import { makeTools } from "./tools.js";
-import { makeRunControl, persist } from "./run.js";
+import { emptyUsage, makeRunControl, persist } from "./run.js";
 import type { Run } from "./run.js";
 
 export interface AgentConfig extends Provider {
@@ -180,12 +181,13 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         );
         initial = replacement.initial;
         await run.compacted(sequence);
+        phase = "provider_error";
+        return changed ? 0 : estimateMessageTokens(initial);
       }
       phase = "provider_error";
-      return !!replacement;
     }
     async function infer() {
-      await replace();
+      const sharedTokens = await replace();
       await updateServers();
       const base = messages();
       const target = Math.min(responseReserve, room(model, base, ""));
@@ -194,21 +196,34 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
       if (content) {
         await persist(session.append({ ...notice, role: "notice" }));
       }
-      const request = (items: Array<Message>, attempt: number) =>
-        generate(normalizeContext({ messages: content ? [...items, notice] : items }), {
-          purpose: "conversation",
-          attempt,
-        });
-      const { reply, streamed } = await request(base, 1);
+      const noticeTokens = estimateTextTokens(content);
+      const request = (items: Array<Message>, attempt: number, shared: number | undefined) =>
+        generate(
+          normalizeContext({ messages: content ? [...items, notice] : items }),
+          {
+            purpose: "conversation",
+            attempt,
+          },
+          shared === undefined
+            ? { phase: "append", noticeTokens }
+            : { phase: "post_compaction", sharedTokens: shared, noticeTokens },
+        );
+      const first = await request(base, 1, sharedTokens);
+      let { reply } = first;
       if (
-        !streamed &&
+        !first.streamed &&
         !reply.content.length &&
-        isContextOverflow(reply, model.contextWindow) &&
-        (await replace(content))
+        isContextOverflow(reply, model.contextWindow)
       ) {
-        return (await request(messages(), 2)).reply;
+        const retry = await replace(content);
+        if (retry !== undefined) {
+          reply = (await request(messages(), 2, retry)).reply;
+        }
       }
-      return reply;
+      // Pi uses the last reply's usage to size the next prompt. A one-shot
+      // notice is absent from that prefix. Keep the billed usage on the
+      // request, but let Pi estimate the retained messages as on resume.
+      return content ? { ...reply, usage: emptyUsage() } : reply;
     }
     for (;;) {
       if (signal.aborted) {

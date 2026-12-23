@@ -5,16 +5,17 @@ import type {
   TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { RequestSpec, RequestStart } from "@waykr/client/contract";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { identity } from "effect/Function";
 import type { Run } from "./run.js";
-import type { makeCacheStats } from "./cache.js";
+import type { makeCacheStats, Prefix } from "./cache.js";
 import { requestOptions } from "../providers.js";
 import type { Provider } from "../providers.js";
 
 export type Generate = (
   context: TranscriptContext,
   spec: RequestSpec,
+  prefix: Prefix,
 ) => Promise<{ reply: AssistantMessage; streamed: boolean }>;
 
 export function makeGenerate(
@@ -24,7 +25,7 @@ export function makeGenerate(
 ): Generate {
   const { model } = provider;
   const { signal } = run;
-  return async (context, spec) => {
+  return async (context, spec, prefix) => {
     signal.throwIfAborted();
     const start = await run.request(spec);
     let reply: AssistantMessage | undefined;
@@ -45,8 +46,35 @@ export function makeGenerate(
         { signal },
       );
       reply = response.reply;
+      const { sample, explicitZero } = response;
+      if (
+        signal.aborted ||
+        spec.attempt > 1 ||
+        httpResponses > 1 ||
+        provider.inference?.cacheRetention === "none" ||
+        reply.stopReason === "error" ||
+        reply.stopReason === "aborted" ||
+        (spec.purpose === "summary" && reply.stopReason !== "stop")
+      ) {
+        cache.reset();
+      } else {
+        const warning = cache.check(sample, prefix, explicitZero);
+        if (warning) {
+          run.diagnose?.({
+            type: "cache_miss",
+            level: "warning",
+            sessionId: run.sessionId,
+            runId: run.runId,
+            requestIndex: start.index,
+            ...warning,
+          });
+        }
+      }
       return response;
     } finally {
+      if (!reply) {
+        cache.reset();
+      }
       await run.record({
         ...start,
         endedAt: Date.now(),
@@ -65,10 +93,16 @@ export function makeGenerate(
     onResponse: NonNullable<SimpleStreamOptions["onResponse"]>,
   ) {
     signal.throwIfAborted();
+    let explicitZero = false;
     const options = {
       ...(await requestOptions(provider, run.sessionId, spec, requestSignal)),
       signal: requestSignal,
       onResponse,
+      ...(run.diagnose && {
+        onProviderStreamEvent(event: unknown) {
+          explicitZero ||= reportsZeroRead(event);
+        },
+      }),
     };
     requestSignal.throwIfAborted();
     const ttlMs = getPromptCacheTtlMs(model, options);
@@ -93,10 +127,50 @@ export function makeGenerate(
       }
       if (event.type === "done" || event.type === "error") {
         const reply = event.type === "done" ? event.message : event.error;
-        cache.record(reply, startedAt, ttlMs);
-        return { reply, streamed };
+        const sample = cache.record(reply, startedAt, ttlMs);
+        return { reply, streamed, sample, explicitZero };
       }
     }
     throw new Error("Provider stream ended without a final response");
   }
+}
+
+// Pi normalizes an omitted counter to zero. Check the built-in adapters'
+// wire fields before treating a zero as evidence of a complete miss.
+function reportsZeroRead(event: unknown) {
+  if (Predicate.hasProperty(event, "usageMetadata")) {
+    return zero(event.usageMetadata, "cachedContentTokenCount");
+  }
+  if (Predicate.hasProperty(event, "response")) {
+    return reportsZeroUsage(event.response);
+  }
+  if (Predicate.hasProperty(event, "message")) {
+    return reportsZeroUsage(event.message);
+  }
+  return (
+    reportsZeroUsage(event) ||
+    (Predicate.hasProperty(event, "choices") &&
+      Array.isArray(event.choices) &&
+      reportsZeroUsage(event.choices[0]))
+  );
+}
+
+function zero(value: unknown, key: string) {
+  return Predicate.hasProperty(value, key) && value[key] === 0;
+}
+
+function reportsZeroUsage(value: unknown) {
+  if (!Predicate.hasProperty(value, "usage")) {
+    return false;
+  }
+  const { usage } = value;
+  return (
+    (Predicate.hasProperty(usage, "input_tokens_details") &&
+      zero(usage.input_tokens_details, "cached_tokens")) ||
+    (Predicate.hasProperty(usage, "prompt_tokens_details") &&
+      zero(usage.prompt_tokens_details, "cached_tokens")) ||
+    zero(usage, "cached_tokens") ||
+    zero(usage, "prompt_cache_hit_tokens") ||
+    zero(usage, "cache_read_input_tokens")
+  );
 }

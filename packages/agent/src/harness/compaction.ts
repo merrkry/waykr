@@ -181,6 +181,7 @@ async function summarize(
   let summary = previous?.summary;
   let index = 0;
   let offset = 0;
+  let previousHeader = "";
   while (index < entries.length) {
     const entry = Arr.getUnsafe(entries, index);
     const header =
@@ -215,6 +216,15 @@ async function summarize(
       end = index;
     }
 
+    // A pass rewrites the summary and advances through the transcript.
+    // Only the instructions and unchanged start of the header can hit.
+    let shared = 0;
+    while (shared < header.length && header[shared] === previousHeader[shared]) {
+      shared++;
+    }
+    const sharedTokens =
+      estimateTextTokens(instructions) + estimateTextTokens(header.slice(0, shared));
+    previousHeader = header;
     let attempt = 0;
     for (;;) {
       if (end === index && /[\uD800-\uDBFF]$/.test(text)) {
@@ -223,7 +233,13 @@ async function summarize(
       if (!text) {
         throw new Error("No space for additional history in the summary request");
       }
-      const result = await requestSummary(options, header + text, maxTokens, ++attempt);
+      const result = await requestSummary(
+        options,
+        header + text,
+        maxTokens,
+        ++attempt,
+        sharedTokens,
+      );
       if (result !== undefined) {
         summary = result;
         offset = end === index ? offset + text.length : 0;
@@ -251,13 +267,18 @@ async function requestSummary(
   content: string,
   maxTokens: number,
   attempt: number,
+  sharedTokens: number,
 ) {
   const { model } = options;
-  const { reply } = await options.generate(summaryContext(content), {
-    purpose: "summary",
-    attempt,
-    maxTokens,
-  });
+  const { reply } = await options.generate(
+    summaryContext(content),
+    {
+      purpose: "summary",
+      attempt,
+      maxTokens,
+    },
+    { phase: "summary", sharedTokens },
+  );
   if (reply.stopReason === "error" && isContextOverflow(reply, model.contextWindow)) {
     return;
   }
