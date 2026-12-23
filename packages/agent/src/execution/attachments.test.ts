@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { AttachmentExpired } from "./attachments.js";
+import type { ExecutionTrace } from "./diagnostics.js";
 import { json } from "./result.js";
 import { ExecutionExpired, makeSupervisor } from "./supervisor.js";
 
@@ -28,7 +29,10 @@ it.effect("shares a small budget between live output, reply bytes and the conten
 
 it.effect("retains a reply with its parts until history pressure or owner release", () =>
   Effect.gen(function* () {
-    const supervisor = yield* makeSupervisor({ historyBytes: 1024 });
+    const events: Array<ExecutionTrace> = [];
+    const supervisor = yield* makeSupervisor({ historyBytes: 1024 }, undefined, 0, undefined, (e) =>
+      events.push(e),
+    );
     const id = yield* supervisor.start("owner", () => ({
       execution: { kind: "mcp" },
       run: Effect.never,
@@ -42,11 +46,12 @@ it.effect("retains a reply with its parts until history pressure or owner releas
     const reply = { type: "reply" as const, id };
     data.fill(0);
     payload.fill(0);
-    const first = yield* supervisor.readRetained(source, 0, 2);
+    yield* supervisor.readRetained(reply, 0, 0, 2);
+    const first = yield* supervisor.readRetained(source, 0, 2, 2);
     expect(first).toEqual({ data: Uint8Array.of(1, 2), next: 2, eof: false });
     first.data.fill(0);
     expect((yield* supervisor.readRetained(source, 0, 3)).data).toEqual(Uint8Array.of(1, 2, 3));
-    expect((yield* supervisor.readRetained(reply, 0, 3)).data).toEqual(Uint8Array.of(65, 66));
+    expect((yield* supervisor.readRetained(reply, 0, 3, 2)).data).toEqual(Uint8Array.of(65, 66));
     const used = (yield* supervisor.usage()).historyBytes;
     expect(used).toBeGreaterThanOrEqual(5);
 
@@ -61,10 +66,14 @@ it.effect("retains a reply with its parts until history pressure or owner releas
     yield* supervisor.retain(replacement, Uint8Array.of(67), [{ type: "text", text: "new" }]);
 
     for (const ref of [source, reply]) {
-      expect(yield* Effect.flip(supervisor.readRetained(ref, 0, 3))).toEqual(
+      expect(yield* Effect.flip(supervisor.readRetained(ref, 0, 3, 2))).toEqual(
         new AttachmentExpired({ id }),
       );
     }
+    expect(events).toEqual([
+      { type: "read", id, caller: 2, source: "attachment", bytes: 2 },
+      { type: "read", id, caller: 2, source: "reply", bytes: 2 },
+    ]);
     expect(yield* Effect.flip(supervisor.content(id, 0))).toBeInstanceOf(AttachmentExpired);
     yield* supervisor.cancel(id);
     yield* supervisor.result(id);

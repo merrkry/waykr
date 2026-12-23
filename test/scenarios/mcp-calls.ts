@@ -9,6 +9,7 @@ import {
 import { Effect, FileSystem, Schedule } from "effect";
 import type { Schema } from "effect";
 import type { DiagnosticEvent } from "waykr";
+import type { ExecutionTrace } from "#agent/execution/diagnostics.js";
 import { json } from "#agent/execution/result.js";
 import { runScenario, testHarness } from "./setup.js";
 
@@ -36,7 +37,9 @@ const scenario = Effect.gen(function* () {
   yield* Effect.scoped(
     Effect.gen(function* () {
       const diagnostics: Array<DiagnosticEvent> = [];
+      const activity: Array<ExecutionTrace> = [];
       const h = yield* testHarness({
+        trace: (event) => activity.push(event),
         diagnose(event) {
           diagnostics.push(event);
         },
@@ -171,6 +174,23 @@ const scenario = Effect.gen(function* () {
       ]);
       const failed = yield* Effect.promise(() => h.run("private prompt"));
       assert.equal(failed.reason, "completed");
+      const failedCall = diagnostics.find(
+        (event) =>
+          event.type === "execution_end" &&
+          event.runId === failed.runId &&
+          event.kind === "mcp" &&
+          event.status === "failed",
+      );
+      assert.ok(failedCall && failedCall.type === "execution_end");
+      assert.ok(
+        activity.some(
+          (event) =>
+            event.type === "read" &&
+            event.source === "result" &&
+            event.id === failedCall.executionId &&
+            event.caller === failedCall.parentId,
+        ),
+      );
       const ends = diagnostics.flatMap((event) =>
         event.type === "execution_end" && event.runId === failed.runId
           ? [[event.kind, event.status, event.mcpIsError]]

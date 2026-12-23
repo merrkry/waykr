@@ -98,7 +98,15 @@ export function mcpBinding(registry: Registry, host: Host, parentId: number) {
         (_, id) => ({
           execution,
           run: Effect.gen(function* () {
-            const result = yield* server.call(tool, args ?? {});
+            const call = server.call(tool, args ?? {});
+            const result = yield* host.trace
+              ? Effect.tapError(call, (error) => {
+                  if (error.name === "McpTimeoutError") {
+                    host.trace?.({ type: "mcpTimeout", server: alias, tool });
+                  }
+                  return Effect.void;
+                })
+              : call;
             execution.isError = result.isError ?? false;
             const encoded = yield* encode(result).pipe(
               Effect.mapError(

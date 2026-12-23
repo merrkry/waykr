@@ -4,6 +4,7 @@ import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { asInputError, invalid } from "./input.js";
 import { makeSupervisor, OutputExpired } from "./execution/supervisor.js";
+import type { Trace } from "./execution/diagnostics.js";
 import type { Limits, Origin } from "./execution/supervisor.js";
 import { processTools } from "./quickjs/process.js";
 import type { Environment } from "./environment.js";
@@ -30,12 +31,14 @@ const makeHost = Effect.fnUntraced(function* (
   publish: Publish,
   generation: number,
   resources: Resources,
+  trace: RuntimeOptions["trace"],
 ) {
   const supervisor = yield* makeSupervisor<ProcessExecution | QuickJSExecution | McpExecution>(
     limits,
     publish,
     generation,
     resources,
+    trace,
   );
   const spawn = Effect.fnUntraced(function* (
     command: Command,
@@ -118,7 +121,7 @@ const makeHost = Effect.fnUntraced(function* (
             return undefined;
           }
           const page = yield* supervisor
-            .readRetained(ref, offset, 65_536)
+            .readRetained(ref, offset, 65_536, caller)
             .pipe(Effect.mapError(asInputError));
           return [page.data, page.eof ? -1 : page.next] as const;
         }),
@@ -142,6 +145,7 @@ export interface RuntimeOptions {
   environment: Environment;
   limits?: Limits | undefined;
   publish?: Publish;
+  trace?: Trace | undefined;
   resources?: Resources | undefined;
 }
 
@@ -152,10 +156,11 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   generation = 0,
   resources = makeResources(),
   publish = () => {},
+  trace,
 }: RuntimeOptions) {
   // Register pool shutdown before supervisor so scope close stops executions first.
   const pool = yield* makeQuickJSPool({}, resources);
-  const host = yield* makeHost(environment, limits, publish, generation, resources);
+  const host = yield* makeHost(environment, limits, publish, generation, resources, trace);
   const catalog = mcp && catalogBindings(mcp);
   const notify = (id: number, message: string) => publish({ type: "notification", id, message });
 

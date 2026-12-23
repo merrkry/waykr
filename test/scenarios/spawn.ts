@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { Deferred, Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
+import type { ExecutionTrace } from "#agent/execution/diagnostics.js";
 import { json } from "#agent/execution/result.js";
 import { runScenario, testRuntime } from "./setup.js";
 
 const scenario = Effect.gen(function* () {
-  const runtime = yield* testRuntime();
+  const events: Array<ExecutionTrace> = [];
+  const runtime = yield* testRuntime({
+    trace: (event) => events.push(event),
+  });
   const run = Effect.fnUntraced(function* (code: string, input: Schema.Json = null) {
     const result = yield* runtime.result(yield* runtime.evaluate({ code, input }));
     assert.equal(result.status, "succeeded", JSON.stringify(result));
@@ -128,6 +132,13 @@ const scenario = Effect.gen(function* () {
     value: json({ exitCode: 0 }),
   });
   assert.deepEqual((yield* runtime.observe(copy)).output?.data, Uint8Array.of(0, 255, 42));
+
+  const caller = (yield* runtime.status(copy)).parentId;
+  assert.ok(caller);
+  assert.partialDeepStrictEqual(
+    events.filter((r) => r.type === "read" && r.id === producer),
+    [{ source: "result", id: producer, caller, bytes: 3 }],
+  );
 
   // A child can start waiting for its parent's result before it is published.
   const script = yield* runtime.evaluate({

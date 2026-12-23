@@ -74,16 +74,28 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       const [key, tool] = found;
       mark("call:" + key);
-      if (tool.delayMs) {
-        // Keep accepting other requests while this lookup is in flight.
-        setTimeout(() => {
-          mark("result:" + key);
-          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: tool.result }) + "\n");
-        }, tool.delayMs);
+      if (tool.fault === "stalled") {
+        mark("stalled:" + key);
         continue;
       }
-      mark("result:" + key);
-      result = tool.result;
+      // Keep accepting other requests while this lookup is in flight.
+      const respond = () => {
+        if (tool.fault === "failed") {
+          mark("failed:" + key);
+        }
+        mark("result:" + key);
+        const response =
+          tool.fault === "failed"
+            ? { error: { code: -32_603, message: "Lookup failed" } }
+            : { result: tool.result };
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...response }) + "\n");
+      };
+      if (tool.delayMs) {
+        setTimeout(respond, tool.delayMs);
+      } else {
+        respond();
+      }
+      continue;
     }
   } else {
     process.stdout.write(

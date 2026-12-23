@@ -17,6 +17,7 @@ import { makeLocalEnvironment } from "#agent/environment.js";
 import type { Environment } from "#agent/environment.js";
 import { makePatch } from "#agent/patch.js";
 import { invalid } from "#agent/input.js";
+import type { ExecutionTrace } from "#agent/execution/diagnostics.js";
 import type { Provider } from "#agent/providers.js";
 import { openSessionStore } from "#agent/session/store.js";
 import { grade } from "./contract.js";
@@ -90,7 +91,7 @@ const prepare = Effect.fnUntraced(function* (task: Task) {
       executable: process.execPath,
       args: [mcpDriver, path, name],
       maxMessageBytes: 2 * 1024 * 1024,
-      timeoutMs: 45_000,
+      timeoutMs: task.mcpTimeoutMs?.[name] ?? 45_000,
     };
   }
   for (const name of names) {
@@ -103,7 +104,9 @@ const prepare = Effect.fnUntraced(function* (task: Task) {
     }
   }
   function mark(name: string) {
-    appendFileSync(log, JSON.stringify({ at: Date.now(), name }) + "\n");
+    const at = Date.now();
+    appendFileSync(log, JSON.stringify({ at, name }) + "\n");
+    return at;
   }
   const events = () =>
     readFileSync(log, "utf8")
@@ -202,14 +205,55 @@ export function updatePrompt(message: string) {
 interface Options {
   timeoutMs?: number;
   maxRequests?: number;
+  trace?: boolean;
 }
 
 const session = Effect.fnUntraced(function* (task: Task, provider: Provider, options: Options) {
   const world = yield* prepare(task);
   const store = yield* openSessionStore();
   const record = yield* store.open();
+  const activity: Array<
+    Exclude<ExecutionTrace, { type: "mcpTimeout" }> & { at: number; turn: number }
+  > = [];
+  const probes = task.turns.flatMap((t) => t.probes ?? []);
+  const seen = new Set<string>();
+  const stalled = Object.entries(task.tools ?? {}).filter(([, t]) => t.fault === "stalled");
+  const snapshots = [];
+  let turnIndex = 0;
+  let requestBytes: number | undefined;
   const agent = yield* makeLocalAgent({
     ...provider,
+    trace(event) {
+      if (event.type === "mcpTimeout") {
+        for (const [key, tool] of stalled) {
+          if (event.server === tool.server && event.tool === tool.name) {
+            world.mark("timeout:" + key);
+          }
+        }
+      } else {
+        activity.push({ ...event, at: Date.now(), turn: turnIndex });
+      }
+    },
+    models: {
+      streamSimple(model, context, settings) {
+        requestBytes = Buffer.byteLength(JSON.stringify(context.messages));
+        for (const value of probes) {
+          if (
+            !seen.has(value) &&
+            context.messages.some(
+              (message) =>
+                message.role === "toolResult" &&
+                message.content.some(
+                  (block) => block.type === "text" && block.text.includes(value),
+                ),
+            )
+          ) {
+            seen.add(value);
+          }
+        }
+        return provider.models.streamSimple(model, context, settings);
+      },
+    },
     ...(task.tools && { mcpServers: world.servers }),
     store,
     session: record,
@@ -232,29 +276,49 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
   }
 
   const evidence: Evidence = { replies: [], events: [], states: {} };
-  const requests: Array<Extract<RunEvent, { type: "request_end" }>["request"]> = [];
+  type Request = Extract<RunEvent, { type: "request_end" }>["request"];
+  const requests: Array<Request & { inputBytes: number }> = [];
   const timings: Array<
     | { type: "user_message"; at: number }
+    | { type: "update"; turn: number; at: number }
     | { type: "tool_start"; id: string; at: number }
     | { type: "tool_end"; id: string; at: number; isError: boolean; executionId?: number }
   > = [];
   const runs = [];
   const started = Date.now();
   for (const [i, turn] of task.turns.entries()) {
+    turnIndex = i;
+    const visible = turn.probes?.filter((value) => seen.has(value)).length ?? 0;
+    if (turn.probes) {
+      evidence.states["preview:" + i] = String(visible);
+    }
+    if (turn.expirePrograms) {
+      for (const job of yield* runtime.list()) {
+        if (job.kind === "quickjs" && job.status !== "running") {
+          yield* runtime.release(job.id);
+          world.mark("expired");
+        }
+      }
+    }
     world.mark("turn:" + i);
     const update = turn.update;
     let active = true;
     if (update) {
+      const offset = world.events().length;
       yield* Effect.sync(
         () =>
           !active ||
-          (!!agent.currentRun() && world.events().some((e) => e.name === "call:" + update.during)),
+          (!!agent.currentRun() &&
+            world
+              .events()
+              .slice(offset)
+              .some((e) => e.name === "call:" + update.during)),
       ).pipe(
         Effect.repeat({ until: Boolean, schedule: Schedule.spaced(10) }),
         Effect.tap(() =>
           Effect.sync(() => {
             if (active && agent.currentRun()) {
-              world.mark("update:" + i);
+              timings.push({ type: "update", turn: i, at: world.mark("update:" + i) });
               agent.steer(updatePrompt(update.message));
             }
           }),
@@ -282,7 +346,11 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
               }
               break;
             case "request_end":
-              requests.push(event.request);
+              // A request aborted at the cap never reached the provider.
+              if (requestBytes !== undefined) {
+                requests.push({ ...event.request, inputBytes: requestBytes });
+                requestBytes = undefined;
+              }
               break;
             case "tool_start":
               timings.push({ type: event.type, id: event.id, at: Date.now() });
@@ -305,6 +373,12 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
     );
     active = false;
     world.mark("reply:" + i);
+    const jobs = yield* runtime.list();
+    snapshots.push({
+      running: jobs.filter((j) => j.status === "running").map((j) => j.id),
+      ids: jobs.map((j) => j.id),
+      ...(turn.probes && { preview: { visible, total: turn.probes.length } }),
+    });
     evidence.replies.push({
       reason: capped ? "request_limit" : run.reason,
       text: "text" in run ? run.text : undefined,
@@ -315,7 +389,6 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
       calls: run.toolCalls,
       requests: run.requests,
       usage: run.usage,
-      ...("error" in run ? { error: run.error.slice(0, 300) } : null),
     });
     if (run.reason !== "completed") {
       break;
@@ -334,7 +407,7 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
     evidence.files = world.observeFiles();
   }
   const trace: Array<{ role: string; value: unknown }> = [];
-  for (const { message } of record.context.entries) {
+  for (const { message } of options.trace ? record.context.entries : []) {
     if (message.role === "assistant") {
       for (const block of message.content) {
         if (block.type === "toolCall") {
@@ -358,8 +431,10 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
     runs,
     requests,
     trace,
-    jobs,
+    jobs: options.trace ? jobs : jobs.map(({ id, status, kind }) => ({ id, status, kind })),
     timings,
+    activity: activity.slice(),
+    snapshots,
   };
 });
 

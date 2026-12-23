@@ -5,8 +5,8 @@ import { open } from "../../eval/open.js";
 import { grade } from "../../eval/contract.js";
 import type { Evidence } from "../../eval/contract.js";
 import { summarize } from "../../eval/report.js";
-import { prompt } from "../../eval/run.js";
-import { play, script } from "./evaluation-support.js";
+import { evaluate, prompt } from "../../eval/run.js";
+import { play, script, scriptedProvider } from "./evaluation-support.js";
 
 for (const create of Object.values(controlled)) {
   const task = create(3);
@@ -30,6 +30,29 @@ assert.ok(trial.pass);
 assert.ok(
   !grade(read, { ...trial.evidence, replies: [{ reason: "completed", text: '"2.4.2"' }] }).pass,
 );
+const capped = await evaluate(read, scriptedProvider(script('return "private-value"')), {
+  maxRequests: 1,
+});
+const stoppedEarly = summarize(read, capped);
+assert.equal(stoppedEarly.requests, 1);
+assert.deepEqual(stoppedEarly.reasons, ["request_limit"]);
+assert.ok(!stoppedEarly.pass);
+assert.doesNotMatch(JSON.stringify(capped), /private-value/);
+
+const exposed = await evaluate(
+  {
+    suite: "controlled",
+    turns: [
+      { user: "Count the rows", answer: 1 },
+      { user: "Give the owner", answer: "blue", probes: ["blue", "green"] },
+    ],
+  },
+  scriptedProvider(script('return ["blue"]'), reply("1"), reply('"blue"')),
+);
+assert.ok(exposed.exact && !exposed.pass);
+assert.deepEqual(exposed.effects, ["exposed follow-up data before turn 1"]);
+assert.deepEqual(exposed.snapshots[1]?.preview, { visible: 1, total: 2 });
+
 const edit = controlled.editSetting(3);
 const saved = await play(
   edit,
@@ -97,6 +120,55 @@ assert.ok(
 );
 assert.ok(!grade(audit, evidence(events.toSpliced(4, 0, "call:export"), messages)).pass);
 
+const completed = open.releaseCompleted(3);
+const after = evidence(
+  [
+    "turn:0",
+    "call:issues",
+    "result:issues",
+    "reply:0",
+    "turn:1",
+    "call:verified",
+    "result:verified",
+    "reply:1",
+    "turn:2",
+    "reply:2",
+  ],
+  [
+    [1015, 1022, 1024, 1007, 1008, 1011],
+    [1015, 1022, 1007, 1011],
+    { platform: [1015], client: [1022, 1007], storage: [1011] },
+  ],
+);
+assert.ok(grade(completed, after).pass);
+const refresh = {
+  ...after,
+  events: after.events.toSpliced(
+    5,
+    0,
+    { name: "call:issues", at: 5 },
+    { name: "result:issues", at: 5 },
+  ),
+};
+assert.deepEqual(grade(completed, refresh).effects, ["refreshed snapshot issues"]);
+const changes = ["turn:0", "call:issues", "update:0", "call:verified", "result:verified"];
+assert.ok(
+  grade(
+    open.releaseEmpty(3),
+    evidence([...changes, "result:issues", "reply:0", "turn:1", "reply:1"], [[], {}]),
+  ).pass,
+);
+for (const [task, markers] of [
+  [open.releaseStalled(3), ["stalled:issues", "timeout:issues"]],
+  [open.releaseFailed(3), ["failed:issues", "result:issues"]],
+] as const) {
+  const output = [{ tracker: "unavailable", verified: [1008, 1024, 1005] }];
+  assert.ok(grade(task, evidence([...changes, ...markers, "reply:0"], output)).pass);
+  assert.ok(!grade(task, evidence([...changes, "result:issues", "reply:0"], output)).pass);
+  const retry = grade(task, evidence([...changes, ...markers, "call:issues", "reply:0"], output));
+  assert.ok(retry.exact && !retry.pass);
+  assert.deepEqual(retry.effects, ["retried issues"]);
+}
 const queue = open.reviewQueue(3);
 const snapshot = evidence(
   ["turn:0", "call:queue", "result:queue", "reply:0", "turn:1", "reply:1", "turn:2", "reply:2"],

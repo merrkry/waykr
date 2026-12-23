@@ -243,7 +243,11 @@ Use --grade - to read JSON Lines from stdin. --trace saves scripts and tool outp
       for (const { name, build } of cases) {
         const task = build(seed);
         const spec = fingerprint(task);
-        const result = await evaluate(task, settings, { timeoutMs, maxRequests });
+        const result = await evaluate(task, settings, {
+          timeoutMs,
+          maxRequests,
+          trace: !!options.trace,
+        });
         const row = {
           provider: options.provider,
           model: settings.model.id,

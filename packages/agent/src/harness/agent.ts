@@ -14,6 +14,7 @@ import type { Limits } from "../execution/supervisor.js";
 import { historyBindings } from "../quickjs/history.js";
 import type { Session, SessionStore } from "../session/store.js";
 import { agentMessageId, toolId } from "../session/transcript.js";
+import type { RuntimeOptions } from "../runtime.js";
 import { makeRuntime } from "../runtime.js";
 import { executionControls } from "./executions.js";
 import { makeCacheStats } from "./cache.js";
@@ -39,6 +40,7 @@ export interface AgentConfig extends Provider {
 export interface HarnessOptions extends AgentConfig {
   resources?: Resources | undefined;
   diagnose?: Diagnose | undefined;
+  trace?: RuntimeOptions["trace"];
   store: SessionStore;
   session: Session;
   environment: Environment;
@@ -63,6 +65,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     mcp,
     generation: session.generation,
     resources: options.resources,
+    trace: options.trace,
     environment,
     limits: options.limits,
     publish(event) {

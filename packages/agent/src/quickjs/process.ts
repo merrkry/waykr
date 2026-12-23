@@ -83,7 +83,7 @@ export function processTools(runtime: Host, parentId?: number) {
       return { data, next, eof: next === stored.size };
     }
     if (ref.type === "attachment" || ref.type === "reply" || ref.type === "publication") {
-      return yield* runtime.readRetained(ref, offset, maxBytes);
+      return yield* runtime.readRetained(ref, offset, maxBytes, parentId);
     }
     return yield* read(ref, offset, maxBytes);
   });
@@ -150,10 +150,12 @@ export function processTools(runtime: Host, parentId?: number) {
     } else if (stdin?.type === "interactive") {
       feed = "interactive" as const;
     } else if (stdin?.type === "result") {
-      // The process can start before its input producer publishes a result.
-      feed = Stream.unwrap(Effect.mapError(runtime.source(stdin), asInputError));
+      // A child can consume its launching program's future result. Passing
+      // that same id as the caller would reject the stream as a self-wait.
+      const caller = stdin.id === parentId ? undefined : parentId;
+      feed = Stream.unwrap(Effect.mapError(runtime.source(stdin, caller), asInputError));
     } else if (stdin) {
-      feed = yield* runtime.source(stdin);
+      feed = yield* runtime.source(stdin, parentId);
     }
     return yield* runtime.spawn(
       { executable, args, cwd, stdin: feed, merged },

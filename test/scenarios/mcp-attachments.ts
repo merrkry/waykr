@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { Effect, FileSystem, Schema, Stream } from "effect";
+import type { ExecutionTrace } from "#agent/execution/diagnostics.js";
 import { AttachmentSource } from "#agent/execution/source.js";
 import { makeObserver } from "#agent/harness/observe.js";
 import { newBatch } from "#agent/harness/presentation.js";
@@ -31,7 +32,9 @@ const scenario = Effect.gen(function* () {
     env: { WAYKR_SERVER: "media" },
     maxMessageBytes: 2 * 1024 * 1024,
   };
+  const events: Array<ExecutionTrace> = [];
   const h = yield* testHarness({
+    trace: (event) => events.push(event),
     model: faux.getModel(),
     models,
     limits: { historyBytes: 4 * 1024 * 1024 },
@@ -87,6 +90,10 @@ const scenario = Effect.gen(function* () {
   const updates = shown.flatMap((p) => (p.type === "text" ? [p.text] : []));
   const mcpJob = (yield* runtime.children(owner.id)).find((j) => j.kind === "mcp");
   assert.ok(mcpJob);
+  assert.deepEqual(
+    events.filter((r) => r.type === "read" && r.source === "attachment"),
+    [{ type: "read", id: mcpJob.id, caller: owner.id, source: "attachment", bytes: data.size }],
+  );
   assert.partialDeepStrictEqual(mcpJob, { server: "media", tool: "plot", status: "succeeded" });
   assert.doesNotMatch(updates.join(""), /internal caption/);
   assert.deepEqual(
