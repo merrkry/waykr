@@ -14,6 +14,8 @@ import {
 } from "effect";
 import { makeDiagnostics } from "./diagnostics.js";
 import type { DiagnosticSink } from "./diagnostics.js";
+import { makeToolEnvironment } from "./environment.js";
+import type { ToolEnvironment } from "./environment.js";
 import { makeLocalAgent } from "./agent.js";
 import type { Http } from "./auth/tokens.js";
 import { readConfig } from "./config.js";
@@ -30,6 +32,12 @@ import { prepareProvider } from "./providers.js";
 import { openSessionStore } from "./session/store.js";
 
 export interface HostOptions extends PathOptions {
+  /** Use one adapter for every session on this host, including resume.
+   * Open a fresh host per isolation boundary. Sessions can query each other's
+   * history. With an adapter, history is always temporary and dataDir only
+   * supplies host credentials. Config and inference stay on the host.
+   * Session cwd, processEnv, MCP and local discovery are unavailable. */
+  environment?: ToolEnvironment;
   detached?: DetachedOptions;
   /** Best effort across all sessions. Return promptly or use a promise for I/O.
    * Writes are serial. Beyond 256 queued records new arrivals are dropped.
@@ -54,12 +62,15 @@ export interface SessionOptions
   processEnv?: Readonly<Record<string, string>>;
 }
 
-const makeHost = Effect.fn("makeHost")(function* ({
-  dataDir,
-  configPath,
-  hostLimits,
-  onDiagnostic,
-}: HostOptions) {
+const makeHost = Effect.fn("makeHost")(function* (options: HostOptions) {
+  const { dataDir, configPath, hostLimits, onDiagnostic } = options;
+  let environment;
+  if ("environment" in options) {
+    if (!options.environment) {
+      return yield* invalid("Expected a tool environment");
+    }
+    environment = yield* makeToolEnvironment(options.environment);
+  }
   const config = configPath === undefined ? undefined : yield* readConfig(configPath);
   const resources = makeResources({ ...config?.hostLimits, ...hostLimits });
   let database: string | undefined;
@@ -72,12 +83,14 @@ const makeHost = Effect.fn("makeHost")(function* ({
     }
     directory = path.resolve(dataDir);
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
-    database = path.join(directory, "history.db");
+    if (!environment) {
+      database = path.join(directory, "history.db");
+    }
   }
   const store = yield* openSessionStore(database);
   const diagnostics = onDiagnostic && (yield* makeDiagnostics(onDiagnostic));
   const scope = yield* Effect.scope;
-  return { store, scope, config, directory, resources, diagnostics };
+  return { store, scope, config, directory, resources, diagnostics, environment };
 });
 
 const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>("waykr/Host");
@@ -91,7 +104,7 @@ export async function openLocalHost(
   const runtime = ManagedRuntime.make(
     Layer.effect(HostService, makeHost(options)).pipe(Layer.provideMerge(platform)),
   );
-  const { store, scope, config, directory, resources, diagnostics } = await runtime
+  const { store, scope, config, directory, resources, diagnostics, environment } = await runtime
     .runPromise(HostService)
     .catch(async (error: unknown) => {
       await runtime.dispose();
@@ -104,10 +117,30 @@ export async function openLocalHost(
   }
 
   function build(settings: SessionOptions, id?: string) {
-    const processEnv =
-      settings.processEnv === undefined ? defaultProcessEnv() : { ...settings.processEnv };
+    const tools = environment
+      ? { environment }
+      : {
+          processEnv:
+            settings.processEnv === undefined ? defaultProcessEnv() : { ...settings.processEnv },
+        };
     return runtime.runPromise(
       Effect.gen(function* () {
+        const discovery = { ...config?.discovery, ...settings.discovery };
+        if ("environment" in settings) {
+          return yield* invalid("Set environment on openHost");
+        }
+        if (
+          environment &&
+          (settings.cwd !== undefined ||
+            settings.processEnv !== undefined ||
+            settings.mcpServers !== undefined ||
+            discovery.agentsMd ||
+            discovery.skills)
+        ) {
+          return yield* invalid(
+            "Tool environments do not support session cwd, processEnv, MCP or local discovery",
+          );
+        }
         const selected = settings.model ?? config?.model;
         if (!selected) {
           return yield* new SessionError({ code: "missingModel" });
@@ -123,17 +156,14 @@ export async function openLocalHost(
         const provider = yield* prepareProvider(model, settings.inference, auth, directory, http);
         const child = yield* Scope.fork(scope);
         const build = Effect.gen(function* () {
-          const { session, cwd } = yield* store.acquire(id, settings.cwd);
+          const { session, cwd } = yield* store.acquire(id, settings.cwd, environment?.cwd);
           const agent = yield* makeLocalAgent({
             ...settings,
             resources,
             diagnose: diagnostics?.diagnose,
             cwd,
-            processEnv,
-            discovery: {
-              ...config?.discovery,
-              ...settings.discovery,
-            },
+            ...tools,
+            discovery,
             limits: { ...config?.limits, ...settings.limits },
             ...provider,
             models,
