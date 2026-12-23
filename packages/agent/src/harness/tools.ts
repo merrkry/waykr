@@ -2,7 +2,7 @@ import type { ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import { Effect, Predicate } from "effect";
 import type { Bindings } from "../quickjs/backend.js";
 import type { Runtime } from "../runtime.js";
-import { parseExec } from "./exec.js";
+import { defaultWaitMs, parseExec } from "./exec.js";
 import { makeObserver } from "./observe.js";
 import { modelOutput } from "./presentation.js";
 import type { Run } from "./run.js";
@@ -20,7 +20,7 @@ export function makeTools(runtime: Runtime, bindings: Bindings, raw: boolean, im
     const output = modelOutput(batch);
     try {
       signal.throwIfAborted();
-      const { waitMs = 1000, ...script } = parseExec(call, raw);
+      const { waitMs = defaultWaitMs, ...script } = parseExec(call, raw);
       const deadline = performance.now() + waitMs;
       const start = runtime.evaluate(script, bindings, toolCallId);
       const { content, executionId } = await Effect.runPromise(

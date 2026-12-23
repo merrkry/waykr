@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import { createModels } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
+import { makeLocalEnvironment } from "#agent/environment.js";
 import { response } from "./response.js";
 import { runScenario, testHarness } from "./setup.js";
 
 function checkGuide(tools: unknown, timeoutMs: number) {
   const text = JSON.stringify(tools);
-  assert.match(text, /Bash, Python and JavaScript in any combination/);
+  assert.match(text, /bash\(\).*spawn\(\).*python3/);
+  assert.match(text, /execution\(id\)\.result\(\)/);
+  assert.match(text, /return job\.observe\(\) directly/);
+  assert.doesNotMatch(text, /mcp/i);
   assert.match(text, new RegExp(`useReservedSlot.*${timeoutMs} ms`));
   assert.doesNotMatch(text, /\\u2019/);
   assert.match(text, /declare function text\(value:Json\)/);
@@ -126,7 +130,10 @@ const scenario = Effect.gen(function* () {
     tools: Array<{ name: string; type: string; description: string; format: { syntax: string } }>;
     input: Array<{ type: string; role?: string; input?: string; output?: string }>;
   }> = [];
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped();
   const original = yield* testHarness({
+    environment: yield* makeLocalEnvironment(dir),
     model: { ...model, compat: { supportsOpenAIGrammarTools: false } },
     systemPrompt: "Keep the original prompt",
     models,
@@ -157,6 +164,17 @@ const scenario = Effect.gen(function* () {
   assert.ok(JSON.stringify(notice).includes(original.sessionId));
   assert.match(JSON.stringify(tool), /Send JavaScript directly/);
   checkGuide(tool, 2000);
+
+  const example = /```js\n([\s\S]*?)\n```/.exec(tool.description)?.[1];
+  assert.ok(example);
+  const runtime = original.runtime;
+  yield* fs.writeFileString(dir + "/config.json", '{"version":2}');
+  assert.equal(yield* runtime.evaluate({ code: "return {version:1}" }), 1);
+  const combined = yield* runtime.evaluate({ code: example });
+  assert.deepEqual(yield* runtime.result(combined), {
+    status: "succeeded",
+    value: { type: "json", value: { previous: { version: 1 }, current: { version: 2 } } },
+  });
 
   assert.equal(tool.format.syntax, "lark");
   const input = requests[1]!.input;
