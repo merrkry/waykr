@@ -1,3 +1,4 @@
+import type { Diagnose } from "../diagnostics.js";
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { Message } from "@earendil-works/pi-ai";
@@ -36,6 +37,7 @@ export interface AgentConfig extends Provider {
 
 export interface HarnessOptions extends AgentConfig {
   resources?: Resources | undefined;
+  diagnose?: Diagnose | undefined;
   store: SessionStore;
   session: Session;
   environment: Environment;
@@ -278,7 +280,7 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
     }
   }
 
-  const controls = yield* makeRunControl(session, model, store, loop, wake);
+  const controls = yield* makeRunControl(session, model, store, loop, wake, options.diagnose);
   return {
     runtime,
     store,

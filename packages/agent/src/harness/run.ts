@@ -1,3 +1,4 @@
+import type { Diagnose } from "../diagnostics.js";
 import { randomUUID } from "node:crypto";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { Api, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
@@ -53,6 +54,7 @@ function trackRun(
   signal: AbortSignal,
   { timeoutMs, onEvent }: RunOptions,
   submissions: ReturnType<typeof makeSubmissions>,
+  diagnose: Diagnose | undefined,
 ) {
   const runId = randomUUID();
   const sessionId = session.id;
@@ -114,6 +116,7 @@ function trackRun(
   return {
     sessionId,
     runId,
+    diagnose,
     signal,
     stopObserving() {
       onEvent = undefined;
@@ -198,6 +201,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
   store: SessionStore,
   loop: (run: Run) => Promise<Outcome>,
   wake: () => void,
+  diagnose?: Diagnose,
 ) {
   let active:
     | {
@@ -268,7 +272,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
       expire();
     }
     const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
-    const run = trackRun(session, model, store, signal, settings, submissions);
+    const run = trackRun(session, model, store, signal, settings, submissions, diagnose);
     function detach() {
       external?.removeEventListener("abort", cancel);
       run.stopObserving();
