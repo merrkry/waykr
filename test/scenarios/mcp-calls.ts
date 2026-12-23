@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { Effect, FileSystem, Schedule } from "effect";
 import type { Schema } from "effect";
+import type { DiagnosticEvent } from "waykr";
 import { json } from "#agent/execution/result.js";
 import { runScenario, testHarness } from "./setup.js";
 
@@ -34,7 +35,11 @@ const scenario = Effect.gen(function* () {
   const calls = Effect.map(log, (text) => text.split("tools/call").length - 1);
   yield* Effect.scoped(
     Effect.gen(function* () {
+      const diagnostics: Array<DiagnosticEvent> = [];
       const h = yield* testHarness({
+        diagnose(event) {
+          diagnostics.push(event);
+        },
         model: faux.getModel(),
         models,
         limits: { maxQuickJS: 1, maxProcesses: 1, maxMcp: 1 },
@@ -154,6 +159,33 @@ const scenario = Effect.gen(function* () {
         .filter((m) => m.role === "toolResult");
       assert.deepEqual(stored, observed);
 
+      faux.setResponses([
+        reply(
+          fauxToolCall("exec", {
+            code: 'await (await mcp.search.echo({query:"failure"})).result(); return (await mcp.search.echo({query:"protocol"})).result()',
+            waitMs: 3000,
+          }),
+          { stopReason: "toolUse" },
+        ),
+        reply("handled"),
+      ]);
+      const failed = yield* Effect.promise(() => h.run("private prompt"));
+      assert.equal(failed.reason, "completed");
+      const ends = diagnostics.flatMap((event) =>
+        event.type === "execution_end" && event.runId === failed.runId
+          ? [[event.kind, event.status, event.mcpIsError]]
+          : [],
+      );
+      assert.deepEqual(ends, [
+        ["mcp", "succeeded", true],
+        ["mcp", "failed", undefined],
+        ["quickjs", "failed", undefined],
+      ]);
+      assert.doesNotMatch(
+        JSON.stringify(diagnostics),
+        /echo|search|selected|protocol|private|AQID/,
+      );
+
       const waiting = yield* calls;
       faux.setResponses([
         reply(
@@ -190,6 +222,15 @@ const scenario = Effect.gen(function* () {
       assert.equal((yield* h.runtime.status(child.id)).status, "running");
       yield* h.runtime.cancel(child.id);
       assert.deepEqual(yield* h.runtime.result(child.id), { status: "cancelled" });
+      const cancelled = diagnostics.flatMap((event) =>
+        event.type === "execution_end" && event.status === "cancelled"
+          ? [[event.runId, event.executionId, event.parentId]]
+          : [],
+      );
+      assert.deepEqual(cancelled, [
+        [response.runId, running.id, undefined],
+        [response.runId, child.id, running.id],
+      ]);
       yield* check(
         "const r=await (await mcp.search.echo()).result(); return (await r.json()).structuredContent.name",
         "echo",

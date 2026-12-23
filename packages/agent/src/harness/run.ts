@@ -14,6 +14,7 @@ import type {
   SubmitOptions,
 } from "@waykr/client/contract";
 import { Data, Effect, Predicate } from "effect";
+import type { Diagnose } from "../diagnostics.js";
 import { makeSubmissions, snapshot } from "./submission.js";
 import type { Insertion } from "./submission.js";
 import type { Session, SessionStore } from "../session/store.js";
@@ -53,6 +54,7 @@ function trackRun(
   signal: AbortSignal,
   { timeoutMs, onEvent }: RunOptions,
   submissions: ReturnType<typeof makeSubmissions>,
+  diagnose: Diagnose | undefined,
 ) {
   const runId = randomUUID();
   const sessionId = session.id;
@@ -114,6 +116,10 @@ function trackRun(
   return {
     sessionId,
     runId,
+    diagnose,
+    executionSource(toolCallId: string) {
+      return { origin: { sessionId, runId, requestIndex: requests, toolCallId }, diagnose };
+    },
     signal,
     stopObserving() {
       onEvent = undefined;
@@ -198,6 +204,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
   store: SessionStore,
   loop: (run: Run) => Promise<Outcome>,
   wake: () => void,
+  diagnose?: Diagnose,
 ) {
   let active:
     | {
@@ -268,7 +275,7 @@ export const makeRunControl = Effect.fnUntraced(function* (
       expire();
     }
     const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
-    const run = trackRun(session, model, store, signal, settings, submissions);
+    const run = trackRun(session, model, store, signal, settings, submissions, diagnose);
     function detach() {
       external?.removeEventListener("abort", cancel);
       run.stopObserving();

@@ -1,4 +1,5 @@
 import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope, Schema } from "effect";
+import type { ExecutionSource } from "../diagnostics.js";
 import type { Fiber } from "effect";
 import { retainReply, AttachmentExpired } from "./attachments.js";
 import type { Part } from "./attachments.js";
@@ -34,6 +35,8 @@ export { CapacityExceeded } from "./admission.js";
 
 export interface Execution {
   readonly kind: string;
+  readonly isError?: boolean;
+  readonly exit?: { exitCode: number } | { signal: string } | undefined;
   readonly output?: Output;
   readonly server?: string;
   readonly tool?: string;
@@ -77,8 +80,8 @@ type State =
   | { status: StoredResult["status"]; error?: DeliveryError };
 
 export type Origin =
-  | { parentId: number; slot?: never; toolCallId?: never }
-  | { parentId?: never; slot?: Slot; toolCallId?: string | undefined };
+  | { parentId: number; slot?: never; source?: never }
+  | { parentId?: never; slot?: Slot; source?: ExecutionSource | undefined };
 
 type StartOptions = Origin & { lane?: Exclude<Lane, "reserved">; label?: string | undefined };
 
@@ -92,7 +95,8 @@ export interface ExecutionIdentity {
 
 interface Entry<B extends Execution> {
   readonly identity: ExecutionIdentity;
-  readonly toolCallId: string | undefined;
+  readonly source: ExecutionSource | undefined;
+  readonly started: number;
   // A bounded index for observations. Only parentId survives release of the creator.
   runningChildren?: Set<Entry<B>>;
   preview: string;
@@ -216,6 +220,34 @@ export const makeSupervisor = <B extends Execution = Execution>(
       slots.release(slot);
     }
 
+    function record({ execution, identity, state, source, started }: Entry<B>) {
+      const { kind } = execution;
+      if (!source?.diagnose || (kind !== "quickjs" && kind !== "process" && kind !== "mcp")) {
+        return;
+      }
+      const { id, parentId } = identity;
+      const fields = {
+        ...source.origin,
+        executionId: id,
+        ...(parentId !== undefined && { parentId }),
+      };
+      if (state.status === "running") {
+        source.diagnose({ ...fields, kind, type: "execution_start" });
+      } else {
+        source.diagnose({
+          ...fields,
+          kind,
+          type: "execution_end",
+          status: state.status,
+          durationMs: performance.now() - started,
+          ...(kind === "process" && execution.exit),
+          ...(kind === "mcp" &&
+            execution.isError !== undefined && { mcpIsError: execution.isError }),
+          ...(state.error && { resultError: state.error._tag }),
+        });
+      }
+    }
+
     function settle(entry: Entry<B>, exit: Exit.Exit<Payload, Error | Payload>, slot: Lane) {
       if (entry.state.status !== "running") {
         return;
@@ -229,6 +261,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       // Closing a channel can immediately resume a waiting consumer. Publish
       // the terminal state and result before waking it.
       const closeChannels = () => {
+        if (entry.state.status !== "running") {
+          record(entry);
+        }
         releaseSlot(slot);
         for (const channel of entry.channels) {
           channel.end();
@@ -275,7 +310,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
     const launch = Effect.fnUntraced(function* (
       preview: string,
       prepare: Prepare<B>,
-      { label, parentId, slot: priority, lane = "maxQuickJS", toolCallId }: StartOptions,
+      { label, parentId, slot: priority, lane = "maxQuickJS", source }: StartOptions,
     ) {
       if (closed()) {
         return yield* new SupervisorClosed();
@@ -347,6 +382,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       while (entries.size >= records) {
         forget(Iterable.headUnsafe(completed));
       }
+      const parent = parentId === undefined ? undefined : entries.get(parentId);
       const entry: Entry<B> = {
         identity: {
           id,
@@ -356,7 +392,8 @@ export const makeSupervisor = <B extends Execution = Execution>(
         // A substring can keep the entire source program alive.
         preview: Array.from(preview.slice(0, 256)).join(""),
         execution,
-        toolCallId,
+        source: source ?? parent?.source,
+        started: performance.now(),
         channels,
         state: {
           status: "running",
@@ -368,13 +405,13 @@ export const makeSupervisor = <B extends Execution = Execution>(
       };
       entries.set(id, entry);
       // A child can finish before addObserver returns.
-      const parent = parentId === undefined ? undefined : entries.get(parentId);
       if (parent) {
         (parent.runningChildren ??= new Set()).add(entry);
       }
       if (label !== undefined) {
         labels.set(label, id);
       }
+      record(entry);
       fiber.addObserver(onExit(entry, slot, onSettled));
       return id;
     });
@@ -665,7 +702,9 @@ export const makeSupervisor = <B extends Execution = Execution>(
       ) {
         const view: Array<A> = [];
         for (const entry of entries.values()) {
-          const { identity, preview, execution, state, toolCallId } = entry;
+          const { identity, preview, execution, state } = entry;
+          const toolCallId =
+            identity.parentId === undefined ? entry.source?.origin.toolCallId : undefined;
           if (state.status === "running" || watch.has(identity.id)) {
             view.push(project({ identity, preview, execution, status: state.status, toolCallId }));
           }

@@ -12,6 +12,8 @@ import {
   Schema,
   Scope,
 } from "effect";
+import { makeDiagnostics } from "./diagnostics.js";
+import type { DiagnosticSink } from "./diagnostics.js";
 import { makeLocalAgent } from "./agent.js";
 import type { Http } from "./auth/tokens.js";
 import { readConfig } from "./config.js";
@@ -29,6 +31,11 @@ import { openSessionStore } from "./session/store.js";
 
 export interface HostOptions extends PathOptions {
   detached?: DetachedOptions;
+  /** Best effort across all sessions. Return promptly or use a promise for I/O.
+   * Writes are serial. Beyond 256 queued records new arrivals are dropped.
+   * diagnostics_dropped counts losses since the last successful report.
+   * Close allows 250 ms to drain before aborting the current write. */
+  onDiagnostic?: DiagnosticSink;
   /** Shared execution budgets. Supplied fields override the JSONC file. */
   hostLimits?: HostLimits;
 }
@@ -51,6 +58,7 @@ const makeHost = Effect.fn("makeHost")(function* ({
   dataDir,
   configPath,
   hostLimits,
+  onDiagnostic,
 }: HostOptions) {
   const config = configPath === undefined ? undefined : yield* readConfig(configPath);
   const resources = makeResources({ ...config?.hostLimits, ...hostLimits });
@@ -67,8 +75,9 @@ const makeHost = Effect.fn("makeHost")(function* ({
     database = path.join(directory, "history.db");
   }
   const store = yield* openSessionStore(database);
+  const diagnostics = onDiagnostic && (yield* makeDiagnostics(onDiagnostic));
   const scope = yield* Effect.scope;
-  return { store, scope, config, directory, resources };
+  return { store, scope, config, directory, resources, diagnostics };
 });
 
 const HostService = Context.Service<Effect.Success<ReturnType<typeof makeHost>>>("waykr/Host");
@@ -82,7 +91,7 @@ export async function openLocalHost(
   const runtime = ManagedRuntime.make(
     Layer.effect(HostService, makeHost(options)).pipe(Layer.provideMerge(platform)),
   );
-  const { store, scope, config, directory, resources } = await runtime
+  const { store, scope, config, directory, resources, diagnostics } = await runtime
     .runPromise(HostService)
     .catch(async (error: unknown) => {
       await runtime.dispose();
@@ -118,6 +127,7 @@ export async function openLocalHost(
           const agent = yield* makeLocalAgent({
             ...settings,
             resources,
+            diagnose: diagnostics?.diagnose,
             cwd,
             processEnv,
             discovery: {
@@ -161,6 +171,8 @@ export async function openLocalHost(
   return {
     /** Logical reservations and retained bytes across all sessions, including detached work. */
     resourceUsage: resources.usage,
+    /** Includes failed writes and records abandoned at shutdown. */
+    droppedDiagnostics: () => diagnostics?.dropped() ?? 0,
     /** Explicit configuration values, before applying entry point defaults. */
     configuredDiscovery: Object.freeze({ ...config?.discovery }),
     listSessions: (options: ListSessionsOptions = {}) =>

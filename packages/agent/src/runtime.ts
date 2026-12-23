@@ -1,4 +1,5 @@
 import { Effect, Schema, Stream } from "effect";
+import type { ExecutionSource } from "./diagnostics.js";
 import type { CapacityPressure } from "./execution/admission.js";
 import type { ByteSource, OutputSource } from "./execution/source.js";
 import { asInputError, invalid } from "./input.js";
@@ -161,7 +162,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
   function evaluate(
     { useReservedSlot, ...program }: Program & { label?: string; useReservedSlot?: boolean },
     extra?: Bindings,
-    toolCallId?: string,
+    source?: ExecutionSource,
   ) {
     const { memoryLimit } = program;
     function start(
@@ -187,7 +188,7 @@ export const makeRuntime = Effect.fn("makeRuntime")(function* ({
         label,
       });
     }
-    return start(program, { slot: useReservedSlot ? "reserved" : "normal", toolCallId });
+    return start(program, { slot: useReservedSlot ? "reserved" : "normal", source });
   }
 
   return { ...host, shutdown: Effect.ensuring(host.shutdown, pool.shutdown), evaluate };

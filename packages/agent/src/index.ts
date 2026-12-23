@@ -21,6 +21,7 @@ export type {
   TranscriptEvent,
 } from "@waykr/client/contract";
 export * from "./auth.js";
+export type { DiagnosticEvent, DiagnosticRecord, DiagnosticSink } from "./diagnostics.js";
 export type { Discovery } from "./context.js";
 export type { PathOptions } from "./config.js";
 export type { HostLimits } from "./resources.js";

@@ -1,3 +1,4 @@
+import { write } from "node:fs";
 import { make as listen } from "@effect/platform-node-shared/NodeSocketServer";
 import { application } from "@waykr/agent/platform";
 import { SessionError, SignInRequiredError } from "@waykr/client/contract";
@@ -10,6 +11,21 @@ import { Socket, SocketServer } from "effect/socket";
 import { makeExecutions } from "./execute.js";
 import { openHost } from "../index.js";
 import { makeSessions } from "./sessions.js";
+
+// process.stderr.write can block the event loop on terminals and regular
+// files. Keep only one asynchronous write outstanding, including on pipes.
+function writeLine(text: string) {
+  const line = Buffer.from(text + "\n");
+  return new Promise<void>((resolve, reject) => {
+    write(process.stderr.fd, line, (error, written) => {
+      if (error || written !== line.length) {
+        reject(error ?? new Error("Incomplete diagnostic write"));
+      } else {
+        resolve();
+      }
+    });
+  });
+}
 
 function failure(error: unknown): Failure {
   if (error instanceof SessionError) {
@@ -51,7 +67,9 @@ export const serve = Effect.fn("serve")(function* (
   });
   const listener = yield* listen({ path });
   const host = yield* Effect.acquireRelease(
-    Effect.tryPromise(() => openHost(paths)),
+    Effect.tryPromise(() =>
+      openHost({ ...paths, onDiagnostic: (record) => writeLine(JSON.stringify(record)) }),
+    ),
     (host) => Effect.promise(() => host.close()),
   );
   const sessions = makeSessions();
@@ -166,7 +184,11 @@ export const serve = Effect.fn("serve")(function* (
       }),
     ),
   );
-  yield* Effect.sync(() => process.stderr.write("Waykr server listening on " + path + "\n"));
+  // A closed log pipe must not take down the listener, even during startup.
+  yield* Effect.tryPromise(() => writeLine("Waykr server listening on " + path)).pipe(
+    Effect.ignore,
+    Effect.forkScoped,
+  );
   return yield* RpcServer.make(service, {
     disableTracing: true,
     onDisconnect: (id) => Effect.promise(() => sessions.disconnect(id)),

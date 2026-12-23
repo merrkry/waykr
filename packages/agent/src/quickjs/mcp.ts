@@ -79,6 +79,7 @@ function* parts(result: CallToolResult): Iterable<Part> {
 
 export interface McpExecution {
   readonly kind: "mcp";
+  isError?: boolean;
   readonly server: string;
   readonly tool: string;
 }
@@ -91,12 +92,14 @@ export function mcpBinding(registry: Registry, host: Host, parentId: number) {
       if (!server) {
         return yield* Effect.fail(new Error("Unknown MCP server. Check mcpCatalog.servers()."));
       }
+      const execution: McpExecution = { kind: "mcp", server: alias, tool };
       return yield* host.start(
         alias + "." + tool,
         (_, id) => ({
-          execution: { kind: "mcp", server: alias, tool },
+          execution,
           run: Effect.gen(function* () {
             const result = yield* server.call(tool, args ?? {});
+            execution.isError = result.isError ?? false;
             const encoded = yield* encode(result).pipe(
               Effect.mapError(
                 () => new Error("Cannot encode MCP result. The tool has already run."),
@@ -112,7 +115,7 @@ export function mcpBinding(registry: Registry, host: Host, parentId: number) {
                     ),
                 ),
               );
-            return json({ isError: result.isError ?? false, source: { type: "reply", id } });
+            return json({ isError: execution.isError, source: { type: "reply", id } });
           }),
         }),
         { parentId, lane: "maxMcp" },

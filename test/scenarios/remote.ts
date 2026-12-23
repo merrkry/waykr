@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { connect, SessionError } from "@waykr/client";
+import type { DiagnosticRecord } from "waykr";
 import type { RunEvent } from "@waykr/client";
 import { limits, reattach } from "./reattach.js";
 import { steering } from "./steering.js";
@@ -176,8 +177,103 @@ const server = spawn(
 );
 const exited = once(server, "exit");
 const lines = createInterface({ input: server.stderr });
+const output = lines[Symbol.asyncIterator]();
+const parseRecord: (text: string) => DiagnosticRecord = JSON.parse;
+async function nextExecution() {
+  for (;;) {
+    const { value } = await output.next();
+    assert.ok(value, "Server closed stderr before reporting execution");
+    const record = parseRecord(value);
+    if (record.type === "execution_start" || record.type === "execution_end") {
+      assert.doesNotMatch(value, /private|sk-placeholder|bash|reattach-test|call_/);
+      return record;
+    }
+  }
+}
+
+async function betweenRuns() {
+  await using first = await connect({ socket });
+  const session = await first.createSession({ cwd, onDisconnect: "detach" });
+  const events: Array<RunEvent> = [];
+  const run = await session.run(
+    `// @exec: {"waitMs":0}
+    // reattach-test
+    await (await bash("until test -f go; do sleep 0.02; done")).result()
+    const child = await bash("printf private-output; exit 7",{label:"private-label"})
+    return (await child.result()).exitCode`,
+    {
+      onEvent(event) {
+        events.push(event);
+      },
+    },
+  );
+  assert.equal(run.reason, "completed");
+  const tool = events.find((e) => e.type === "tool_start");
+  assert.ok(tool);
+  const root = await nextExecution();
+  assert.equal(root.type, "execution_start");
+  assert.equal(root.kind, "quickjs");
+  const gate = await nextExecution();
+  assert.equal(gate.kind, "process");
+  await first.close();
+  await writeFile(join(cwd, "go"), "");
+  const released = await nextExecution();
+  const child = await nextExecution();
+  const done = await nextExecution();
+  const end = await nextExecution();
+  for (const event of [root, gate, released, child, done, end]) {
+    assert.equal(event.sessionId, session.sessionId);
+    assert.equal(event.runId, run.runId);
+    assert.equal(event.toolCallId, tool.id);
+    assert.equal(event.requestIndex, 1);
+    assert.ok(event.timestamp >= run.startedAt);
+    if (event.type === "execution_end") {
+      assert.equal(event.status, "succeeded");
+      assert.ok(event.durationMs >= 0);
+    }
+  }
+  assert.equal(released.executionId, gate.executionId);
+  assert.equal(child.type, "execution_start");
+  assert.equal(child.parentId, root.executionId);
+  assert.equal(child.kind, "process");
+  assert.ok(child.timestamp >= run.endedAt);
+  assert.equal(done.type, "execution_end");
+  assert.equal(done.executionId, child.executionId);
+  assert.equal(done.exitCode, 7);
+  assert.equal(end.type, "execution_end");
+  assert.equal(end.executionId, root.executionId);
+  assert.equal(events.at(-1)?.type, "run_end");
+  assert.doesNotMatch(JSON.stringify(events), /execution_start|execution_end/);
+  await using next = await connect({ socket });
+  await using attached = await next.attachSession(session.sessionId);
+  assert.equal(await attached.currentRunId(), undefined);
+  assert.equal((await attached.getRequests(run.runId)).length, 2);
+  const transcript = [];
+  for await (const event of attached.transcript()) {
+    transcript.push(event.type);
+  }
+  assert.deepEqual(transcript, ["user_message", "tool_start", "tool_end", "agent_message"]);
+  const reuse = await attached.run(`// @exec: {"waitMs":3000}
+    return [await execution(${root.executionId}).result(),await (await lookup("private-label")).output.text()]`);
+  assert.equal(reuse.reason, "completed");
+  assert.match(reuse.text, /\[7,"private-output"\]/);
+  assert.equal((await nextExecution()).runId, reuse.runId);
+  assert.equal((await nextExecution()).runId, reuse.runId);
+
+  const pending = await attached.run(`// @exec: {"waitMs":0}
+    return (await bash("read line",{stdin:{type:"interactive"}})).result()`);
+  const script = await nextExecution();
+  const process = await nextExecution();
+  assert.equal(script.runId, pending.runId);
+  assert.equal(process.parentId, script.executionId);
+  await attached.detach();
+  return pending.runId;
+}
+
+let pending;
 try {
-  assert.match((await lines[Symbol.asyncIterator]().next()).value ?? "", /listening/);
+  assert.match((await output.next()).value ?? "", /listening/);
+  pending = await betweenRuns();
   await using client = await connect({ socket });
   await using other = await connect({ socket });
   await using transient = await connect({ socket });
@@ -332,8 +428,16 @@ try {
   assert.deepEqual(await restored.submit("ignored", key), receipt);
   assert.equal((await restored.getRun(submission.runId))?.reason, "aborted");
 } finally {
-  lines.close();
   server.kill();
   await exited;
 }
+const cancelled = [];
+for await (const line of output) {
+  const event = parseRecord(line);
+  if (event.type === "execution_end" && event.runId === pending) {
+    assert.equal(event.status, "cancelled");
+    cancelled.push(event.kind);
+  }
+}
+assert.deepEqual(cancelled.sort(), ["process", "quickjs"]);
 console.log(runtime);
