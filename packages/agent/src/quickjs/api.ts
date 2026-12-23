@@ -47,14 +47,17 @@ Use await lookup("build") to get a handle for a named job. Names are exact, nonb
   },
   {
     names: [
-      ...members("Job", "id result outcome status cancel release"),
+      ...members("Job", "id result outcome status observe cancel release"),
+      "Observation",
       ...members("Outcome", "status value error"),
     ],
-    declarations: `interface Job<T = unknown> {
+    declarations: `interface Observation { readonly __observation: unique symbol }
+interface Job<T = unknown> {
   id: number
   result(): Promise<T>                 // repeatable, throws on failure or cancellation
   outcome(): Promise<Outcome<T>>
   status(): Promise<Summary>
+  observe(): Observation               // return job.observe() to show output, status and result. Return job for the handle only.
   readonly content: Content
   cancel(): Promise<null> // children survive
   release(): Promise<null>
@@ -64,9 +67,30 @@ type Outcome<T> =
   | {status: "succeeded", value: T}
   | {status: "failed", error: unknown}
   | {status: "cancelled"}`,
-    details: `A script returns its published value, including a handle if it returned one. A process delivers {exitCode} or {signal}, including nonzero exits. Output remains separate.
+    details: `A script delivers its final return value, or null if omitted. Published snapshots are separate. A process delivers {exitCode} or {signal}, including nonzero exits. Output remains separate.
 Use await execution(42).outcome() to inspect failure or cancellation as data. Both result() and outcome() reject for the calling script or an expired result.
-cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result and output for everyone.`,
+cancel() requests cancellation. Wait for outcome() before release(). Releasing completed work discards its result, output and publications for everyone.`,
+  },
+  {
+    names: [
+      "publish",
+      "Job.publication",
+      "Job.publications",
+      "PublicationRef",
+      ...members("Publication", "id publication format label byteLength value"),
+      "byteSource",
+    ],
+    requires: "execution.publish",
+    declarations: `type PublicationRef = {type:"publication", id:number, publication:number, label?:string, format:"json"|"bytes", byteLength:number}
+interface Publication extends Readable, PublicationRef { value(): Promise<Json | Uint8Array> }
+declare function publish(value:Json | Uint8Array, label?:string): Promise<Publication> // snapshot for other scripts immediately, without showing the data
+interface Job<T> {
+  publication(label:string): Promise<Publication>
+  publications(after?:number): Promise<Publication[]> // up to 128 retained, after a publication number
+}
+declare function byteSource(ref:PublicationRef): Publication`,
+    details: `Use await ref.value() for a private copy or pass ref as stdin. Publishing is silent and uses the per-result size limit.
+Labels are unique per job while retained. Lookup fails immediately if missing. Snapshots survive failure and cancellation until history eviction or job release.`,
   },
   {
     names: [
@@ -207,10 +231,10 @@ declare function byteSource(ref:{type:"snapshot",id:number,stream:"stdout" | "st
   },
   {
     names: ["image", "ImageInput", "notify", "text"],
-    declarations: `type ImageInput = FileSource | Snapshot | ResultRef | Uint8Array | ArrayBuffer | SharedArrayBuffer | ArrayBufferView
-declare function image(source:ImageInput): {readonly source:FileSource | Snapshot | ResultSource | Uint8Array} // return {caption, plot:image(file(path))}
+    declarations: `type ImageInput = FileSource | Snapshot | ResultRef | PublicationRef | Uint8Array | ArrayBuffer | SharedArrayBuffer | ArrayBufferView
+declare function image(source:ImageInput): {readonly source:FileSource | Snapshot | ResultSource | Publication | Uint8Array} // return {caption, plot:image(file(path))}
 declare function text(value:Json): void // stream progress to job.content
-declare function notify(message:string): void // wake the model while work continues`,
+declare function notify(message:string): void // queue a notice for the next request`,
     details: `image() marks a PNG, JPEG, GIF or WebP for display in a return value. Use image(await p.stdout.bytesSnapshot()) for process bytes. Returned references keep their original lifetime. Inline bytes travel with the result. A text-only model receives a description. Images share a 4 MiB batch allowance and a context limit. Resume deferred images with continueWith.
 notify("ready") can end an observation early. Queued notifications share 32 KiB per request. Excess notifications are counted as dropped.`,
   },
@@ -225,8 +249,8 @@ notify("ready") can end an observation early. Queued notifications share 32 KiB 
     names: ["return"],
     lookupOnly: true,
     declarations: `return {rows, job, plot:image(file("plot.png"))}`,
-    details: `Return JSON, binary views, jobs, sources, readers, stdin, MCP replies, images, BigInt, special numbers, dates, maps, sets, regular expressions, errors, URLs, URLSearchParams and headers. Shared objects and cycles survive job.result(). A view publishes only its visible bytes. Complete views share a buffer in the copy. Idle readers resume from their consumed cursor. History can expire. Await pending I/O and nested promises. Functions, symbols and weak collections have no portable value. Returning nothing publishes null.
-A returned job by itself displays its output and status. Nested jobs keep their handles. A large result may appear as a preview. Use await execution(id).result() to work with the complete value while retained. The supervisor also limits stored results.`,
+    details: `Return JSON, binary views, jobs, sources, readers, stdin, MCP replies, images, BigInt, special numbers, dates, maps, sets, regular expressions, errors, URLs, URLSearchParams and headers. Shared objects and cycles survive job.result(). A returned view includes only its visible bytes. Complete views share a buffer in the copy. Idle readers resume from their consumed cursor. History can expire. Await pending I/O and nested promises. Functions, symbols and weak collections have no portable value. Omitting return gives a final result of null.
+Returning a job anywhere keeps its handle. Return job.observe() directly to show its output, status and result within the observation budget. A large result may appear as a preview. Use await execution(id).result() to work with the complete value while retained. The supervisor also limits stored results.`,
   },
 
   {
@@ -275,6 +299,7 @@ const parents = new Map([
   ["readable", "source"],
   ["output", "readable"],
   ["snapshot", "readable"],
+  ["publication", "readable"],
   ["replysource", "readable"],
   ["attachment", "readable"],
 ]);

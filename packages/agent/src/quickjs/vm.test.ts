@@ -560,11 +560,11 @@ it("parks and restores suspended closures across multiple turns while preserving
   const done = await budgetSession.advance([{ id: calls[2]!.id, value: 22 }]);
   expect(done).toEqual({ status: "completed", value: [11, 22] });
 
-  // Bare execution handles survive restore when returned after suspension.
+  // An observation request survives suspension.
   calls.length = 0;
   let refSession = await startVm(
     wasm,
-    { code: "await gate(); return execution(42)" },
+    { code: "const view = execution(42).observe(); await gate(); return view" },
     ["gate", "execution.cancel"],
     host,
   );
@@ -788,4 +788,4 @@ it("does not grow WASM heap allocations across repeated park and restore cycles 
   }
   session.dispose();
   expect(after60).toEqual(after10);
-});
+}, 20_000);

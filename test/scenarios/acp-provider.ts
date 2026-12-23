@@ -26,7 +26,10 @@ globalThis.fetch = async (_, init) => {
     );
   }
   if (prompt === "observe process") {
-    return response(long + 'return bash("printf ready; read line",{stdin:{type:"interactive"}})');
+    return response(
+      long +
+        'return (await bash("printf ready; read line",{stdin:{type:"interactive"}})).observe()',
+    );
   }
   if (prompt === "parallel") {
     return response([

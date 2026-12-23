@@ -15,8 +15,8 @@ export const valuePrelude = String.raw`
       if (source?.type === "output")
         throw new TypeError("Use image(await stream.bytesSnapshot()) for process output")
       if (isBuffer(source) || ArrayBuffer.isView(source)) this.source = binaryView(source)
-      else if (["file","snapshot","result","attachment"].includes(source?.type)) this.source = byteSource(source)
-      else throw new TypeError("Expected image bytes, a file, snapshot, result or attachment")
+      else if (["file","snapshot","result","attachment","publication"].includes(source?.type)) this.source = byteSource(source)
+      else throw new TypeError("Expected image bytes, a file, snapshot, result, publication or attachment")
       Object.freeze(this)
     }
   }
@@ -25,9 +25,9 @@ export const valuePrelude = String.raw`
   const pathKey = (base, key) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)
     ? base + "." + key : base + "[" + stringify(key) + "]"
 
-  const publish = value => {
+  const encodeResult = value => {
     if (value === undefined) return "null"
-    if (handles.has(value)) return value.id
+    if (observations.has(value)) return observations.get(value)
     if (value instanceof NativeUint8Array && !(value.buffer instanceof SharedArrayBuffer))
       return value.slice().buffer
 
@@ -62,6 +62,8 @@ export const valuePrelude = String.raw`
     function visit(v, key, custom = true) {
       if (v === null || typeof v === "string" || typeof v === "boolean" ||
           (Number.isFinite(v) && !Object.is(v, -0))) return v
+      if (observations.has(v))
+        throw new TypeError("Return job.observe() directly. Use job to include a handle at " + path())
       if (v instanceof NativePromise)
         throw new TypeError("Promise at " + path() + ". Use await before returning this value.")
       if (typeof v === "function" || typeof v === "symbol" || v instanceof Symbol)

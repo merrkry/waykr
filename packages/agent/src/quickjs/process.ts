@@ -12,7 +12,7 @@ type Cursor = number | { offset: number; stamp: string };
 
 const encoder = new TextEncoder();
 
-function decodeInput(chunk: string | typeof InlineBytes.Type) {
+export function decodeInput(chunk: string | typeof InlineBytes.Type) {
   if (typeof chunk === "string") {
     if (!chunk.isWellFormed()) {
       return invalid("Expected well-formed Unicode");
@@ -82,8 +82,8 @@ export function processTools(runtime: Host, parentId?: number) {
       const next = offset + data.length;
       return { data, next, eof: next === stored.size };
     }
-    if (ref.type === "attachment" || ref.type === "reply") {
-      return yield* runtime.readAttachment(ref, offset, maxBytes);
+    if (ref.type === "attachment" || ref.type === "reply" || ref.type === "publication") {
+      return yield* runtime.readRetained(ref, offset, maxBytes);
     }
     return yield* read(ref, offset, maxBytes);
   });

@@ -1,8 +1,9 @@
-import { Effect, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import { collectBytes, decodeText } from "../execution/io.js";
 import type { Position } from "../execution/consumer.js";
-import { ByteSource } from "../execution/source.js";
+import { ByteSource, PublicationRef } from "../execution/source.js";
 import { invalid, Label } from "../input.js";
+import { decodeInput } from "./process.js";
 import type { Host } from "../runtime.js";
 import { ResultRead, WithBytes, binding, inlineBytes } from "./backend.js";
 import type { Bindings } from "./backend.js";
@@ -44,6 +45,7 @@ export const ReadOptions = Schema.Struct({
   waitMs: Schema.optionalKey(Schema.Natural),
   maxBytes: Schema.optionalKey(Schema.Natural),
 });
+const PageArgs = Schema.Tuple([Schema.Natural, Schema.Natural]);
 const IdArgs = Schema.Tuple([Schema.Natural]);
 const Cursor = Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)));
 
@@ -83,6 +85,35 @@ export function executionBindings(
           }
           return yield* decodeText(data, ref.type !== "snapshot" || ref.eof);
         }),
+    ),
+    "execution.publish": binding(
+      Schema.Tuple([Schema.Union([Schema.String, InlineBytes]), Schema.optionalKey(Label)]),
+      Effect.fnUntraced(function* ([body, label]) {
+        const data = decodeInput(body);
+        if (!Predicate.isUint8Array(data)) {
+          return yield* data;
+        }
+        return yield* host.publish(
+          caller,
+          data,
+          typeof body === "string" ? "json" : "bytes",
+          label,
+        );
+      }),
+    ),
+    "execution.publication": binding(Schema.Tuple([Schema.Natural, Label]), ([id, label]) =>
+      host.lookupPublication(id, label),
+    ),
+    "execution.publications": binding(PageArgs, ([id, after]) => host.publications(id, after)),
+    "execution.value": binding(Schema.Tuple([PublicationRef]), ([ref]) =>
+      Effect.map(
+        host.publication(ref),
+        ({ ref: { byteLength, format }, read }) =>
+          new ResultRead(
+            byteLength + 64,
+            () => new WithBytes({ format }, read(0, byteLength).data),
+          ),
+      ),
     ),
     "execution.outcome": binding(IdArgs, ([id]) =>
       Effect.map(

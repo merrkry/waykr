@@ -65,6 +65,10 @@ export interface Image {
   data: Uint8Array;
 }
 
+export function continueWith(id: number) {
+  return `return execution(${id}).observe()`;
+}
+
 export function modelOutput(batch: Batch) {
   const content: Array<TextContent | ImageContent> = [];
   let separator = 0;
@@ -115,7 +119,7 @@ export function modelOutput(batch: Batch) {
       return;
     }
     const { id } = item;
-    const fallback = JSON.stringify({ id, continueWith: `return execution(${id})` });
+    const fallback = JSON.stringify({ id, continueWith: continueWith(id) });
     if (fallback.length <= budget) {
       text(fallback);
     } else if (size({ id }) <= budget) {

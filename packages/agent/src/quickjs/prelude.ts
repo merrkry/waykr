@@ -10,7 +10,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
   const NativeUint8Array = Uint8Array
   const pending = Object.create(null)
   let nextId = 1
-  const encode = value => {
+  const encode = (value, plain = false) => {
     // The replacer's receiver is the containing object. Track its path in
     // the same pass so reporting an error never reads getters a second time.
     const stack = []
@@ -20,8 +20,11 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
       while (stack.length && stack.at(-1).value !== this) stack.pop()
       stack.push({ key, value: v })
       const promise = v instanceof NativePromise
-      if (typeof v === "object" && !promise && !ArrayBuffer.isView(v) && !(v instanceof ArrayBuffer))
-        return v
+      if (typeof v === "object" && !promise && !ArrayBuffer.isView(v) && !(v instanceof ArrayBuffer)) {
+        if (!plain || Array.isArray(v)) return v
+        const proto = Object.getPrototypeOf(v)
+        if (proto === Object.prototype || proto === null) return v
+      }
 
       let path = "$"
       for (let i = 1; i < stack.length; i++) {
@@ -119,11 +122,24 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
     async json() { return parse(await this.text()) }
   }
   const handles = new WeakSet()
+  const observations = new WeakMap()
   const endpoints = new WeakMap()
   if (bindings.includes("execution.cancel")) {
   ${streamPrelude}
     class ReplySource extends Readable {
       get content() { return new Content(this.id, this.attachment) }
+    }
+    class Publication extends Readable {
+      async value() {
+        const {format, data} = await invoke("execution.value", this)
+        return format === "bytes" ? data : parse(new TextDecoder().decode(data))
+      }
+    }
+    globalThis.publish = async (value, ...args) => {
+      const body = value instanceof NativeUint8Array
+        ? {type:"inline", base64:value.toBase64()}
+        : encode(value, true)
+      return new Publication(await invoke("execution.publish", body, ...args))
     }
     class Execution {
       constructor(id) {
@@ -138,6 +154,14 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
       get stdin() { return sink(this.id) }
       get content() { return new Content(this.id) }
       status() { return invoke("execution.status", this.id) }
+      async publication(label) { return new Publication(await invoke("execution.publication", this.id, label)) }
+      async publications(after = 0) { return (await invoke("execution.publications", this.id, after)).map(byteSource) }
+      observe() {
+        if (!handles.has(this)) throw new TypeError("Expected an execution handle")
+        const request = Object.freeze(Object.create(null))
+        observations.set(request, this.id)
+        return request
+      }
       async outcome() {
         const reply = await invoke("execution.outcome", this.id)
         const { status } = reply
@@ -160,6 +184,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
     }
     // A reference passed through JSON needs its methods restored explicitly.
     globalThis.byteSource = ref => {
+      if (ref.type === "publication") return new Publication(ref)
       if (ref.type === "reply") return new ReplySource(ref)
       if (ref.type === "output") return new Output(ref)
       return new Readable(ref)
@@ -196,7 +221,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
   }
   globalThis.text = value => {
     if (value === undefined)
-      throw new TypeError("text() received undefined. If a command is still running, use return await list() to find its process ID, then return execution(id) to see its output.")
+      throw new TypeError("text() received undefined. If a command is still running, use return await list() to find its process ID, then return execution(id).observe() to see its output.")
     output(typeof value === "string" ? value : encode(value))
   }
   const AsyncFunction = (async () => {}).constructor
@@ -210,7 +235,7 @@ export const bootstrap = `((code, input, names, call, output, urlOp) => {
       // while keeping arguments[0] and the script's directive prologue.
       body = new AsyncFunction(code)
     }
-    return publish(await body(parse(input)))
+    return encodeResult(await body(parse(input)))
   })()
   return { main, settle }
 })`;

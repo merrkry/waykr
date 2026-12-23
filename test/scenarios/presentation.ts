@@ -44,6 +44,21 @@ const scenario = Effect.gen(function* () {
   });
   assert.deepEqual(pictures(reused), [{ type: "image", mimeType: "image/png", data: png }]);
 
+  const published = yield* host.evaluate({
+    code: 'return publish(new Uint8Array(input), "plot")',
+    input: image,
+  });
+  const preview = (yield* observe(published, deadline(), batch())).content;
+  assert.deepEqual(pictures(preview), []);
+  assert.doesNotMatch(text(preview), /iVBOR/);
+  const display = yield* host.evaluate({
+    code: 'return image(await execution(input).publication("plot"))',
+    input: published,
+  });
+  assert.deepEqual(pictures((yield* observe(display, deadline(), batch())).content), [
+    { type: "image", mimeType: "image/png", data: png },
+  ]);
+
   const fs = yield* FileSystem.FileSystem;
   const path = yield* fs.makeTempFileScoped();
   yield* fs.writeFile(path, Buffer.from(gif, "base64"));
@@ -60,15 +75,42 @@ const scenario = Effect.gen(function* () {
   assert.equal(original.status, "succeeded", JSON.stringify(original));
   assert.equal(original.value.type, "structured");
   assert.equal(original.value.images.length, 2);
+  // Passing a handle must leave the entire preview and both images for a later observation.
+  for (const [code, expected] of [
+    ["return execution(input)", { executionId: id }],
+    ["return { job: execution(input) }", { job: { executionId: id } }],
+  ] as const) {
+    const ref = yield* host.evaluate({ code, input: id });
+    const passed = yield* observe(ref, deadline(), batch());
+    assert.equal(passed.executionId, ref);
+    assert.equal(passed.content.length, 2);
+    assert.deepEqual(JSON.parse(text(passed.content).split("\n")[1]!), {
+      id: ref,
+      result: { value: expected },
+    });
+  }
+  const nested = yield* host.evaluate({
+    code: "return {job: execution(input).observe()}",
+    input: id,
+  });
+  assert.partialDeepStrictEqual(yield* host.result(nested), {
+    status: "failed",
+    error: {
+      value: {
+        name: "TypeError",
+        message: "Return job.observe() directly. Use job to include a handle at $.job",
+      },
+    },
+  });
   const first = (yield* observe(id, deadline(), { ...batch(), imageBytes: image.length })).content;
   assert.deepEqual(pictures(first), [{ type: "image", mimeType: "image/png", data: png }]);
   const report = text(first);
   assert.match(report, /preview.*report/);
   assert.match(report, /Batch image budget reached/);
-  assert.match(report, new RegExp(`return execution\\(${id}\\)`));
+  assert.match(report, new RegExp(`return execution\\(${id}\\)\\.observe\\(\\)`));
   assert.ok(Buffer.byteLength(report) <= textBudget);
   assert.ok(!report.includes(png) && !report.includes(gif));
-  const resume = yield* host.evaluate({ code: `return execution(${id})` });
+  const resume = yield* host.evaluate({ code: `return execution(${id}).observe()` });
   const second = (yield* observe(resume, deadline(), batch())).content;
   assert.deepEqual(pictures(second), [{ type: "image", mimeType: "image/gif", data: gif }]);
   assert.doesNotMatch(text(second), /preview|report/);
@@ -167,7 +209,7 @@ const scenario = Effect.gen(function* () {
     id: parent,
     status: "running",
     chunk: "waiting for body",
-    continueWith: `return execution(${parent})`,
+    continueWith: `return execution(${parent}).observe()`,
   });
   assert.doesNotMatch(tiny, /children|mcpReplies/);
   const update = text((yield* view(parent, 0, batch())).content);
@@ -189,7 +231,7 @@ const scenario = Effect.gen(function* () {
     if (reply.value !== 4) throw Error("wrong reply")
     const child=execution(children[0].id)
     await child.stdin.end(new Uint8Array(input.image))
-    return await lookup("report")
+    return (await lookup("report")).observe()
   `,
   });
   const reportResult = (yield* view(finish, deadline(), batch())).content;

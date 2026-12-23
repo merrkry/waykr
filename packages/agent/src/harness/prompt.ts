@@ -22,7 +22,7 @@ export function execDescription({ raw, reservedSlotTimeoutMs, mcp, images }: Opt
   return [
     format,
     "Each exec runs an async function body in a fresh QuickJS context without Node.js or timers. Use Bash, Python and JavaScript in any combination. Start independent work together.",
-    "Return useful intermediate results for follow-ups.",
+    "Return useful results for follow-ups, including from child scripts. text() prints progress only.",
     "Jobs have independent IDs and survive across calls. Pending promises stop when their script returns.",
     ...(!images ? ["This model accepts text only. Describe images in text for this turn."] : []),
     `waitMs (0 to ${maxWaitMs}, default 1000) limits observation. Resume with continueWith. If all slots are busy, ${reserve} to find and cancel jobs. This slot has the same API and a ${reservedSlotTimeoutMs} ms runtime limit. Children queue for normal slots. Timeout cancels queued launches and leaves started jobs running.`,

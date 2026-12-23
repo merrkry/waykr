@@ -2,7 +2,8 @@ import { Cause, Clock, Data, Deferred, Effect, Exit, Iterable, Scope, Schema } f
 import type { Fiber } from "effect";
 import { makeAttachments, AttachmentExpired } from "./attachments.js";
 import type { Part } from "./attachments.js";
-import type { RetainedSource } from "./source.js";
+import { makePublications, PublicationExpired } from "./publications.js";
+import type { PublicationRef, RetainedSource } from "./source.js";
 import { makeResources } from "../resources.js";
 import { CapacityExceeded, ReservedSlotBusy, makeAdmission } from "./admission.js";
 import type { CapacityPressure, Slot } from "./admission.js";
@@ -11,8 +12,8 @@ import type { Output, ReadOptions, Position } from "./consumer.js";
 import { asInputError, invalid, Label } from "../input.js";
 import { makeHistory } from "./history.js";
 import type { History } from "./history.js";
-import { storeResult } from "./result.js";
-import type { InvalidResult, Payload, ResultTooLarge, StoredResult } from "./result.js";
+import { storeResult, ResultTooLarge } from "./result.js";
+import type { InvalidResult, Payload, StoredResult } from "./result.js";
 
 export class UnknownExecution extends Data.TaggedError("UnknownExecution")<{ id: number }> {}
 export class ExecutionExpired extends Data.TaggedError("ExecutionExpired")<{ id: number }> {}
@@ -88,6 +89,7 @@ interface Entry<B extends Execution> {
   execution: B;
   channels: Array<History>;
   attachments?: ReturnType<typeof makeAttachments>;
+  publications?: ReturnType<typeof makePublications>;
   state: State;
 }
 
@@ -162,6 +164,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       }
       entry.runningChildren?.clear();
       entry.attachments?.dispose();
+      entry.publications?.dispose();
       dropResult(id);
       completed.delete(id);
       if (entry.identity.label !== undefined) {
@@ -391,6 +394,46 @@ export const makeSupervisor = <B extends Execution = Execution>(
       resultAvailable: results.has(entry.identity.id),
     });
 
+    const publish = Effect.fnUntraced(function* (
+      id: number,
+      data: Uint8Array,
+      format: "json" | "bytes",
+      label?: string,
+    ) {
+      const entry = yield* lookup(id);
+      if (entry.state.status !== "running") {
+        return yield* invalid("Cannot publish after completion");
+      }
+      if (data.length > limits.maxResultBytes) {
+        return yield* new ResultTooLarge({ limit: limits.maxResultBytes });
+      }
+      const publications = (entry.publications ??= makePublications(id, open));
+      return yield* Effect.try({
+        try: () => publications.publish(data, format, label),
+        catch: asInputError,
+      });
+    });
+
+    const publication = Effect.fnUntraced(function* (ref: PublicationRef) {
+      const entry = yield* lookup(ref.id);
+      const value = entry.publications?.get(ref.publication);
+      if (!value) {
+        return yield* new PublicationExpired({ id: ref.id, publication: ref.publication });
+      }
+      return { ref: value.ref, read: value.read };
+    });
+
+    const lookupPublication = Effect.fnUntraced(function* (id: number, label: string) {
+      const entry = yield* lookup(id);
+      const ref = entry.publications?.lookup(label);
+      if (!ref) {
+        return yield* invalid(
+          `No retained publication named ${JSON.stringify(label)} on execution ${id}`,
+        );
+      }
+      return ref;
+    });
+
     function references(id: number, limit: number) {
       const entry = entries.get(id);
       const children = Array.from(Iterable.take(entry?.runningChildren ?? [], limit), (child) => ({
@@ -398,9 +441,12 @@ export const makeSupervisor = <B extends Execution = Execution>(
         ...outputKind(child.execution),
       }));
       const mcpReplies = entry?.attachments?.replies(limit) ?? [];
+      const publications = entry?.publications?.list(limit) ?? [];
       return {
         ...(children.length && { children }),
         ...(mcpReplies.length && { mcpReplies }),
+        ...(publications.length && { publications }),
+        ...((entry?.publications?.size() ?? 0) > limit && { morePublications: true }),
         ...((entry?.runningChildren?.size ?? 0) > limit && { moreChildren: true }),
         ...((entry?.attachments?.size() ?? 0) > limit && { moreMcpReplies: true }),
       };
@@ -449,7 +495,7 @@ export const makeSupervisor = <B extends Execution = Execution>(
       parts: Iterable<Part>,
     ) {
       const entry = yield* lookup(id);
-      const attachments = (entry.attachments ??= makeAttachments(id, open, limits.historyBytes));
+      const attachments = (entry.attachments ??= makeAttachments(id, open));
       return yield* Effect.try({
         try: () => attachments.retain(reply, parts),
         catch: asInputError,
@@ -465,11 +511,15 @@ export const makeSupervisor = <B extends Execution = Execution>(
       return group;
     });
 
-    const readAttachment = Effect.fnUntraced(function* (
+    const readRetained = Effect.fnUntraced(function* (
       ref: RetainedSource,
       offset: number,
       limit: number,
     ) {
+      if (ref.type === "publication") {
+        const stored = yield* publication(ref);
+        return yield* Effect.try({ try: () => stored.read(offset, limit), catch: asInputError });
+      }
       const group = yield* attachments(ref.id, ref.attachment);
       return yield* Effect.try({
         try: () => group.read(ref, offset, limit),
@@ -590,10 +640,15 @@ export const makeSupervisor = <B extends Execution = Execution>(
       },
       observe,
       references,
+      publish,
+      publication,
+      lookupPublication,
+      publications: (id: number, after: number) =>
+        Effect.map(lookup(id), (entry) => entry.publications?.list(128, after) ?? []),
       status: (id: number) => Effect.map(lookup(id), summary),
       content,
       retain,
-      readAttachment,
+      readRetained,
       storedResult,
       result: (id: number, caller?: number) =>
         Effect.map(storedResult(id, caller), (stored) => stored.read()),

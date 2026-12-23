@@ -18,6 +18,7 @@ for (const scenario of [
   "records",
   "values",
   "presentation",
+  "publications",
   "python",
   "reserved-slot",
   "mcp",

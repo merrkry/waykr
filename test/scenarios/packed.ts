@@ -14,7 +14,7 @@ await using session = await host.createSession({
       requests.push(String(init?.body));
       return response(
         requests.length === 1
-          ? 'return (await history.query("SELECT 17 * 23 AS result"))[0].result'
+          ? '// @exec: {"waitMs":5000}\nreturn (await history.query("SELECT 17 * 23 AS result"))[0].result'
           : undefined,
       );
     },

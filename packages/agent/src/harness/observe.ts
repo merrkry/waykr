@@ -5,7 +5,14 @@ import type { StoredResult } from "../execution/result.js";
 import { asInputError } from "../input.js";
 import { maxImageBytes, renderImage } from "../image.js";
 import type { Runtime } from "../runtime.js";
-import { continuationBytes, modelOutput, prefix, size, textBudget } from "./presentation.js";
+import {
+  continuationBytes,
+  continueWith,
+  modelOutput,
+  prefix,
+  size,
+  textBudget,
+} from "./presentation.js";
 import type { Batch, ModelOutput } from "./presentation.js";
 
 const referenceLimit = 4;
@@ -92,7 +99,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
           id,
           image: i,
           deferred: reason,
-          continueWith: `return execution(${id})`,
+          continueWith: continueWith(id),
         });
       if (output.remaining() < continuationBytes) {
         defer("Batch output limit reached");
@@ -177,7 +184,7 @@ export function makeObserver(runtime: Runtime, imagesSupported: boolean) {
         }
       }
 
-      const resume = `return execution(${id})`;
+      const resume = continueWith(id);
       let pageBytes = textBudget;
       let finished = false;
       for (;;) {
