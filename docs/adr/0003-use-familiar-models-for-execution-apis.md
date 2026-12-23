@@ -37,7 +37,7 @@ Make the properties of a resource and the effects of an operation apparent from 
 
 Model a reader like an iterator. The execution handle identifies the computation. Each reader holds its own position in the retained output. Starting an execution or passing its handle consumes no output.
 
-A program can read a complete value in one operation or return an execution handle to show output to the model. It only needs to keep a reader when processing output incrementally.
+A program can read a complete value in one operation or ask the harness to show output to the model. It only needs to keep a reader when processing output incrementally.
 
 The harness follows the same rule. It keeps a reader across turns for each execution it observes and advances that reader only past output delivered to the model. If the harness has shown 20 lines of a build log, it resumes at line 21 even if a program has since scanned the entire log.
 

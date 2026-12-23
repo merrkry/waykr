@@ -19,7 +19,9 @@ const faux = fauxProvider();
 const models = createModels();
 models.setProvider(faux.provider);
 const options = { model: faux.getModel() };
-const edit = fauxToolCall("exec", { code: 'return bash("echo hello >> answer")' });
+const edit = fauxToolCall("exec", {
+  code: 'return (await bash("echo hello >> answer")).observe()',
+});
 
 async function collect(history: AsyncIterable<TranscriptEvent>) {
   const events: Array<TranscriptEvent> = [];

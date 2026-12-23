@@ -53,7 +53,7 @@ export class ResultTooLarge extends Data.TaggedError("ResultTooLarge")<{ limit: 
 export class InvalidResult extends Data.TaggedError("InvalidResult") {}
 
 // Observation can take a bounded prefix or one image without materializing
-// a multi-megabyte value. Only read() reconstructs the whole publication.
+// a multi-megabyte value. Only read() reconstructs the whole result.
 export type ResultView =
   | { type: "execution"; value: number }
   | { type: "bytes"; byteLength: number }

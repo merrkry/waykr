@@ -57,7 +57,7 @@ const makeHost = Effect.fnUntraced(function* (
     const execution = yield* supervisor.execution(ref.id);
     if (execution.kind !== "process") {
       return yield* invalid(
-        `QuickJS execution ${ref.id} has no ${ref.stream}. Use execution(${ref.id}).result() for its return value or return execution(${ref.id}) to see output and status.`,
+        `QuickJS execution ${ref.id} has no ${ref.stream}. Use execution(${ref.id}).result() for its return value or return execution(${ref.id}).observe() to see output and status.`,
       );
     }
     const primary = execution.output;
@@ -106,17 +106,17 @@ const makeHost = Effect.fnUntraced(function* (
         }),
       );
     }
-    if (ref.type === "reply" || ref.type === "attachment") {
+    if (ref.type === "reply" || ref.type === "attachment" || ref.type === "publication") {
       // Check the reference before launch. A queued process may start after
       // eviction, so fetch even the first bytes only when stdin pulls them.
-      yield* supervisor.readAttachment(ref, 0, 0);
+      yield* supervisor.readRetained(ref, 0, 0);
       return Stream.unfold(0, (offset) =>
         Effect.gen(function* () {
           if (offset < 0) {
             return undefined;
           }
           const page = yield* supervisor
-            .readAttachment(ref, offset, 65_536)
+            .readRetained(ref, offset, 65_536)
             .pipe(Effect.mapError(asInputError));
           return [page.data, page.eof ? -1 : page.next] as const;
         }),

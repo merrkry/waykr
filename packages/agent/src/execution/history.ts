@@ -263,7 +263,29 @@ export function makeHistory(capacity = 64 * 1024 * 1024, shared?: Resources["his
     return { append, appendRecord, end, info, readPage, read, waitFor, stream, dispose };
   }
 
-  return Object.assign(open, { reserve, allocatedBytes: () => allocated });
+  // Bound record count even for empty replies and publications.
+  function reserveRecord(size: number, remove: () => void) {
+    return reserve(Math.max(Math.min(capacity, 1024), size), remove);
+  }
+  return Object.assign(open, { reserveRecord, allocatedBytes: () => allocated });
 }
 
 export type History = ReturnType<ReturnType<typeof makeHistory>>;
+
+// Keep the allocation private. A reader can mutate its own copy independently.
+export function fixedBytes(input: Uint8Array) {
+  const data = new Uint8Array(input);
+  return (offset: number, limit: number) => {
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > data.length ||
+      !Number.isSafeInteger(limit) ||
+      limit < 0
+    ) {
+      throw invalid("Invalid byte range");
+    }
+    const next = Math.min(offset + limit, data.length);
+    return { data: data.slice(offset, next), next, eof: next === data.length };
+  };
+}

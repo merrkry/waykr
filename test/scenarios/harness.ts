@@ -107,7 +107,7 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
   const { messages } = yield* Effect.promise(() => received.promise);
   const [a, b] = blocks(messages);
   assert.equal(a.status, "running");
-  assert.equal(a.continueWith, `return execution(${a.id})`);
+  assert.equal(a.continueWith, `return execution(${a.id}).observe()`);
   assert.equal(a.chunk, "joining");
   assert.equal(b.status, "running");
   assert.deepEqual(
@@ -354,11 +354,21 @@ const scenario = Effect.gen(function* () {
     code: `
       for (let i = 0; i < 12; i++) notify("idle message " + i)
       notify("long " + "x".repeat(5000))
-      notify("escaped " + "\\u0000".repeat(6000))
+      const ref = await publish({marker:"hidden"}, "matches")
+      notify(JSON.stringify(await publish([1, 2], "counts")))
+      notify("escaped " + JSON.stringify(ref) + "\\u0000".repeat(6000))
       notify("after overflow")
     `,
   });
   yield* h.runtime.result(note);
+  const reader = yield* h.runtime.evaluate({
+    input: note,
+    code: 'return (await execution(input).publication("matches")).value()',
+  });
+  assert.deepEqual(yield* h.runtime.result(reader), {
+    status: "succeeded",
+    value: json({ marker: "hidden" }),
+  });
   assert.equal(faux.state.callCount, 0);
   faux.setResponses([capture, capture]);
   yield* prompt("next");
@@ -368,7 +378,8 @@ const scenario = Effect.gen(function* () {
   assert.ok(typeof notices === "string");
   assert.match(notices, /idle message 11/);
   assert.match(notices, /long x{5000}/);
-  assert.doesNotMatch(notices, /escaped /);
+  assert.match(notices, /counts/);
+  assert.doesNotMatch(notices, /escaped |matches|hidden/);
   assert.match(notices, /after overflow/);
   assert.match(notices, /"dropped":1/);
   assert.doesNotMatch(JSON.stringify(requests[1]), /idle message/);
@@ -394,7 +405,7 @@ const scenario = Effect.gen(function* () {
   faux.setResponses([
     calls(
       exec(
-        'const job=await bash("printf abc; exit 7"); await job.content.reader().read();return job',
+        'const job=await bash("printf abc; exit 7"); await job.content.reader().read();return job.observe()',
       ),
     ),
     capture,
@@ -405,7 +416,7 @@ const scenario = Effect.gen(function* () {
   assert.equal(ref.result.executionId, target.id);
   assert.equal(target.chunk, "abc");
   assert.deepEqual(exit.result.value, { exitCode: 7 });
-  faux.setResponses([calls(exec(`return execution(${target.id})`)), capture]);
+  faux.setResponses([calls(exec(`return execution(${target.id}).observe()`)), capture]);
   yield* prompt("resume");
   const repeated = blocks(requests.at(-1)!).at(-2);
   assert.equal(repeated.id, target.id);
@@ -414,7 +425,9 @@ const scenario = Effect.gen(function* () {
 
   // The outer deadline covers the initial script and the process it returns.
   faux.setResponses([
-    calls(exec('return bash("printf ready; cat", {stdin:{type:"interactive"}})', 500)),
+    calls(
+      exec('return (await bash("printf ready; cat", {stdin:{type:"interactive"}})).observe()', 500),
+    ),
     capture,
   ]);
   yield* prompt("start interactive process");
@@ -422,7 +435,7 @@ const scenario = Effect.gen(function* () {
   assert.equal(ready.kind, "process");
   assert.equal(ready.status, "running");
   assert.equal(ready.chunk, "ready");
-  assert.equal(ready.continueWith, `return execution(${ready.id})`);
+  assert.equal(ready.continueWith, `return execution(${ready.id}).observe()`);
   faux.setResponses([calls(exec(ready.continueWith, 0)), capture]);
   yield* prompt("poll without waiting");
   const polling = blocks(requests.at(-1)!.slice(-1));
@@ -444,7 +457,7 @@ const scenario = Effect.gen(function* () {
     await p.result()
     const page = await p.content.reader().read()
     if (page.parts[0].text !== "readydone") throw Error("missing script output")
-    return p
+    return p.observe()
   `),
     ),
     capture,
@@ -550,14 +563,14 @@ const scenario = Effect.gen(function* () {
   for (let i = 0; i < 18; i++) {
     const id = yield* h.runtime.evaluate({ code });
     yield* h.runtime.result(id);
-    code = `return execution(${id})`;
+    code = `return execution(${id}).observe()`;
   }
   faux.setResponses([calls(exec(code)), capture]);
-  yield* prompt("follow handles");
+  yield* prompt("follow explicit observations");
   assert.equal(blocks(requests.at(-1)!.slice(-1)).at(-1).result.value, 42);
 
   faux.setResponses([
-    calls(exec("const me=(await list()).at(-1); return execution(me.id)")),
+    calls(exec("const me=(await list()).at(-1); return execution(me.id).observe()")),
     capture,
   ]);
   yield* prompt("cycle");

@@ -2,9 +2,9 @@ import { Data, Iterable } from "effect";
 import type { Schema } from "effect";
 import type { Output } from "./consumer.js";
 import { invalid } from "../input.js";
-import { fixedOutput } from "./history.js";
+import { fixedBytes, fixedOutput } from "./history.js";
 import type { makeHistory } from "./history.js";
-import type { RetainedSource } from "./source.js";
+import type { McpSource } from "./source.js";
 
 export class AttachmentExpired extends Data.TaggedError("AttachmentExpired")<{
   id: number;
@@ -21,17 +21,13 @@ export type Part =
 
 // A completed reply, its ordered view and the bytes referenced by that view
 // expire together. Copy producer bytes once and return private slices to readers.
-export function makeAttachments(
-  id: number,
-  history: ReturnType<typeof makeHistory>,
-  capacity: number,
-) {
+export function makeAttachments(id: number, history: ReturnType<typeof makeHistory>) {
   const groups = new Map<
     number,
     {
       output: Output;
       read: (
-        ref: RetainedSource,
+        ref: McpSource,
         offset: number,
         limit: number,
       ) => { data: Uint8Array; next: number; eof: boolean };
@@ -42,7 +38,7 @@ export function makeAttachments(
 
   function retain(data: Uint8Array, content: Iterable<Part>) {
     const attachment = next++;
-    const parts: Array<Uint8Array> = [];
+    const parts: Array<ReturnType<typeof fixedBytes>> = [];
     let size = data.byteLength;
     const blocks: Array<string | Schema.JsonObject> = [];
     for (const block of content) {
@@ -51,7 +47,7 @@ export function makeAttachments(
       } else if (block.data) {
         const source = { type: "attachment", id, attachment, part: parts.length };
         size += block.data.byteLength;
-        parts.push(new Uint8Array(block.data));
+        parts.push(fixedBytes(block.data));
         blocks.push({ ...block.reference, source });
       } else {
         blocks.push(block.reference);
@@ -59,25 +55,15 @@ export function makeAttachments(
     }
     const output = fixedOutput(blocks);
     size += output.info().bytes;
-    const reply = new Uint8Array(data);
-    function read(ref: RetainedSource, offset: number, limit: number) {
-      const data = ref.type === "reply" ? reply : parts[ref.part];
-      if (
-        !data ||
-        !Number.isSafeInteger(offset) ||
-        offset < 0 ||
-        offset > data.length ||
-        !Number.isSafeInteger(limit) ||
-        limit < 0
-      ) {
-        throw invalid("Invalid attachment or byte range");
+    const reply = fixedBytes(data);
+    function read(ref: McpSource, offset: number, limit: number) {
+      const page = ref.type === "reply" ? reply : parts[ref.part];
+      if (!page) {
+        throw invalid("Invalid attachment");
       }
-      const next = Math.min(offset + limit, data.length);
-      return { data: data.slice(offset, next), next, eof: next === data.length };
+      return page(offset, limit);
     }
-    // Bound the number of records even when each reply has little or no data.
-    const charge = Math.max(Math.min(capacity, 1024), size);
-    const dispose = history.reserve(charge, () => groups.delete(attachment));
+    const dispose = history.reserveRecord(size, () => groups.delete(attachment));
     groups.set(attachment, { output, read, dispose });
     return attachment;
   }

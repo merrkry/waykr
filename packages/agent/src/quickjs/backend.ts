@@ -24,7 +24,7 @@ export class WithBytes {
   ) {}
 }
 
-// Only a stored execution result can be looked up again after backpressure.
+// Retained results and publications can be looked up again after backpressure.
 // Other bindings may have side effects or return mutable buffers.
 export class ResultRead {
   constructor(
@@ -72,7 +72,7 @@ const invoke = Effect.fnUntraced(function* (
     return { id, error: Cause.pretty(exit.cause) };
   }
   const details: Record<string, number> = {};
-  for (const key of ["id", "offset", "start", "limit", "attachment"] as const) {
+  for (const key of ["id", "offset", "start", "limit", "attachment", "publication"] as const) {
     const value: unknown = Object.getOwnPropertyDescriptor(error, key)?.value;
     if (typeof value === "number") {
       details[key] = value;

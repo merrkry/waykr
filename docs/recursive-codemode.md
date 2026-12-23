@@ -39,7 +39,7 @@ An **execution** is a computation with a stable identity within the [agent's sup
 
 Each child records the ID of the execution that started it. A script can find the direct children of execution 42 with `(await list()).filter(job => job.parentId === 42)`. Reading a result or passing a handle to another script leaves that relationship intact. A child keeps its creator's ID even after the creator's record expires.
 
-When space permits, the harness shows a sample of running children and references to retained MCP replies alongside a script's output. A later script can act on a process or read a reply even if the first script has yet to return.
+When space permits, the harness shows a sample of running children and references to published values and retained MCP replies alongside a script's output.
 
 **Control an execution** through the operations its backend supports. The harness can supply input, route output to another execution or request cancellation.
 

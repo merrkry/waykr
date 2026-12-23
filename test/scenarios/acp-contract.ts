@@ -195,7 +195,7 @@ async function tools(peer: Awaited<ReturnType<typeof connect>>) {
   const parse: (s: string) => { id: number; status: string; continueWith: string } = JSON.parse;
   const running = parse(answer());
   assert.equal(running.status, "running");
-  assert.equal(running.continueWith, "return execution(" + running.id + ")");
+  assert.equal(running.continueWith, "return execution(" + running.id + ").observe()");
   const calls = live.filter(SessionUpdate.isToolCallUpdate).filter((c) => c.name === "exec");
   const script = calls.at(-1)!;
   assert.equal(script.status, "in_progress");

@@ -46,25 +46,25 @@ it.effect("retains a reply with its parts until history pressure or owner releas
     const reply = { type: "reply" as const, id, attachment };
     data.fill(0);
     payload.fill(0);
-    const first = yield* supervisor.readAttachment(source, 0, 2);
+    const first = yield* supervisor.readRetained(source, 0, 2);
     expect(first).toEqual({ data: Uint8Array.of(1, 2), next: 2, eof: false });
     first.data.fill(0);
-    expect((yield* supervisor.readAttachment(source, 0, 3)).data).toEqual(Uint8Array.of(1, 2, 3));
-    expect((yield* supervisor.readAttachment(reply, 0, 3)).data).toEqual(Uint8Array.of(65, 66));
+    expect((yield* supervisor.readRetained(source, 0, 3)).data).toEqual(Uint8Array.of(1, 2, 3));
+    expect((yield* supervisor.readRetained(reply, 0, 3)).data).toEqual(Uint8Array.of(65, 66));
     const used = (yield* supervisor.usage()).historyBytes;
     expect(used).toBeGreaterThanOrEqual(5);
 
     // Reject an oversized allocation before discarding any retained data.
     yield* Effect.flip(supervisor.retain(id, new Uint8Array(1025), []));
     expect((yield* supervisor.usage()).historyBytes).toBe(used);
-    expect((yield* supervisor.readAttachment(source, 2, 2)).data).toEqual(Uint8Array.of(3));
+    expect((yield* supervisor.readRetained(source, 2, 2)).data).toEqual(Uint8Array.of(3));
 
     const replacement = yield* supervisor.retain(id, Uint8Array.of(67), [
       { type: "text", text: "new" },
     ]);
     expect(replacement).not.toBe(attachment);
     for (const ref of [source, reply]) {
-      expect(yield* Effect.flip(supervisor.readAttachment(ref, 0, 3))).toEqual(
+      expect(yield* Effect.flip(supervisor.readRetained(ref, 0, 3))).toEqual(
         new AttachmentExpired({ id, attachment }),
       );
     }

@@ -30,6 +30,59 @@ assert.ok(stats.reactions[0]);
 assert.equal(stats.repeatedCalls, 0);
 const missing = result.evidence.events.filter((e) => e.name !== "update:0");
 assert.ok(!grade(task, { ...result.evidence, events: missing }).pass);
+
+const artifacts = open.releaseArtifacts(3);
+assert.ok(artifacts.tools.batch);
+const batch: Task = {
+  ...artifacts,
+  suite: "controlled",
+  tools: {
+    ...artifacts.tools,
+    issues: { ...artifacts.tools.issues, delayMs: 0 },
+    batch: { ...artifacts.tools.batch, delayMs: 700 },
+  },
+};
+const published = await play(
+  batch,
+  script(`
+    const {issues} = (await (await mcp.tracker.listOpen({repo:"atlas"})).json()).structuredContent
+    const numbers = [...new Set([...(await file("commits.txt").text()).matchAll(/#([0-9]+)/g)].map(m=>Number(m[1])))]
+    const matches = numbers.flatMap(n=>issues.filter(i=>i.number===n).map(({number,owner})=>({number,owner})))
+    await publish(matches,"matches")
+    const batch = await mcp.artifacts.process({numbers:matches.map(m=>m.number).join(",")})
+    return (await batch.json()).structuredContent.ticket
+  `),
+  script(`
+    const matches = await (await execution(1).publication("matches")).value()
+    const {verified} = (await (await mcp.ci.verifiedFixes({repo:"atlas"})).json()).structuredContent
+    return matches.filter(m=>!verified.includes(m.number)).map(m=>m.number)
+  `),
+  reply("[1015,1022,1007,1011]"),
+  script(`
+    const matches = await (await execution(1).publication("matches")).value()
+    const result = {}, kept = await execution(2).result()
+    for (const {number,owner} of matches) if (kept.includes(number)) (result[owner]??=[]).push(number)
+    return result
+  `),
+  reply('{"platform":[1015],"client":[1022,1007],"storage":[1011]}'),
+  script("return execution(1).result()"),
+  reply('"batch-42"'),
+);
+assert.ok(published.pass, JSON.stringify(published.evidence));
+const output = published.trace.filter((e) => e.role === "output").flatMap((e) => e.value);
+assert.doesNotMatch(JSON.stringify(output), /release details/);
+const results = output.flatMap((block) => {
+  assert.equal(typeof block, "string");
+  const item: unknown = JSON.parse(String(block));
+  assert.ok(item && typeof item === "object");
+  return "result" in item ? [item.result] : [];
+});
+assert.deepEqual(
+  results,
+  batch.turns.map((turn) => ({ value: turn.answer })),
+);
+assert.equal(summarize(batch, published).repeatedCalls, 0);
+
 const regression = open.buildRegression(3);
 const compare: Task = { ...regression, suite: "controlled" };
 const runs = await play(
