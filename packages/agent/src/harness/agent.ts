@@ -26,7 +26,7 @@ import { execDescription, systemPrompt } from "./prompt.js";
 import { makeGenerate } from "./provider.js";
 import type { Provider } from "../providers.js";
 import { makeTools } from "./tools.js";
-import { makeRunControl, persist } from "./run.js";
+import { emptyUsage, makeRunControl, persist } from "./run.js";
 import type { Run } from "./run.js";
 
 export interface AgentConfig extends Provider {
@@ -208,14 +208,22 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
             ? { phase: "append", noticeTokens }
             : { phase: "post_compaction", sharedTokens: shared, noticeTokens },
         );
-      const { reply, streamed } = await request(base, 1, sharedTokens);
-      if (!streamed && !reply.content.length && isContextOverflow(reply, model.contextWindow)) {
+      const first = await request(base, 1, sharedTokens);
+      let { reply } = first;
+      if (
+        !first.streamed &&
+        !reply.content.length &&
+        isContextOverflow(reply, model.contextWindow)
+      ) {
         const retry = await replace(content);
         if (retry !== undefined) {
-          return (await request(messages(), 2, retry)).reply;
+          reply = (await request(messages(), 2, retry)).reply;
         }
       }
-      return reply;
+      // Pi uses the last reply's usage to size the next prompt. A one-shot
+      // notice is absent from that prefix. Keep the billed usage on the
+      // request, but let Pi estimate the retained messages as on resume.
+      return content ? { ...reply, usage: emptyUsage() } : reply;
     }
     for (;;) {
       if (signal.aborted) {

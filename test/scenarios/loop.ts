@@ -7,6 +7,7 @@ import {
   fauxToolCall,
   getCurrentTools,
 } from "@earendil-works/pi-ai";
+import type { Message } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { Effect } from "effect";
 import { runScenario, testHarness } from "./setup.js";
@@ -96,6 +97,29 @@ const combined = Effect.gen(function* () {
   assert.ok(room > 1);
 });
 
+const transient = Effect.gen(function* () {
+  const h = yield* testHarness(options);
+  const job = yield* h.runtime.evaluate({ code: 'notify("n".repeat(15400))' });
+  yield* h.runtime.result(job);
+  const sent: Array<Array<Message>> = [];
+  faux.setResponses(
+    Array.from({ length: 3 }, () => ({ messages }) => {
+      sent.push(messages);
+      return reply("ok");
+    }),
+  );
+  const first = yield* Effect.promise(() => h.run("x".repeat(14_500)));
+  assert.equal(first.reason, "completed");
+  assert.ok(first.usage.input > 9000);
+  assert.match(JSON.stringify(sent[0]!.at(-1)), /n{15400}/);
+  const second = yield* Effect.promise(() => h.run("continue"));
+  assert.equal(second.reason, "completed");
+  assert.equal(second.compactions, 0);
+  assert.deepEqual(sent[1]!.slice(0, 2), sent[0]!.slice(0, 2));
+  assert.doesNotMatch(JSON.stringify(sent[1]), /Execution notices/);
+  assert.equal(h.cacheStats().recent[0]?.promptTokens, first.usage.input);
+});
+
 const stalled = Effect.gen(function* () {
   const started = Promise.withResolvers<void>();
   const { h, run } = yield* Effect.scoped(
@@ -127,6 +151,7 @@ await runScenario(
   Effect.gen(function* () {
     yield* stalled;
     yield* combined;
+    yield* transient;
     yield* longRun;
   }),
 );

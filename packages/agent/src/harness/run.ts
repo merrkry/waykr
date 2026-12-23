@@ -31,6 +31,17 @@ export function persist<A, E>(write: Effect.Effect<A, E>) {
   return Effect.runPromise(Effect.mapError(write, (cause) => new StorageError({ cause })));
 }
 
+export function emptyUsage(): Usage {
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
 function addUsage(total: Usage, usage: Usage) {
   for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
     total[key] += usage[key];
@@ -67,14 +78,7 @@ function trackRun(
     afterSequence: session.sequence,
     ...(timeoutMs !== undefined && { timeoutMs }),
   };
-  const usage: Usage = {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
+  const usage = emptyUsage();
   const steering: Array<UserMessage> = [];
   let steeringTokens = 0;
   let requests = 0;
