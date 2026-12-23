@@ -1,3 +1,4 @@
 node_modules/
 dist/
 /.cache/wpt/
+rust/quickjs-ext/target/

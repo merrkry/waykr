@@ -65,8 +65,8 @@
     },
     "url/urlsearchparams-constructor.any.js": {
       "sha256": "0bc48950e56b6ae61e1664ba4a63c13e9810e6ba193c3cbe6c23ef0a5751d825",
-      "count": 31,
-      "skipped": 1
+      "count": 32,
+      "skipped": 0
     },
     "url/urlsearchparams-delete.any.js": {
       "sha256": "946cf6e91d89a4d40ca848430ec8298e2de6fbbd3a9d1efd7b47425ce90a55c1",

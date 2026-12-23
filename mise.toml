@@ -2,14 +2,25 @@
 node = "24.23.0"
 bun = "1.4.5"
 pnpm = "12.28.0"
+rust = { version = "1.100.1", components = "rust-src" }
 "github:oxc-project/oxc" = { version = "0.83.0", version_prefix = "oxfmt_v", rename_exe = "oxfmt" }
 rumdl = "0.4.2"
 
 [tasks.fmt]
 description = "Format project files"
-run = "oxfmt --write ."
+run = ["oxfmt --write .", "cargo fmt --manifest-path rust/quickjs-ext/Cargo.toml"]
+
+[tasks."build:ext"]
+description = "Compile the Rust QuickJS WASM extension"
+run = """
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C relocation-model=pic -Z default-visibility=hidden -Z unstable-options -C panic=immediate-abort -C link-arg=--shared -C link-arg=--no-entry -C link-arg=--gc-sections -C link-arg=--strip-debug -C link-arg=--allow-undefined -C link-arg=--experimental-pic -C link-arg=--export=qjs_ext_waykr_web_init -C link-arg=--export=qjs_ext_waykr_web_versions" \
+  cargo build --manifest-path rust/quickjs-ext/Cargo.toml --release --target wasm32-unknown-unknown -Z build-std=core,alloc
+mkdir -p packages/agent/dist/quickjs
+cp rust/quickjs-ext/target/wasm32-unknown-unknown/release/waykr_quickjs_ext.wasm packages/agent/dist/quickjs/web.so
+"""
 
 [tasks."build:packages"]
+depends = ["build:ext"]
 description = "Compile workspace packages in dependency order"
 run = [
   "pnpm exec tsc -p packages/client",
@@ -22,6 +33,9 @@ depends = ["build:packages"]
 description = "Check formatting, Markdown, lint and types"
 run = [
   "oxfmt --check .",
+  "cargo fmt --manifest-path rust/quickjs-ext/Cargo.toml --check",
+  "cargo clippy --manifest-path rust/quickjs-ext/Cargo.toml --lib -- -D warnings",
+  "RUSTC_BOOTSTRAP=1 RUSTFLAGS=\"-C relocation-model=pic -Z default-visibility=hidden -Z unstable-options -C panic=immediate-abort\" cargo clippy --manifest-path rust/quickjs-ext/Cargo.toml --target wasm32-unknown-unknown -Z build-std=core,alloc --lib -- -D warnings",
   "rumdl check .",
   "pnpm exec oxlint --deny-warnings .",
   "pnpm exec tsc --noEmit",
@@ -36,13 +50,17 @@ run = "pnpm exec tsc -p tsconfig.build.json"
 description = "Verify and cache pinned Web Platform Tests in this checkout"
 run = "node test/fetch-wpt.ts"
 
+[tasks."test:ext"]
+description = "Run native Rust unit tests for the QuickJS extension"
+run = "cargo test --manifest-path rust/quickjs-ext/Cargo.toml --lib"
+
 [tasks.test]
 description = "Run unit tests and compiled scenarios under Node and Bun"
-depends = ["build", "fetch:wpt"]
+depends = ["build", "fetch:wpt", "test:ext"]
 run = "pnpm exec vitest run"
 
 [tasks."test:unit"]
-depends = ["build:packages"]
+depends = ["build:packages", "test:ext"]
 description = "Run deterministic tests without building runtime scenarios"
 run = "pnpm exec vitest run --dir packages"
 

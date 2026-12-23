@@ -6,25 +6,20 @@ import type { JSValueHandle, Snapshot } from "quickjs-wasi";
 import { vmMemoryLimit } from "./protocol.js";
 import { parseJson } from "../json.js";
 import { bootstrap } from "./prelude.js";
-import { urlBinding } from "./url.js";
 
 const maxPendingCalls = 64;
 const maxPendingArgBytes = 16 * 1024 * 1024;
 
-async function compile(specifier: string) {
-  const data = await readFile(new URL(import.meta.resolve(specifier)));
-  return WebAssembly.compile(data);
+async function compile(url: URL) {
+  return WebAssembly.compile(await readFile(url));
 }
 
 async function compileModules() {
-  const names = ["encoding", "headers", "structured-clone"];
-  const [wasm, extensions] = await Promise.all([
-    compile("quickjs-wasi/quickjs.wasm"),
-    Promise.all(
-      names.map(async (name) => ({ name, wasm: await compile(`quickjs-wasi/${name}.so`) })),
-    ),
+  const [wasm, web] = await Promise.all([
+    compile(new URL(import.meta.resolve("quickjs-wasi/quickjs.wasm"))),
+    compile(new URL("../../dist/quickjs/web.so", import.meta.url)),
   ]);
-  return { wasm, extensions };
+  return { wasm, extensions: [{ name: "waykr-web", wasm: web }] };
 }
 
 export type WasmModules = Awaited<ReturnType<typeof compileModules>>;
@@ -182,7 +177,7 @@ function makeBindings(
     used -= bytes;
   }
 
-  return { call, output, consume, pending, url: urlBinding(vm, undefinedHandle) };
+  return { call, output, consume, pending };
 }
 
 function encodeReply(vm: QuickJS, reply: Reply) {
@@ -323,17 +318,7 @@ function bootstrapGuest(
   using globals = vm.newString(JSON.stringify(names));
   using call = vm.newFunction("call", bindings.call);
   using output = vm.newFunction("output", bindings.output);
-  using url = vm.newFunction("url", bindings.url);
-  using handles = vm.callFunction(
-    bootstrapFn,
-    undefinedHandle,
-    code,
-    input,
-    globals,
-    call,
-    output,
-    url,
-  );
+  using handles = vm.callFunction(bootstrapFn, undefinedHandle, code, input, globals, call, output);
   return { main: handles.getProp("main"), settle: handles.getProp("settle") };
 }
 
@@ -375,7 +360,6 @@ export async function openVm(
     }
     vm.registerHostCallback("call", bindings.call);
     vm.registerHostCallback("output", bindings.output);
-    vm.registerHostCallback("url", bindings.url);
     const { tokens } = source.parked;
     const main = vm.importHandle(tokens.main);
     const settle = vm.importHandle(tokens.settle);
