@@ -1,10 +1,11 @@
-export function response(source?: string | Array<string>) {
+export function response(source?: string | Array<string>, namespace?: string) {
   const events: Array<object> = [];
   const calls = typeof source === "string" ? [source] : (source ?? []);
   for (const [index, input] of calls.entries()) {
     const item = {
       type: "custom_tool_call",
       name: "exec",
+      namespace,
       call_id: "call_" + index,
       id: "ctc_" + index,
     };

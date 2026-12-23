@@ -3,9 +3,9 @@
 import { DatabaseSync, constants } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { Schema } from "effect";
-import { request } from "./history.js";
+import { history, request } from "./history.js";
 
-const tables = new Set(["sessions", "events", "json_each", "json_tree"]);
+const tables = new Set([...Object.keys(history), "json_each", "json_tree"]);
 const allowed = new Set<number>([
   constants.SQLITE_SELECT,
   constants.SQLITE_RECURSIVE,

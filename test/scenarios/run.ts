@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import {
@@ -201,6 +202,36 @@ async function scored(cwd: string) {
     result.usage.totalTokens,
   );
   assert.doesNotMatch(JSON.stringify(requests), /prompt is too long|Append hello|answer/);
+  {
+    using db = new DatabaseSync(join(cwd, "history.db"), { readOnly: true });
+    const rows = db
+      .prepare(`
+      SELECT r.session_id, r.reason, r.after_sequence, r.through_sequence, r.total_tokens AS total,
+        q.request_index, q.purpose, q.stop_reason, q.started_at, q.ended_at, q.total_tokens,
+        q.cache_read_tokens, q.total_cost, q.max_tokens
+      FROM runs r JOIN requests q ON q.run_id=r.id WHERE r.id=? ORDER BY q.request_index
+    `)
+      .all(result.runId);
+    assert.deepEqual(
+      rows.map((row) => ({ ...row })),
+      requests.map((q) => ({
+        session_id: result.sessionId,
+        reason: "completed",
+        after_sequence: 1,
+        through_sequence: 6,
+        total: result.usage.totalTokens,
+        request_index: q.index,
+        purpose: q.purpose,
+        stop_reason: q.stopReason,
+        started_at: q.startedAt,
+        ended_at: q.endedAt,
+        total_tokens: q.usage?.totalTokens ?? null,
+        cache_read_tokens: q.usage?.cacheRead ?? null,
+        total_cost: q.usage?.cost.total ?? null,
+        max_tokens: q.maxTokens ?? null,
+      })),
+    );
+  }
   await assert.rejects(host.resumeSession(result.sessionId, options), /already active/);
   faux.setResponses([reply(edit, { stopReason: "length" })]);
   let delivered = 0;
@@ -234,9 +265,12 @@ async function scored(cwd: string) {
   assert.equal((await replay.run("continue")).reason, "completed");
   assert.deepEqual(tail, ["try another edit", "continue"]);
   faux.setResponses([
-    reply(fauxToolCall("exec", { code: 'return history.query("SELECT record FROM requests")' }), {
-      stopReason: "toolUse",
-    }),
+    reply(
+      fauxToolCall("exec", { code: 'return history.query("SELECT total_tokens FROM requests")' }),
+      {
+        stopReason: "toolUse",
+      },
+    ),
     ({ messages }) => reply(JSON.stringify(messages.at(-1)?.content)),
   ]);
   const denied = await replay.run("inspect diagnostics");
@@ -301,6 +335,7 @@ async function interrupt() {
   const immediate = await agent.run("do not start", { timeoutMs: 0 });
   assert.equal(immediate.reason, "timeout");
   assert.equal(immediate.requests, 0);
+  assert.deepEqual(await agent.getRun(immediate.runId), immediate);
   const timeout = await agent.run("too slow", { timeoutMs: 100 });
   assert.equal(timeout.reason, "timeout");
   assert.equal((await agent.getRequests(timeout.runId))[0]?.stopReason, "aborted");
@@ -308,7 +343,9 @@ async function interrupt() {
   const offline = await agent.run("try");
   assert.equal(offline.reason, "provider_error");
   assert.match(offline.error, /offline/);
-  assert.equal((await agent.getRequests(offline.runId))[0]?.stopReason, "error");
+  const [failedRequest] = await agent.getRequests(offline.runId);
+  assert.equal(failedRequest?.stopReason, "error");
+  assert.ok(!("usage" in failedRequest));
   const cancelled = await agent.run("ignore", { signal: AbortSignal.abort() });
   assert.equal(cancelled.reason, "aborted");
   assert.equal(cancelled.requests, 0);

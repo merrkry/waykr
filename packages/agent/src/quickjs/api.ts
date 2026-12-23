@@ -278,12 +278,16 @@ If context does not match, read the current file before retrying.`,
     {
       names: members("history", "schema query"),
       requires: "history.query",
-      declarations: `// Read-only SQLite access to conversations across sessions in this store.
+      declarations: `// Read-only SQLite across sessions. schema() describes sessions, events and content blocks.
 declare const history: {
   schema(): Promise<{sessionId: string, sql: string}>
   query(sql: string, params?: (string | number | null)[]): Promise<Record<string, Json>[]>
 }`,
-      details: `Use one read-only SQLite statement with ? parameters. Results are limited to 1 MiB and 3 seconds. Use json_extract(message, '$.content') for message content. Execution notices have role 'notice'. Check list() for live executions before using an ID from history.`,
+      details: `Use one read-only SQLite statement with ? parameters. Results are limited to 1 MiB and 3 seconds. Use history.schema() for the current session ID, columns and block types.
+const {sessionId} = await history.schema()
+return history.query("SELECT sequence, role, text FROM events JOIN blocks USING (session_id, sequence) WHERE session_id=? AND text LIKE ? ORDER BY sequence, block_index", [sessionId, "%deploy%"])
+
+Execution notices have role 'notice'. Check list() for live executions before using an ID from history.`,
     },
     {
       names: ["api"],

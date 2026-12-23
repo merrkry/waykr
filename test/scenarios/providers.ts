@@ -19,12 +19,23 @@ function capture(overflowAt?: number) {
     const chunk = {
       choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
     };
-    const event =
+    const item = {
+      type: "message",
+      id: "msg_" + calls.length,
+      role: "assistant",
+      content: [{ type: "output_text", text: "ok" }],
+    };
+    const events =
       "messages" in body
-        ? chunk
-        : { type: "response.completed", response: { status: "completed" } };
+        ? [chunk]
+        : [
+            { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
+            { type: "response.output_item.done", output_index: 0, item },
+            { type: "response.completed", response: { status: "completed" } },
+          ];
     return new Response(
-      `data: ${JSON.stringify(event)}\n\n${"messages" in body ? "data: [DONE]\n\n" : ""}`,
+      events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") +
+        ("messages" in body ? "data: [DONE]\n\n" : ""),
       {
         headers: { "content-type": "text/event-stream" },
       },
@@ -172,7 +183,7 @@ for (const target of [
     }
     sent = true;
     if (responses) {
-      return response(`// @exec: {"label":"${label}","waitMs":3000}\n${plot}`);
+      return response(`// @exec: {"label":"${label}","waitMs":3000}\n${plot}`, "functions");
     }
     const call = {
       index: 0,
@@ -195,7 +206,7 @@ for (const target of [
   };
   await using session = await host.createSession({
     model: target,
-    inference: { ...mock.inference, fetch },
+    inference: { ...mock.inference, fetch, ...(responses && { reasoning: "medium" }) },
   });
   const outcome = await session.run("plot");
   assert.equal(outcome.reason, "completed", JSON.stringify(outcome));
@@ -203,6 +214,24 @@ for (const target of [
   const body = mock.calls[0]!.body;
   const requestText = JSON.stringify(body);
   assert.ok(requestText.includes("small plot"));
+  if (responses) {
+    assert.ok("input" in body && Array.isArray(body.input));
+    assert.match(requestText, /"type":"configuration_update"/);
+    assert.match(requestText, /"namespace":"functions"/);
+    await session.close();
+    await using restored = await host.resumeSession(outcome.sessionId, {
+      model: target,
+      inference: { ...mock.inference, reasoning: "high" },
+    });
+    assert.equal((await restored.run("continue")).reason, "completed");
+    const replay = mock.calls[1]!.body;
+    assert.ok("input" in replay && Array.isArray(replay.input));
+    assert.deepEqual(replay.input.slice(0, body.input.length), body.input);
+    assert.deepEqual(replay.input.at(-1), {
+      type: "configuration_update",
+      reasoning: { effort: "high" },
+    });
+  }
   const delivered = requestText.split(pixel).length - 1;
   if (target.id === "deepseek-v4-pro") {
     assert.equal(delivered, 0);

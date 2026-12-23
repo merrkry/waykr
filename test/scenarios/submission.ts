@@ -157,11 +157,17 @@ using db = new DatabaseSync(join(dataDir, "history.db"));
 db.exec(
   "CREATE TRIGGER reject_key BEFORE INSERT ON prompt_keys BEGIN SELECT raise(ABORT,'reject'); END",
 );
-await assert.rejects(restored.submit("rolled back", { idempotencyKey: "rollback" }), /history/);
+await assert.rejects(
+  restored.submit([{ type: "text", text: "rolled back", textSignature: "rollback signature" }], {
+    idempotencyKey: "rollback",
+  }),
+  /history/,
+);
 db.exec("DROP TRIGGER reject_key");
+assert.equal(db.prepare("SELECT 1 FROM blocks WHERE text = 'rolled back'").get() ?? null, null);
 assert.equal(
   db
-    .prepare("SELECT 1 FROM events WHERE json_extract(message,'$.content') = 'rolled back'")
+    .prepare("SELECT 1 FROM event_replay WHERE text_signatures LIKE '%rollback signature%'")
     .get() ?? null,
   null,
 );

@@ -138,18 +138,18 @@ const interrupt = Effect.fnUntraced(function* (by: "notification" | "user") {
     messages[0].toolsAdded?.map((t) => t.name),
     ["exec"],
   );
-  const history = yield* harness.store.query("select role, message from events order by sequence");
+  const history = yield* harness.store.query("select role, content from events order by sequence");
   assert.equal(history.length, 9);
   assert.deepEqual(
     history.slice(6).map((row) => row.role),
     ["assistant", "user", "assistant"],
   );
-  assert.match(String(history[6]?.message), /received/);
-  assert.match(String(history[8]?.message), /done/);
+  assert.match(String(history[6]?.content), /received/);
+  assert.match(String(history[8]?.content), /done/);
   assert.doesNotMatch(JSON.stringify(history), /thinking|test\\nplan|opaque signature/);
   assert.deepEqual(history[5], {
     role: by === "notification" ? "notice" : "user",
-    message: JSON.stringify({ ...messages[5], role: by === "notification" ? "notice" : "user" }),
+    content: JSON.stringify([{ type: "text", text: messages[5]?.content }]),
   });
   assert.deepEqual(yield* harness.runtime.result(b.id), { status: "succeeded", value: json(42) });
 
@@ -252,9 +252,9 @@ const replay = Effect.fnUntraced(function* () {
       restored = messages.slice();
       return calls(
         exec(`const {sessionId,sql}=await history.schema()
-        const previous=await history.query("SELECT DISTINCT session_id FROM events WHERE message LIKE ? ORDER BY session_id",["%count the characters%"])
+        const previous=await history.query("SELECT DISTINCT session_id FROM blocks WHERE text LIKE ? ORDER BY session_id",["%count the characters%"])
         const child=await spawn({runtime:"quickjs",code:"return history.query('select count(*) as n from sessions')"})
-        return {sessionId,previous,n:await child.result(),tables:sql.includes("events"),marker:await file("marker").text()}`),
+        return {sessionId,previous,n:await child.result(),tables:sql.includes("events") && sql.includes("block_index") && !/event_replay|runs|requests|prompt_keys/.test(sql),marker:await file("marker").text()}`),
       );
     },
     ({ messages }) => {

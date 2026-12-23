@@ -101,19 +101,16 @@ const scenario = Effect.gen(function* () {
   assert.equal(contentText(second[2]!.content), "next");
   assert.deepEqual(
     yield* store.query(
-      "SELECT sequence, json_extract(message,'$.throughSequence') AS cutoff FROM events WHERE role = 'compaction' ORDER BY sequence",
+      "SELECT sequence, through_sequence AS cutoff, text FROM events JOIN blocks USING (session_id, sequence) WHERE role = 'compaction' ORDER BY sequence",
     ),
     [
-      { sequence: 6, cutoff: 2 },
-      { sequence: 10, cutoff: 8 },
+      { sequence: 6, cutoff: 2, text: "Do not deploy [2]." },
+      { sequence: 10, cutoff: 8, text: "Reviewed both results. Do not deploy [2]." },
     ],
   );
-  assert.deepEqual(
-    yield* store.query(
-      "SELECT json_extract(message,'$.content') AS original FROM events WHERE sequence=2",
-    ),
-    [{ original: old }],
-  );
+  assert.deepEqual(yield* store.query("SELECT text AS original FROM blocks WHERE sequence=2"), [
+    { original: old },
+  ]);
 
   // Neither tool call, partial or full batch, summary nor notice ends the turn.
   for (const sequence of [3, 4, 5, 6, 7]) {

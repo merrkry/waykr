@@ -106,7 +106,11 @@ async function recover(point: string, saved: number) {
   const cutoff = 3 + saved + Number(point === "reply" || committed);
   await using host = await openLocalHost({ dataDir: cwd }, models);
   await using agent = await host.resumeSession(id, { model });
-  assert.equal((await agent.getRun(runId))?.reason, committed ? "completed" : "interrupted");
+  const stored = await agent.getRun(runId);
+  assert.ok(stored);
+  assert.equal(stored.reason, committed ? "completed" : "interrupted");
+  assert.equal("endedAt" in stored, committed);
+  assert.equal("usage" in stored, committed);
   assert.deepEqual(await agent.submit("retry", key), { runId, messageId });
   assert.equal(await agent.currentRunId(), undefined);
   assert.equal((await agent.getRequests(runId)).length, point === "reply" || committed ? 2 : 1);
@@ -194,7 +198,7 @@ async function failedWrite() {
   await using agent = await host.createSession({ model, cwd });
   using db = new DatabaseSync(join(cwd, "history.db"));
   db.exec(`CREATE TRIGGER reject_result BEFORE INSERT ON events
-    WHEN NEW.role = 'toolResult' AND json_extract(NEW.message, '$.toolCallId') = 'b'
+    WHEN NEW.role = 'toolResult' AND NEW.tool_call_id = 'b'
     BEGIN SELECT raise(ABORT, 'reject'); END`);
   let snapshot: ReturnType<typeof agent.transcript> | undefined;
   let messages: Array<Message> = [];
