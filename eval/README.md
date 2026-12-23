@@ -18,7 +18,9 @@ mise run eval -- --grade results/releaseNotes.41.0.json
 mise run eval -- --compare results --compare alternative
 ```
 
-Use the Waykr sign-in for ChatGPT or `OPENCODE_API_KEY` for OpenCode Go. Use a new directory per run. Files include the replies and grading evidence. Add `--trace` only when you need the scripts, tool output and job previews. Compare matched inputs, models and limits. [Grading](contract.ts) checks answers and observed effects. [Efficiency metrics](report.ts) are separate.
+Use the Waykr sign-in for ChatGPT, `OPENCODE_API_KEY` for OpenCode Go or `OPENROUTER_API_KEY` for OpenRouter. To pin an OpenRouter chat completions model to one upstream without fallback, pass `--upstream SLUG`. Use `--effort max` for models that support it.
+
+Use a new directory per run. Files include the replies and grading evidence. Add `--trace` only when you need the scripts, tool output and job previews. Compare matched inputs, models and limits. [Grading](contract.ts) checks answers and observed effects. [Efficiency metrics](report.ts) are separate.
 
 The release tasks vary when the CI request arrives, whether the tracker succeeds and what survives until the next question. `releaseExpired` releases completed programs before the follow-up and leaves independent MCP replies available. The preview check looks for designated owner names in earlier tool output. It cannot detect every encoding or prove how the answer was computed.
 

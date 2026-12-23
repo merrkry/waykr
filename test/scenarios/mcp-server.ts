@@ -6,9 +6,12 @@ import { Schema } from "effect";
 const legacy = process.env["WAYKR_LEGACY"];
 const label = process.env["WAYKR_SERVER"];
 if (label === "environment") {
-  const inherited = ["OPENCODE_API_KEY", "WAYKR_SECRET", "TERM_PROGRAM"].filter(
-    (key) => process.env[key] !== undefined,
-  );
+  const inherited = [
+    "OPENROUTER_API_KEY",
+    "OPENCODE_API_KEY",
+    "WAYKR_SECRET",
+    "TERM_PROGRAM",
+  ].filter((key) => process.env[key] !== undefined);
   appendFileSync("environment.vars", JSON.stringify({ proxy: process.env.HTTP_PROXY, inherited }));
 }
 const log = (event: string) => appendFileSync(label + ".log", event + "\n");

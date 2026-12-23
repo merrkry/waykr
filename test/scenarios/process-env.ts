@@ -30,6 +30,7 @@ faux.setResponses(
   }),
 );
 
+process.env.OPENROUTER_API_KEY = "host-only";
 process.env.OPENCODE_API_KEY = "host-only";
 process.env.WAYKR_SECRET = "host-only";
 process.env.TERM_PROGRAM = "host-terminal";
@@ -51,7 +52,7 @@ async function workspace(name: string) {
   await writeFile(
     join(cwd, "waykr-probe"),
     `#!/bin/sh
-if [ -n "$OPENCODE_API_KEY$WAYKR_SECRET$TERM_PROGRAM" ]; then exit 1; fi
+if [ -n "$OPENROUTER_API_KEY$OPENCODE_API_KEY$WAYKR_SECRET$TERM_PROGRAM" ]; then exit 1; fi
 printf '%s' "${name}|$HTTP_PROXY|$WAYKR_SERVER"
 `,
     { mode: 0o700 },

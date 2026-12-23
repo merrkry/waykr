@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { Effect, Schema } from "effect";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { platform } from "@waykr/agent/platform";
 import { resolveDataDir } from "#agent/config.js";
 import { builtInModels, prepareProvider } from "#agent/providers.js";
@@ -27,6 +28,7 @@ const { values: options } = parseArgs({
     task: { type: "string", multiple: true },
     provider: { type: "string" },
     model: { type: "string" },
+    upstream: { type: "string" },
     effort: { type: "string", default: "low" },
     seed: { type: "string", multiple: true },
     repeat: { type: "string", default: "1" },
@@ -128,8 +130,8 @@ async function regrade(path: string) {
 
 async function provider(): Promise<Provider> {
   const name = options.provider;
-  if (name !== "opencode-go" && name !== "chatgpt") {
-    throw new Error("Choose opencode-go or chatgpt");
+  if (name !== "opencode-go" && name !== "openrouter" && name !== "chatgpt") {
+    throw new Error("Choose opencode-go, openrouter or chatgpt");
   }
   const chat = name === "chatgpt";
   const models = builtInModels();
@@ -141,14 +143,26 @@ async function provider(): Promise<Provider> {
     throw new Error("Unknown model");
   }
   const reasoning = options.effort;
-  if (reasoning !== "low" && reasoning !== "medium" && reasoning !== "high") {
-    throw new Error("Choose low, medium or high effort");
+  if (
+    reasoning !== "low" &&
+    reasoning !== "medium" &&
+    reasoning !== "high" &&
+    reasoning !== "max"
+  ) {
+    throw new Error("Choose low, medium, high or max effort");
+  }
+  if (reasoning === "max" && !getSupportedThinkingLevels(model).includes(reasoning)) {
+    throw new Error("Model does not support max effort");
   }
   const inference: Provider["inference"] = { reasoning };
+  if (options.upstream !== undefined) {
+    inference.openRouterUpstream = options.upstream;
+  }
   if (!chat) {
-    const key = process.env.OPENCODE_API_KEY;
+    const variable = name === "openrouter" ? "OPENROUTER_API_KEY" : "OPENCODE_API_KEY";
+    const key = process.env[variable];
     if (!key) {
-      throw new Error("Set OPENCODE_API_KEY");
+      throw new Error("Set " + variable);
     }
     inference.apiKey = key;
   }
@@ -167,7 +181,8 @@ async function main() {
       .write(`mise run eval -- [--list | --export] [--suite NAME] [--task NAME] [--seed N]
 mise run eval -- --grade FILE
 mise run eval -- --compare BEFORE_DIR --compare AFTER_DIR
-mise run eval -- --provider NAME --model ID [--effort low|medium|high] [--repeat N]
+mise run eval -- --provider NAME --model ID [--effort low|medium|high|max] [--repeat N]
+                 [--upstream SLUG]
                  [--task NAME] [--seed N] [--out NEW_DIR] [--trace]
                  [--timeout-ms 90000] [--max-requests 10]
 
@@ -252,6 +267,7 @@ Use --grade - to read JSON Lines from stdin. --trace saves scripts and tool outp
           provider: options.provider,
           model: settings.model.id,
           effort: options.effort,
+          upstream: settings.inference?.openRouterUpstream,
           timeoutMs,
           maxRequests,
           seed,

@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { Predicate } from "effect";
 import { application } from "@waykr/agent/platform";
 import { pixel, plot, response } from "./response.js";
 import { openHost } from "waykr";
 import { builtInModels, requestOptions } from "#agent/providers.js";
 
-function capture(overflowAt?: number) {
+function capture(overflowAt?: number, firstChunk?: object) {
   const calls: Array<{ headers: Headers; body: object }> = [];
   const fetch: NonNullable<SimpleStreamOptions["fetch"]> = async (_, init) => {
     const body: unknown = JSON.parse(String(init?.body));
@@ -27,7 +28,7 @@ function capture(overflowAt?: number) {
     };
     const events =
       "messages" in body
-        ? [chunk]
+        ? [calls.length === 1 && firstChunk ? firstChunk : chunk]
         : [
             { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
             { type: "response.output_item.done", output_index: 0, item },
@@ -47,6 +48,7 @@ function capture(overflowAt?: number) {
 function checkRequests({ calls }: ReturnType<typeof capture>, count: number, sessionId?: string) {
   assert.equal(calls.length, count);
   for (const { headers, body } of calls) {
+    assert.ok(!("provider" in body));
     assert.equal(headers.get("user-agent"), "waykr/" + application.version);
     assert.equal(headers.get("x-opencode-client"), sessionId ? "waykr" : null);
     assert.equal(headers.get("x-opencode-session"), sessionId ?? null);
@@ -118,6 +120,66 @@ checkRequests(back, 1, first.sessionId);
 assert.equal((await peer.run("still independent")).reason, "completed");
 checkRequests(other, 2, independent.sessionId);
 await peer.close();
+
+const router = { provider: "openrouter", id: "deepseek/deepseek-v4.1-flash-1017" };
+const openRouterUpstream = "deepinfra/fp8";
+const details = [{ type: "reasoning.text", text: "private reasoning", index: 0 }];
+const call = {
+  index: 0,
+  id: "call_exec",
+  type: "function",
+  function: { name: "exec", arguments: JSON.stringify({ code: 'return "tool result"' }) },
+};
+const pinned = capture(4, {
+  choices: [
+    {
+      index: 0,
+      delta: { role: "assistant", reasoning_details: details, tool_calls: [call] },
+      finish_reason: "tool_calls",
+    },
+  ],
+});
+await using routed = await host.createSession({
+  model: router,
+  inference: { ...pinned.inference, reasoning: "max", openRouterUpstream },
+});
+assert.equal((await routed.run("use exec")).reason, "completed");
+assert.equal((await routed.run("continue")).reason, "completed");
+assert.equal((await routed.run("force compaction")).reason, "completed");
+assert.equal(pinned.calls.length, 6);
+for (const { body, headers } of pinned.calls) {
+  assert.equal(headers.get("authorization"), "Bearer sk-placeholder");
+  assert.doesNotMatch(JSON.stringify(body), /sk-placeholder/);
+  assert.ok("model" in body && "provider" in body && "reasoning" in body);
+  assert.equal(body.model, router.id);
+  assert.deepEqual(body.provider, { only: ["deepinfra/fp8"], allow_fallbacks: false });
+  assert.deepEqual(body.reasoning, { effort: "max" });
+}
+assert.match(JSON.stringify(pinned.calls[0]!.body), /"name":"exec"/);
+for (const { body } of pinned.calls.slice(1, 3)) {
+  assert.ok("messages" in body && Array.isArray(body.messages));
+  const assistant: unknown = body.messages.find(
+    (m: unknown) => Predicate.hasProperty(m, "role") && m.role === "assistant",
+  );
+  assert.ok(Predicate.hasProperty(assistant, "reasoning_details"));
+  assert.deepEqual(assistant.reasoning_details, details);
+  assert.match(JSON.stringify(body.messages), /tool result/);
+}
+assert.doesNotMatch(JSON.stringify(pinned.calls[4]!.body), /private reasoning/);
+
+const unpinned = capture();
+await using standard = await host.createSession({ model: router, inference: unpinned.inference });
+assert.equal((await standard.run("default")).reason, "completed");
+const defaultBody = unpinned.calls[0]!.body;
+assert.ok(!("provider" in defaultBody));
+await assert.rejects(
+  host.createSession({ model: deepseek, inference: { openRouterUpstream } }),
+  /requires OpenRouter chat completions/,
+);
+await assert.rejects(
+  host.createSession({ model: router, inference: { openRouterUpstream: " " } }),
+  /OpenRouter upstream slug/,
+);
 
 const models = builtInModels();
 const model = models.getModel(deepseek.provider, deepseek.id)!;

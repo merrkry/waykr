@@ -2,6 +2,7 @@ import { createModels, getOpenCodeSessionHeaders } from "@earendil-works/pi-ai";
 import type { Api, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
+import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { SignInRequiredError, authMessage } from "@waykr/client/contract";
 import type { Auth, RequestStart } from "@waykr/client/contract";
 import { Effect, Predicate, Struct } from "effect";
@@ -18,7 +19,10 @@ export interface Provider {
   model: Model<Api>;
   chatGPT?: ChatGPTPlan | undefined;
   models: Pick<Models, "streamSimple">;
-  inference?: Pick<SimpleStreamOptions, (typeof inferenceKeys)[number]>;
+  inference?: Pick<SimpleStreamOptions, (typeof inferenceKeys)[number]> & {
+    /** Pin OpenRouter chat completions to one provider slug without fallback. */
+    openRouterUpstream?: string;
+  };
 }
 
 export const prepareProvider = Effect.fn("prepareProvider")(function* (
@@ -28,6 +32,22 @@ export const prepareProvider = Effect.fn("prepareProvider")(function* (
   directory: string | undefined,
   http: Http,
 ) {
+  const upstream = inference?.openRouterUpstream;
+  if (upstream !== undefined) {
+    if (model.provider !== "openrouter" || model.api !== "openai-completions") {
+      return yield* invalid("Upstream selection requires OpenRouter chat completions");
+    }
+    if (typeof upstream !== "string" || !/^\S+$/.test(upstream)) {
+      return yield* invalid("Expected an OpenRouter upstream slug");
+    }
+    model = {
+      ...model,
+      compat: {
+        ...model.compat,
+        openRouterRouting: { only: [upstream], allow_fallbacks: false },
+      },
+    };
+  }
   if (auth?.type !== "chatgpt") {
     return { model, chatGPT: undefined };
   }
@@ -72,6 +92,7 @@ export function builtInModels() {
   const models = createModels();
   models.setProvider(openaiProvider());
   models.setProvider(opencodeGoProvider());
+  models.setProvider(openrouterProvider());
   return models;
 }
 

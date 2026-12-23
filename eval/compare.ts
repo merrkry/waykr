@@ -6,6 +6,7 @@ const row = Schema.Struct({
   provider: Schema.String,
   model: Schema.String,
   effort: Schema.String,
+  upstream: Schema.optionalKey(Schema.String),
   task: Schema.String,
   spec: Schema.String,
   seed: Schema.Natural,
@@ -148,17 +149,17 @@ function outcome({
   };
 }
 
+function settings({ provider, model, effort, upstream, timeoutMs, maxRequests }: Row) {
+  return { provider, model, effort, upstream, timeoutMs, maxRequests };
+}
+
 // Keep failed trials in the primary comparison. A second paired view prevents
 // an early failure from looking like a saving on successfully completed work.
 export function compare(before: Array<Row>, after: Array<Row>) {
-  const setup = new Set(
-    [...before, ...after].map((r) =>
-      JSON.stringify([r.provider, r.model, r.effort, r.timeoutMs, r.maxRequests]),
-    ),
-  );
+  const setup = new Set([...before, ...after].map((r) => JSON.stringify(settings(r))));
   const first = before[0];
   if (!first || setup.size !== 1) {
-    throw new Error("Use one provider, model, effort and set of limits per comparison");
+    throw new Error("Use one provider, upstream, model, effort and set of limits per comparison");
   }
   const a = index(before);
   const b = index(after);
@@ -190,11 +191,7 @@ export function compare(before: Array<Row>, after: Array<Row>) {
     );
   }
   return {
-    provider: first.provider,
-    model: first.model,
-    effort: first.effort,
-    timeoutMs: first.timeoutMs,
-    maxRequests: first.maxRequests,
+    ...settings(first),
     all: summarize(pairs),
     passedBoth: summarize(common),
     passedBothWithUsage: summarize(complete),
