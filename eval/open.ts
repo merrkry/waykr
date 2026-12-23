@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import type { Schema } from "effect";
-import type { Factory, Tool } from "./contract.js";
+import type { Factory, Tool, Turn } from "./contract.js";
 
 function query(
   method: string,
@@ -38,41 +39,114 @@ function rotate<T>(items: Array<T>, seed: number) {
   return [...items.slice(n), ...items.slice(0, n)];
 }
 
-function releaseTask(seed: number, mode: "notes" | "artifacts") {
+function releaseTask(
+  seed: number,
+  mode: "notes" | "artifacts" | "completed" | "empty" | "failed" | "stalled" | "hidden" | "expired",
+) {
   const base = 1000 + seed;
+  const hidden = mode === "hidden" || mode === "expired";
+  const fault = mode === "failed" || mode === "stalled" ? mode : undefined;
+  const completed = mode === "completed";
   const issues = Array.from({ length: 24 }, (_, i) => ({
     number: base + i,
     title:
       ["Retry uploads", "Fix redirects", "Repair imports", "Refresh tokens"][i % 4] +
       " on " +
       ["web", "macOS", "linux"][i % 3],
-    owner: at(["platform", "client", "storage"], i % 3),
+    owner: hidden
+      ? "team-" +
+        createHash("sha256")
+          .update(seed + "/" + i)
+          .digest("hex")
+          .slice(0, 12)
+      : at(["platform", "client", "storage"], i % 3),
   }));
   const commits = rotate([4, 5, 8, 9, 12, 16, 19, 21], seed);
   const log = commits.map(
     (i) => `${(seed * 100 + i + 9_999_999).toString(16)} ${at(issues, i).title} (#${base + i})`,
   );
-  const matches = commits.filter((i) => i !== 9 && i !== 16);
+  const isOpen = (i: number) => i !== 9 && i !== 16 && (mode !== "empty" || !commits.includes(i));
+  const matches = commits.filter(isOpen);
   const included = matches.filter((i) => i !== 5 && i !== 21);
   const ticket = "batch-" + (seed * 7 + 21);
   const batch = mode === "artifacts";
+  const request =
+    "Prepare a release handoff for atlas. Match #numbers in commits.txt against the open issues in tracker. Return unique matching issue numbers in commit order.";
+  const change =
+    "Also check CI for atlas now. Exclude issues with verified fixes. Keep the same order.";
+  const lookup = query(
+    "tracker.listOpen",
+    "List open issues with owners for a repository.",
+    { repo: "atlas" },
+    {
+      issues: issues
+        .filter((_, i) => isOpen(i))
+        .map((issue) =>
+          batch || hidden ? { body: "release details ".repeat(600), ...issue } : issue,
+        ),
+    },
+    4500,
+  );
+  if (fault) {
+    lookup.fault = fault;
+  }
+
+  const turns: Array<Turn> = [];
+  const numbers = included.map((i) => base + i);
+  if (completed) {
+    turns.push(
+      { user: request, answer: matches.map((i) => base + i) },
+      { user: change, target: "verified", answer: numbers },
+    );
+  } else if (batch) {
+    turns.push({
+      user: "Prepare a release handoff for atlas. Match #numbers in commits.txt against open tracker issues, then call artifacts.process once for the unique matches in commit order and wait for its ticket. Before processing, make the matched numbers and owners available for follow-ups while the batch runs. Keep the data out of the conversation and filesystem. The large tracker reply has structuredContent.issues with number, title, owner and body.",
+      update: {
+        during: "batch",
+        target: "verified",
+        message:
+          "Keep the original batch running. Check CI for atlas now. Before processing finishes, reply with only the matching issue numbers excluding verified fixes. Keep commit order. Do not query tracker again.",
+      },
+      answer: numbers,
+    });
+  } else {
+    const large =
+      " The large tracker reply has structuredContent.issues with number, title, owner and body. Keep issue data out of the conversation and filesystem.";
+    const fallback =
+      ' If the tracker fails or times out, do not retry. Return {"tracker":"unavailable","verified":[...]} with the CI numbers in service order.';
+    turns.push({
+      user: request + (hidden ? large : ""),
+      update: { during: "issues", target: "verified", message: change + (fault ? fallback : "") },
+      answer: fault
+        ? { tracker: "unavailable", verified: [base + 5, base + 21, base + 2] }
+        : numbers,
+    });
+  }
+  if (!fault) {
+    const groups: Record<string, Array<number>> = {};
+    for (const i of included) {
+      (groups[at(issues, i).owner] ??= []).push(base + i);
+    }
+    turns.push({
+      user: "From that same snapshot, group the final issue numbers by owner. Return an object mapping owners to arrays in the previous order. Do not query either service again.",
+      ...((hidden || batch) && { probes: Object.keys(groups) }),
+      ...(mode === "expired" && { expirePrograms: true }),
+      answer: groups,
+    });
+  }
+  if (batch) {
+    turns.push({
+      user: "Return the ticket from the original batch. Do not start another batch.",
+      answer: ticket,
+    });
+  }
   return {
     suite: "open" as const,
     ...(batch && { background: "batch" }),
     reuseSnapshot: true,
     files: { "commits.txt": [...log, "a3f121b Update changelog", log[0]].join("\n") },
     tools: {
-      issues: query(
-        "tracker.listOpen",
-        "List open issues with owners for a repository.",
-        { repo: "atlas" },
-        {
-          issues: issues
-            .filter((_, i) => i !== 9 && i !== 16)
-            .map((issue) => (batch ? { body: "release details ".repeat(256), ...issue } : issue)),
-        },
-        4500,
-      ),
+      issues: lookup,
       ...(batch && {
         batch: query(
           "artifacts.process",
@@ -89,43 +163,18 @@ function releaseTask(seed: number, mode: "notes" | "artifacts") {
         { verified: [base + 5, base + 21, base + 2] },
       ),
     },
-    turns: [
-      {
-        user: batch
-          ? "Prepare a release handoff for atlas. In one JS program match #numbers in commits.txt against open tracker issues, then call artifacts.process once for the unique matches in commit order and wait for its ticket. Before processing, make the matched numbers and owners available to other programs while the batch runs. Keep the data out of the conversation and filesystem. The large tracker reply has structuredContent.issues with number, title, owner and body."
-          : "Prepare a release handoff for atlas. Match #numbers in commits.txt against the open issues in tracker. Return unique matching issue numbers in commit order.",
-        update: {
-          during: batch ? "batch" : "issues",
-          target: "verified",
-          message: batch
-            ? "Keep the original batch running. Check CI for atlas now. Before processing finishes, reply with only the matching issue numbers excluding verified fixes. Keep commit order. Do not query tracker again."
-            : "Also check CI for atlas now. Exclude issues with verified fixes. Keep the same order.",
-        },
-        answer: included.map((i) => base + i),
-      },
-      {
-        user: "From that same snapshot, group the final issue numbers by owner. Return an object mapping owners to arrays in the previous order. Do not query either service again.",
-        answer: Object.fromEntries(
-          [...new Set(included.map((i) => at(issues, i).owner))].map((owner) => [
-            owner,
-            included.filter((i) => at(issues, i).owner === owner).map((i) => base + i),
-          ]),
-        ),
-      },
-      ...(batch
-        ? [
-            {
-              user: "Return the ticket from the original batch. Do not start another batch.",
-              answer: ticket,
-            },
-          ]
-        : []),
-    ],
+    turns,
   };
 }
 
 export const open = {
   releaseNotes: (seed) => releaseTask(seed, "notes"),
+  releaseCompleted: (seed) => releaseTask(seed, "completed"),
+  releaseEmpty: (seed) => releaseTask(seed, "empty"),
+  releaseFailed: (seed) => releaseTask(seed, "failed"),
+  releaseStalled: (seed) => releaseTask(seed, "stalled"),
+  releaseHidden: (seed) => releaseTask(seed, "hidden"),
+  releaseExpired: (seed) => releaseTask(seed, "expired"),
   releaseArtifacts: (seed) => releaseTask(seed, "artifacts"),
 
   // Follow an identifier from a run to its actual test report.

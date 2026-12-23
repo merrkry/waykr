@@ -97,6 +97,52 @@ assert.ok(
 );
 assert.ok(!grade(audit, evidence(events.toSpliced(4, 0, "call:export"), messages)).pass);
 
+const completed = open.releaseCompleted(3);
+const after = evidence(
+  [
+    "turn:0",
+    "call:issues",
+    "result:issues",
+    "reply:0",
+    "turn:1",
+    "call:verified",
+    "result:verified",
+    "reply:1",
+    "turn:2",
+    "reply:2",
+  ],
+  [
+    [1015, 1022, 1024, 1007, 1008, 1011],
+    [1015, 1022, 1007, 1011],
+    { platform: [1015], client: [1022, 1007], storage: [1011] },
+  ],
+);
+assert.ok(grade(completed, after).pass);
+const refresh = {
+  ...after,
+  events: after.events.toSpliced(
+    5,
+    0,
+    { name: "call:issues", at: 5 },
+    { name: "result:issues", at: 5 },
+  ),
+};
+assert.deepEqual(grade(completed, refresh).effects, ["refreshed snapshot issues"]);
+const changes = ["turn:0", "call:issues", "update:0", "call:verified", "result:verified"];
+assert.ok(
+  grade(
+    open.releaseEmpty(3),
+    evidence([...changes, "result:issues", "reply:0", "turn:1", "reply:1"], [[], {}]),
+  ).pass,
+);
+for (const [task, markers] of [
+  [open.releaseStalled(3), ["stalled:issues", "timeout:issues"]],
+  [open.releaseFailed(3), ["failed:issues", "result:issues"]],
+] as const) {
+  const output = [{ tracker: "unavailable", verified: [1008, 1024, 1005] }];
+  assert.ok(grade(task, evidence([...changes, ...markers, "reply:0"], output)).pass);
+  assert.ok(!grade(task, evidence([...changes, "result:issues", "reply:0"], output)).pass);
+}
 const queue = open.reviewQueue(3);
 const snapshot = evidence(
   ["turn:0", "call:queue", "result:queue", "reply:0", "turn:1", "reply:1", "turn:2", "reply:2"],
