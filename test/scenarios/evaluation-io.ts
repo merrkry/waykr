@@ -146,6 +146,9 @@ assert.equal(comparison.pairs[0]?.after.reactions[0]?.overlap, true);
 assert.equal(comparison.pairs[0]?.after.reactions[0]?.ms, 1);
 assert.equal(comparison.pairs[0]?.after.reactions[0]?.replyMs, 4);
 
+const routed = { ...identity, ...early, upstream: "example" };
+assert.throws(() => compareTrials([routed], [{ ...routed, upstream: "other" }]), /upstream/);
+
 const paired = compareTrials(
   [
     { ...identity, ...late },
