@@ -9,11 +9,13 @@ import { Reactivity } from "effect/reactivity";
 import { standalone } from "../application.js";
 import { asInputError, invalid } from "../input.js";
 import { makeCatalog } from "./catalog.js";
-import { rowsOrError, tables } from "./history.js";
+import { history, rowsOrError } from "./history.js";
 import type { parameters } from "./history.js";
 import { claimSession } from "./owner.js";
 import { makeRunStore } from "./runs.js";
-import { decodeMessage, encodeMessage, forkNotice, interruptBatch, project } from "./messages.js";
+import { decodeEvent, encodeEvent } from "./events.js";
+import type { EventRow } from "./events.js";
+import { forkNotice, interruptBatch, project } from "./messages.js";
 import type { SessionContext, SessionEvent } from "./messages.js";
 import { transcript } from "./transcript.js";
 
@@ -48,27 +50,25 @@ const makeReader = Effect.fnUntraced(function* (path: string) {
     Effect.scoped(read(sql, params)).pipe(Effect.timeout("3 seconds"), pool.withPermits(1));
 });
 
-export const openSessionStore = Effect.fn("openSessionStore")(function* (filename?: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const paths = yield* Path.Path;
-  const path =
-    filename === undefined
-      ? paths.join(yield* fs.makeTempDirectoryScoped(), "history.db")
-      : paths.resolve(filename);
-  // Closing a second descriptor for an existing database can release another
-  // SQLite connection's POSIX locks in this process.
-  yield* Effect.scoped(fs.open(path, { flag: "wx", mode: 0o600 })).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "AlreadyExists",
-      () => Effect.void,
-    ),
-  );
-  const sql = yield* SqliteClient.make({ filename: path, busyTimeout: "100 millis" }).pipe(
-    Effect.provide(Reactivity.layer),
-  );
-  for (const table of tables) {
-    yield* sql.unsafe(table);
+const initialize = Effect.fnUntraced(function* (sql: SqliteClient.SqliteClient) {
+  const [version] = yield* sql<{ user_version: number }>`PRAGMA user_version`;
+  if (version?.user_version !== 1) {
+    const [existing] = yield* sql`SELECT 1 FROM sqlite_schema LIMIT 1`;
+    if (existing || version?.user_version !== 0) {
+      return yield* invalid("Unsupported history database format. Use a new data directory.");
+    }
+    yield* sql`PRAGMA user_version = 1`;
   }
+  for (const ddl of Object.values(history)) {
+    yield* sql.unsafe(ddl);
+  }
+  // Provider replay metadata is private and follows the visible blocks through a fork.
+  yield* sql`CREATE TABLE IF NOT EXISTS event_replay (
+    session_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+    provider_thinking_level TEXT, text_signatures TEXT, namespaces TEXT,
+    PRIMARY KEY(session_id,sequence),
+    FOREIGN KEY(session_id,sequence) REFERENCES events(session_id,sequence)
+  ) STRICT`;
   // Turn boundaries follow inherited history. Run diagnostics stay with the source.
   yield* sql`CREATE TABLE IF NOT EXISTS turn_ends (
     session_id TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -87,6 +87,28 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     FOREIGN KEY(session_id,sequence) REFERENCES events(session_id,sequence)
   ) STRICT`;
   const catalog = yield* makeCatalog(sql);
+  return { runs, catalog };
+});
+
+export const openSessionStore = Effect.fn("openSessionStore")(function* (filename?: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+  const path =
+    filename === undefined
+      ? paths.join(yield* fs.makeTempDirectoryScoped(), "history.db")
+      : paths.resolve(filename);
+  // Closing a second descriptor for an existing database can release another
+  // SQLite connection's POSIX locks in this process.
+  yield* Effect.scoped(fs.open(path, { flag: "wx", mode: 0o600 })).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "AlreadyExists",
+      () => Effect.void,
+    ),
+  );
+  const sql = yield* SqliteClient.make({ filename: path, busyTimeout: "100 millis" }).pipe(
+    Effect.provide(Reactivity.layer),
+  );
+  const { runs, catalog } = yield* sql.withTransaction(initialize(sql));
   const query = yield* makeReader(path);
   const latest = Effect.fnUntraced(function* (id: string) {
     const [row] = yield* sql<{ sequence: number }>`
@@ -98,10 +120,13 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     }
     return row.sequence;
   });
-  const insert = (id: string, sequence: number, message: SessionEvent) => sql`
-    INSERT INTO events (session_id, sequence, timestamp, role, message)
-    VALUES (${id}, ${sequence}, ${message.timestamp}, ${message.role}, ${encodeMessage(message)})
-  `;
+  const insert = Effect.fnUntraced(function* (id: string, sequence: number, message: SessionEvent) {
+    const { row, replay } = encodeEvent(message);
+    yield* sql`INSERT INTO events ${sql.insert({ session_id: id, sequence, ...row })}`;
+    if (replay) {
+      yield* sql`INSERT INTO event_replay ${sql.insert({ session_id: id, sequence, ...replay })}`;
+    }
+  });
   const fork = (source: string, through?: number) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -120,8 +145,15 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
         const now = Date.now();
         yield* sql`INSERT INTO sessions VALUES (${id},${now},${source},${sequence})`;
         yield* sql`
-          INSERT INTO events SELECT ${id}, sequence, timestamp, role, message
+          INSERT INTO events SELECT ${id}, sequence, timestamp, role, content, is_string,
+            api, provider, model, stop_reason, tool_call_id, tool_name, is_error,
+            from_sequence, through_sequence, sections, tools_added, tools_removed
           FROM events WHERE session_id = ${source} AND sequence <= ${sequence}
+        `;
+        yield* sql`
+          INSERT INTO event_replay SELECT ${id}, sequence, provider_thinking_level, text_signatures, namespaces
+          FROM event_replay
+          WHERE session_id = ${source} AND sequence <= ${sequence}
         `;
         yield* sql`
           INSERT INTO turn_ends SELECT ${id}, sequence FROM turn_ends
@@ -142,18 +174,20 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
         let sequence = yield* latest(id);
         // Only load the current window. A fork may have copied the covered
         // messages without the later event that summarized them.
-        const rows = yield* sql<{ sequence: number; message: string }>`
+        const rows = yield* sql<EventRow>`
           WITH latest AS (
-            SELECT sequence, json_extract(message, '$.throughSequence') AS cutoff
+            SELECT sequence, through_sequence AS cutoff
             FROM events WHERE session_id = ${id} AND role = 'compaction'
             ORDER BY sequence DESC LIMIT 1
           )
-          SELECT sequence, message FROM events WHERE session_id = ${id} AND role != 'notice' AND (
+          SELECT events.*, provider_thinking_level, text_signatures, namespaces
+          FROM events LEFT JOIN event_replay USING (session_id,sequence)
+          WHERE session_id = ${id} AND role != 'notice' AND (
             (sequence > coalesce((SELECT cutoff FROM latest), 0) AND role != 'compaction')
             OR sequence = (SELECT sequence FROM latest)
             OR sequence = (
               SELECT sequence FROM events WHERE session_id = ${id} AND role = 'system'
-                AND json_type(message, '$.toolsAdded') = 'array'
+                AND tools_added IS NOT NULL
               ORDER BY sequence DESC LIMIT 1
             )
           ) ORDER BY sequence
@@ -162,7 +196,7 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
         yield* Effect.try({
           try: () => {
             for (const row of rows) {
-              project(context, row.sequence, decodeMessage(row.message));
+              project(context, row.sequence, decodeEvent(row));
             }
             interruptBatch(context);
           },
@@ -181,13 +215,15 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
           following?: SessionEvent,
         ) {
           const next = sequence + 1;
-          const write = insert(id, next, message);
-          // Commit a compaction and its refreshed prompt together before updating memory.
-          if (following) {
-            yield* sql.withTransaction(Effect.andThen(write, insert(id, next + 1, following)));
-          } else {
-            yield* write;
-          }
+          // Commit replay metadata and any refreshed prompt before updating memory.
+          yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* insert(id, next, message);
+              if (following) {
+                yield* insert(id, next + 1, following);
+              }
+            }),
+          );
           project(context, ++sequence, message);
           if (following) {
             project(context, ++sequence, following);

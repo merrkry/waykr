@@ -1,17 +1,100 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import {
   createModels,
   fauxAssistantMessage as reply,
   fauxProvider,
+  fauxThinking,
+  fauxToolCall,
   getSystemMessageText,
 } from "@earendil-works/pi-ai";
 import { Effect, FileSystem } from "effect";
 import { openSessionStore } from "#agent/session/store.js";
 import { runScenario, testHarness } from "./setup.js";
 
+const blocks = Effect.gen(function* () {
+  const faux = fauxProvider({ api: "openai-responses" });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const h = yield* testHarness({ models, model: faux.getModel() });
+  const prompt = [
+    { type: "text" as const, text: "read", textSignature: "private input" },
+    { type: "image" as const, mimeType: "image/png", data: "AQID" },
+  ];
+  const call = {
+    ...fauxToolCall("exec", { code: "return 7" }, { id: "c" }),
+    namespace: "private namespace",
+  };
+  const text = { type: "text" as const, text: "working", textSignature: "private phase" };
+  faux.setResponses([
+    {
+      ...reply([fauxThinking("private thinking"), text, call], { stopReason: "toolUse" }),
+      providerThinkingLevel: "private effort",
+    },
+    reply("done"),
+  ]);
+  assert.equal((yield* Effect.promise(() => h.run(prompt))).reason, "completed");
+  const child = yield* h.store.fork(h.sessionId);
+  for (const id of [h.sessionId, child]) {
+    const { context } = yield* h.store.open(id);
+    assert.deepEqual(context.entries[0]?.message.content, prompt);
+    const assistant = context.entries[1]?.message;
+    assert.ok(assistant?.role === "assistant");
+    assert.equal(assistant.providerThinkingLevel, "private effort");
+    assert.deepEqual(assistant.content, [text, call]);
+  }
+  const visible = yield* h.store.query(
+    `SELECT e.*, b.* FROM events e JOIN blocks b USING (session_id,sequence)
+    WHERE session_id=? AND sequence BETWEEN 2 AND 3 ORDER BY sequence,block_index`,
+    [child],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(visible),
+    /private|textSignature|namespace|providerThinkingLevel/,
+  );
+  assert.deepEqual(
+    visible.map((b) => [b.sequence, b.block_index, b.type]),
+    [
+      [2, 0, "text"],
+      [2, 1, "image"],
+      [3, 0, "text"],
+      [3, 1, "toolCall"],
+    ],
+  );
+  assert.equal(visible[0]?.text, "read");
+  assert.equal(visible[1]?.data, "AQID");
+  assert.equal(visible[1]?.mime_type, "image/png");
+  assert.equal(visible[2]?.text, "working");
+  assert.equal(visible[3]?.arguments, JSON.stringify(call.arguments));
+  assert.deepEqual(
+    yield* h.store.query(
+      `SELECT b.tool_call_id, b.tool_name, r.is_error
+    FROM blocks b JOIN events r ON r.session_id=b.session_id AND r.sequence=b.sequence+1
+    AND r.tool_call_id=b.tool_call_id WHERE b.session_id=?`,
+      [child],
+    ),
+    [{ tool_call_id: "c", tool_name: "exec", is_error: 0 }],
+  );
+});
+
 const scenario = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = (yield* fs.makeTempDirectoryScoped()) + "/history.db";
+  const old = path + ".old";
+  {
+    using db = new DatabaseSync(old);
+    db.exec("CREATE TABLE events(message TEXT); INSERT INTO events VALUES ('retained')");
+  }
+  assert.match(
+    String(yield* Effect.flip(Effect.scoped(openSessionStore(old)))),
+    /new data directory/,
+  );
+  {
+    using db = new DatabaseSync(old, { readOnly: true });
+    assert.equal(db.prepare("SELECT message FROM events").get()?.message, "retained");
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 0);
+  }
+  yield* blocks;
   const { parent, child } = yield* Effect.scoped(
     Effect.gen(function* () {
       const store = yield* openSessionStore(path);
@@ -80,6 +163,10 @@ const scenario = Effect.gen(function* () {
     "select * from allocator",
     "select * from session_catalog",
     "select * from prompt_keys",
+    "select * from event_replay",
+    "select reason from runs",
+    "select * from requests",
+    "select count(*) from turn_ends",
     "select 1;delete from sessions",
   ]) {
     assert.match(

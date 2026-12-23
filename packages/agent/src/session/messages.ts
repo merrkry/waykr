@@ -1,4 +1,4 @@
-import type { AssistantMessage, Message, SystemMessage, ToolCall } from "@earendil-works/pi-ai";
+import type { Message, SystemMessage, ToolCall } from "@earendil-works/pi-ai";
 
 export interface Compaction {
   role: "compaction";
@@ -105,64 +105,6 @@ export function forkNotice(source: string, sequence: number, timestamp: number):
       fork:
         `This session inherited the conversation from session ${source} through sequence ${sequence}. The original session can continue independently. ` +
         "The fork copied no files or running work. Execution IDs in the inherited history belong to a different supervisor. Check the current workspace before relying on earlier observations.",
-    },
-  };
-}
-
-// Only keep what the conversation needs. Provider diagnostics, private thinking,
-// tool implementation details and nested calls belong to separate tracing.
-export function encodeMessage(message: SessionEvent) {
-  switch (message.role) {
-    case "assistant": {
-      const { role, api, provider, model, timestamp, stopReason } = message;
-      const content: AssistantMessage["content"] = [];
-      for (const block of message.content) {
-        if (block.type === "text") {
-          // Responses uses textSignature for the visible message ID and phase.
-          // Other APIs can put private reasoning signatures in the same field.
-          const { type, text, textSignature } = block;
-          content.push({
-            type,
-            text,
-            ...(api === "openai-responses" && textSignature !== undefined && { textSignature }),
-          });
-        } else if (block.type === "toolCall") {
-          const { type, id, name, arguments: args } = block;
-          content.push({ type, id, name, arguments: args });
-        }
-      }
-      return JSON.stringify({ role, content, api, provider, model, timestamp, stopReason });
-    }
-    case "toolResult": {
-      const { role, toolCallId, toolName, content, isError, timestamp } = message;
-      return JSON.stringify({ role, toolCallId, toolName, content, isError, timestamp });
-    }
-    default:
-      return JSON.stringify(message);
-  }
-}
-
-// Pi requires usage even for historical replies that incur no new charges.
-type StoredMessage =
-  | Compaction
-  | Notice
-  | Exclude<Message, AssistantMessage>
-  | Omit<AssistantMessage, "usage">;
-const decode: (text: string) => StoredMessage = JSON.parse;
-export function decodeMessage(text: string): SessionEvent {
-  const message = decode(text);
-  if (message.role !== "assistant") {
-    return message;
-  }
-  return {
-    ...message,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
   };
 }

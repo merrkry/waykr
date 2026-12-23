@@ -34,7 +34,7 @@ const forkRequests = Effect.fnUntraced(function* () {
     models,
     limits: { reservedSlotTimeoutMs: 1250 },
     inference: {
-      apiKey: "test",
+      apiKey: "private-provider-key",
       fetch: async (_, init) => {
         sessions.push(new Headers(init?.headers).get("x-opencode-session"));
         requests.push(JSON.parse(String(init?.body)));
@@ -79,12 +79,9 @@ const forkRequests = Effect.fnUntraced(function* () {
   assert.equal(stats.cacheWrite, 100);
   assert.equal(stats.hitRate, 0.8);
   assert.equal(stats.recent[0]?.estimatedTtlMs, 300_000);
-  assert.deepEqual(
-    yield* parent.store.query(
-      "SELECT count(*) AS n FROM events WHERE json_type(message, '$.usage') IS NOT NULL",
-    ),
-    [{ n: 0 }],
-  );
+  const visible = yield* parent.store.query("SELECT * FROM events WHERE role='assistant'");
+  assert.equal(visible.length, 4);
+  assert.doesNotMatch(JSON.stringify(visible), /usage|cacheRead|private-provider-key/);
   const resumed = yield* testHarness({ ...options, store: parent.store, sessionId: id });
   assert.equal(resumed.cacheStats().requests, 0);
   yield* Effect.promise(() => resumed.run("continue child"));

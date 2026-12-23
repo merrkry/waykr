@@ -6,13 +6,13 @@ export { Auth, sessionDefaults } from "./session/settings.js";
 export type { ExecutionInfo } from "./session/executions.js";
 export type { ListSessionsOptions, SessionInfo } from "./session/list.js";
 export type { Progress, TranscriptEvent } from "./session/events.js";
-export type {
-  Outcome,
+export {
+  type Outcome,
   RequestRecord,
-  RequestSpec,
-  RequestStart,
+  type RequestSpec,
+  type RequestStart,
   RunRecord,
-  RunResult,
-  RunStart,
+  type RunResult,
+  type RunStart,
 } from "./session/records.js";
 export type { Receipt, RunEvent, RunOptions, Submission, SubmitOptions } from "./session/run.js";

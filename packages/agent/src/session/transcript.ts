@@ -3,7 +3,7 @@ import type { UserMessage } from "@earendil-works/pi-ai";
 import type { SqliteClient } from "@effect/sql-sqlite-node";
 import type { TranscriptEvent } from "@waykr/client/contract";
 import { Effect, Option, Stream } from "effect";
-import { decodeMessage } from "./messages.js";
+import { assistantContent, userContent } from "./events.js";
 
 export function userMessage(messageId: string, input: UserMessage["content"]): TranscriptEvent {
   const content =
@@ -29,10 +29,12 @@ export function toolId(sequence: number, index: number) {
   return sequence + ":" + index;
 }
 
-type Row =
-  | { sequence: number; role: "user" | "assistant"; message: string }
-  | { sequence: number; role: "toolResult"; failed: number }
-  | { sequence: number; role: "compaction" };
+type Row = { sequence: number } & (
+  | { role: "user"; content: string; is_string: number }
+  | { role: "assistant"; content: string; stop_reason: string }
+  | { role: "toolResult"; is_error: number }
+  | { role: "compaction" }
+);
 
 const pageSize = 16;
 
@@ -48,9 +50,8 @@ export function transcript(
   return Stream.paginate(start, ({ after, reply, calls, received }) =>
     Effect.gen(function* () {
       const rows = yield* sql<Row>`
-        SELECT sequence, role,
-          CASE WHEN role IN ('user', 'assistant') THEN message END AS message,
-          CASE WHEN role = 'toolResult' THEN json_extract(message, '$.isError') END AS failed
+        SELECT sequence, role, is_error, stop_reason, is_string,
+          CASE WHEN role IN ('user', 'assistant') THEN content END AS content
         FROM events
         WHERE session_id = ${sessionId} AND sequence > ${after} AND sequence <= ${through}
           AND role IN ('user', 'assistant', 'toolResult', 'compaction')
@@ -70,7 +71,7 @@ export function transcript(
           events.push({
             type: "tool_end",
             id: toolId(reply, received++),
-            isError: row.failed === 1,
+            isError: row.is_error === 1,
           });
           continue;
         }
@@ -79,21 +80,21 @@ export function transcript(
           events.push({ type: "compaction", id: String(sequence) });
           continue;
         }
-        const entry = decodeMessage(row.message);
-        if (entry.role === "user") {
-          events.push(userMessage(String(sequence), entry.content));
-        } else if (entry.role === "assistant") {
+        if (row.role === "user") {
+          events.push(userMessage(String(sequence), userContent(row)));
+        } else if (row.role === "assistant") {
           reply = sequence;
           calls = 0;
           received = 0;
-          const text = contentText(entry.content);
+          const content = assistantContent(row);
+          const text = contentText(content);
           if (text) {
             events.push({ type: "agent_message", messageId: agentMessageId(sequence), text });
           }
-          if (entry.stopReason === "length") {
+          if (row.stop_reason === "length") {
             continue;
           }
-          for (const block of entry.content) {
+          for (const block of content) {
             if (block.type === "toolCall") {
               events.push({ type: "tool_start", id: toolId(reply, calls++), name: block.name });
             }
