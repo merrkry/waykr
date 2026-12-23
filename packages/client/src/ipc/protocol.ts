@@ -189,5 +189,6 @@ export const service = RpcGroup.make(
     error,
   }),
   Rpc.make("closeSession", { payload: reference, error }),
+  Rpc.make("deleteSession", { payload: { protocol, sessionId: Schema.String }, error }),
   Rpc.make("disconnect", { payload: { protocol }, error }),
 );

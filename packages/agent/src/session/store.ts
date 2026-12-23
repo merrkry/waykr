@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { SessionError } from "@waykr/client/contract";
+import type { RequestRecord, RunRecord } from "@waykr/client/contract";
 import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { Reactivity } from "effect/reactivity";
 import { asInputError, invalid } from "../input.js";
@@ -15,6 +16,27 @@ import { makeRunStore } from "./runs.js";
 import { decodeMessage, encodeMessage, forkNotice, interruptBatch, project } from "./messages.js";
 import type { SessionContext, SessionEvent } from "./messages.js";
 import { transcript } from "./transcript.js";
+
+export interface SessionExport {
+  readonly version: 1;
+  readonly exportedAt: number;
+  readonly session: {
+    readonly id: string;
+    readonly createdAt: number;
+    readonly forkedFrom: string | null;
+    readonly forkSequence: number | null;
+    readonly cwd: string | null;
+    readonly updatedAt: number | null;
+  };
+  readonly events: ReadonlyArray<{
+    readonly sequence: number;
+    readonly timestamp: number;
+    readonly role: string;
+    readonly message: SessionEvent;
+  }>;
+  readonly runs: ReadonlyArray<RunRecord>;
+  readonly requests: ReadonlyArray<RequestRecord>;
+}
 
 const isSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 
@@ -412,8 +434,116 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
     }
     return { session: yield* load(id, existing === undefined), cwd };
   });
+  const exportSession = (id: string) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        if (!isSessionId(id)) {
+          return yield* new SessionError({ code: "notFound" });
+        }
+        const [meta] = yield* sql<{
+          id: string;
+          created_at: number;
+          forked_from: string | null;
+          fork_sequence: number | null;
+          cwd: string | null;
+          updated_at: number | null;
+        }>`
+          SELECT s.id, s.created_at, s.forked_from, s.fork_sequence, c.cwd, c.updated_at
+          FROM sessions s
+          LEFT JOIN session_catalog c ON c.session_id = s.id
+          WHERE s.id = ${id}
+        `;
+        if (!meta) {
+          return yield* new SessionError({ code: "notFound" });
+        }
+        const eventRows = yield* sql<{
+          sequence: number;
+          timestamp: number;
+          role: string;
+          message: string;
+        }>`
+          SELECT sequence, timestamp, role, message
+          FROM events WHERE session_id = ${id} ORDER BY sequence
+        `;
+        const runRows = yield* sql<{ record: string }>`
+          SELECT record FROM runs WHERE session_id = ${id}
+          ORDER BY json_extract(record, '$.startedAt'), id
+        `;
+        const requestRows = yield* sql<{ record: string }>`
+          SELECT r.record FROM requests r
+          JOIN runs u ON u.id = r.run_id
+          WHERE u.session_id = ${id}
+          ORDER BY json_extract(u.record, '$.startedAt'), r.run_id, r.request_index
+        `;
+        const parseRun: (json: string) => RunRecord = JSON.parse;
+        const parseRequest: (json: string) => RequestRecord = JSON.parse;
+        return {
+          version: 1 as const,
+          exportedAt: Date.now(),
+          session: {
+            id: meta.id,
+            createdAt: meta.created_at,
+            forkedFrom: meta.forked_from,
+            forkSequence: meta.fork_sequence,
+            cwd: meta.cwd,
+            updatedAt: meta.updated_at,
+          },
+          events: eventRows.map((row) => ({
+            sequence: row.sequence,
+            timestamp: row.timestamp,
+            role: row.role,
+            message: decodeMessage(row.message),
+          })),
+          runs: runRows.map((row) => parseRun(row.record)),
+          requests: requestRows.map((row) => parseRequest(row.record)),
+        } satisfies SessionExport;
+      }),
+    );
+
+  const remove = Effect.fn("deleteSession")(function* (id: string) {
+    if (!isSessionId(id)) {
+      return yield* new SessionError({ code: "notFound" });
+    }
+    yield* latest(id);
+    // Hold the session's exclusive lock while deleting so active or detached
+    // sessions cannot be removed out from under their owner.
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* claim(id);
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* latest(id);
+            yield* sql`
+              UPDATE sessions SET forked_from = NULL, fork_sequence = NULL
+              WHERE forked_from = ${id}
+            `;
+            yield* sql`
+              DELETE FROM requests WHERE run_id IN (SELECT id FROM runs WHERE session_id = ${id})
+            `;
+            yield* sql`DELETE FROM prompt_keys WHERE session_id = ${id}`;
+            yield* sql`DELETE FROM runs WHERE session_id = ${id}`;
+            yield* sql`DELETE FROM turn_ends WHERE session_id = ${id}`;
+            yield* sql`DELETE FROM events WHERE session_id = ${id}`;
+            yield* sql`DELETE FROM session_catalog WHERE session_id = ${id}`;
+            yield* sql`DELETE FROM sessions WHERE id = ${id}`;
+          }),
+        );
+      }),
+    );
+  });
+
   const open = (existing?: string) => load(existing ?? randomUUID(), existing === undefined);
-  return { query, open, acquire, fork, allocateGeneration, runs, catalog };
+  return {
+    query,
+    open,
+    acquire,
+    fork,
+    exportSession,
+    remove,
+    allocateGeneration,
+    runs,
+    catalog,
+  };
 });
 export type SessionStore = Effect.Success<ReturnType<typeof openSessionStore>>;
 export type Session = Effect.Success<ReturnType<SessionStore["open"]>>;

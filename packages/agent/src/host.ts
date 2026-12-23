@@ -238,6 +238,10 @@ export async function openLocalHost(
     createSession: (settings: SessionOptions = {}) => open(settings),
     resumeSession: (sessionId: string, settings: SessionOptions = {}) => open(settings, sessionId),
     forkSession,
+    /** Export a consistent snapshot of one session's events, runs and request diagnostics. */
+    exportSession: (sessionId: string) => runtime.runPromise(store.exportSession(sessionId)),
+    /** Delete an inactive session and its diagnostics without disturbing surviving forks. */
+    deleteSession: (sessionId: string) => runtime.runPromise(store.remove(sessionId)),
     attachSession: handles.attachSession,
     close: closeHost,
     [Symbol.asyncDispose]: closeHost,

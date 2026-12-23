@@ -193,6 +193,7 @@ export const serve = Effect.fn("serve")(function* (
         return agent.getRequests(runId, after, limit);
       }),
     closeSession: ({ handle }, { client }) => request(() => sessions.close(client.id, handle)),
+    deleteSession: ({ sessionId }) => request(() => host.deleteSession(sessionId)),
     disconnect: (_, { client }) => request(() => sessions.disconnect(client.id)),
   });
   const transport = RpcServer.layerProtocolSocketServer.pipe(

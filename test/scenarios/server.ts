@@ -218,12 +218,16 @@ async function shared() {
   assert.notEqual(forked.sessionId, saved.id);
   assert.equal(forked.cwd, root);
   assert.deepEqual(await collect(forked.transcript()), saved.events.slice(0, 2));
+  await assert.rejects(first.deleteSession(forked.sessionId), { code: "busy" });
   await forked.close();
+  await first.deleteSession(forked.sessionId);
+  await assert.rejects(first.resumeSession(forked.sessionId), { code: "notFound" });
   // Embedded host forkSession works identically and supports default latest turn.
   const embeddedFork = await embedded.forkSession(saved.id);
   assert.notEqual(embeddedFork.sessionId, saved.id);
   assert.deepEqual(await collect(embeddedFork.transcript()), saved.events);
   await embeddedFork.close();
+  await embedded.deleteSession(embeddedFork.sessionId);
   for await (const event of other.transcript()) {
     assert.deepEqual(event, saved.events[0]);
     // Leave the replay suspended until a separate request on this socket finishes.

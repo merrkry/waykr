@@ -252,6 +252,16 @@ export async function connect(options: ConnectOptions) {
           client.listSessions({ protocol, ...query }).pipe(Effect.mapError(failure)),
         );
       },
+      async deleteSession(sessionId: string) {
+        if (closing) {
+          throw new ConnectionError("Waykr client closed");
+        }
+        const request = { protocol, sessionId } as const;
+        if (!fitsFrame(request)) {
+          throw new ConnectionError("Invalid deleteSession request");
+        }
+        await runtime.runPromise(client.deleteSession(request).pipe(Effect.mapError(failure)));
+      },
       close,
       [Symbol.asyncDispose]: close,
     };
