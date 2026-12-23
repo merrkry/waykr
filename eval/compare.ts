@@ -16,6 +16,23 @@ const row = Schema.Struct({
   exact: Schema.Boolean,
   violations: Schema.Array(Schema.String),
   suite: Schema.Literals(["controlled", "open"]),
+  ordering: Schema.Array(Schema.String),
+  effects: Schema.Array(Schema.String),
+  inputBytes: Schema.Natural,
+  unfinished: Schema.Natural,
+  requests: Schema.Natural,
+  answers: Schema.Array(Schema.Boolean),
+  reasons: Schema.Array(Schema.String),
+  byTurn: Schema.Array(
+    Schema.Struct({
+      repeats: Schema.Natural,
+      unfinished: Schema.Natural,
+      readBytes: Schema.Record(Schema.String, Schema.Natural),
+      preview: Schema.optionalKey(
+        Schema.Struct({ visible: Schema.Natural, total: Schema.Natural }),
+      ),
+    }),
+  ),
   repeatedCalls: Schema.Natural,
   invalidCalls: Schema.Natural,
   peakMcp: Schema.Natural,
@@ -29,7 +46,17 @@ const row = Schema.Struct({
     output: Schema.Natural,
     total: Schema.Natural,
   }),
-  reactions: Schema.Array(Schema.NullOr(Schema.Struct({ decisions: Schema.Natural }))),
+  reactions: Schema.Array(
+    Schema.NullOr(
+      Schema.Struct({
+        ms: Schema.NullOr(Schema.Number),
+        replyMs: Schema.Number,
+        observationMs: Schema.NullOr(Schema.Number),
+        decisions: Schema.NullOr(Schema.Natural),
+        overlap: Schema.NullOr(Schema.Boolean),
+      }),
+    ),
+  ),
   elapsedMs: Schema.Number,
 });
 type Row = typeof row.Type;
@@ -65,6 +92,15 @@ function totals(rows: Array<Row>) {
     passed: rows.filter((r) => r.pass).length,
     exactAnswers: rows.filter((r) => r.exact).length,
     noViolations: rows.filter((r) => r.violations.length === 0).length,
+    ordered: rows.filter((r) => !r.ordering.length).length,
+    correctEffects: rows.filter((r) => !r.effects.length).length,
+    firstTurnRepeats: sum((r) => r.byTurn[0]?.repeats ?? 0),
+    followUpRepeats: sum((r) => r.repeatedCalls - (r.byTurn[0]?.repeats ?? 0)),
+    requests: sum((r) => r.requests),
+    inputBytes: sum((r) => r.inputBytes),
+    unfinished: sum((r) => r.unfinished),
+    overlapping: changes.filter((c) => c?.overlap === true).length,
+    afterCompletion: changes.filter((c) => c?.overlap === false).length,
     repeatedCalls: sum((r) => r.repeatedCalls),
     invalidCalls: sum((r) => r.invalidCalls),
     parallelTrials: rows.filter((r) => r.peakMcp > 1).length,
@@ -83,6 +119,32 @@ function totals(rows: Array<Row>) {
     output: sum((r) => r.tokens.output),
     unknownUsage: sum((r) => r.unknownUsage),
     medianMs: low === undefined || high === undefined ? null : (low + high) / 2,
+  };
+}
+
+function outcome({
+  pass,
+  answers,
+  reasons,
+  ordering,
+  effects,
+  reactions,
+  byTurn,
+  requests,
+  inputBytes,
+  tokens,
+}: Row) {
+  return {
+    pass,
+    answers,
+    reasons,
+    ordering,
+    effects,
+    reactions,
+    byTurn,
+    requests,
+    inputBytes,
+    tokens: tokens.total,
   };
 }
 
@@ -127,18 +189,6 @@ export function compare(before: Array<Row>, after: Array<Row>) {
       }),
     );
   }
-  const changed = pairs.flatMap(({ left, right }) =>
-    left.pass === right.pass
-      ? []
-      : [
-          {
-            task: left.task,
-            seed: left.seed,
-            iteration: left.iteration,
-            passedAfter: right.pass,
-          },
-        ],
-  );
   return {
     provider: first.provider,
     model: first.model,
@@ -148,6 +198,12 @@ export function compare(before: Array<Row>, after: Array<Row>) {
     all: summarize(pairs),
     passedBoth: summarize(common),
     passedBothWithUsage: summarize(complete),
-    changed,
+    pairs: pairs.map(({ left, right }) => ({
+      task: left.task,
+      seed: left.seed,
+      iteration: left.iteration,
+      before: outcome(left),
+      after: outcome(right),
+    })),
   };
 }
