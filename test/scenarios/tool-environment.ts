@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { openHost } from "waykr";
 import type { DiagnosticRecord, ToolEnvironment } from "waykr";
 import { response } from "./response.js";
@@ -85,7 +86,9 @@ await assert.rejects(
 // @ts-expect-error Explicit undefined is not a valid environment.
 await assert.rejects(openHost({ environment: undefined }), /Expected a tool environment/);
 const diagnostics: Array<DiagnosticRecord> = [];
+const trialDir = join(root, "trial");
 await using host = await openHost({
+  trialDir,
   environment,
   configPath,
   dataDir,
@@ -193,6 +196,18 @@ assert.deepEqual(
   [result.runId, stopped.runId],
 );
 
+{
+  using db = new DatabaseSync(join(trialDir, "history.db"), { readOnly: true });
+  assert.deepEqual(
+    db
+      .prepare("SELECT record FROM diagnostics ORDER BY id")
+      .all()
+      .map((row) => row.record),
+    diagnostics.map((record) => JSON.stringify(record)),
+  );
+}
+await assert.rejects(openHost({ environment, dataDir, trialDir }), /exist/i);
+await assert.rejects(openHost({ dataDir, trialDir }), /requires a tool environment/);
 await using fresh = await openHost({ environment, dataDir });
 assert.deepEqual((await fresh.listSessions()).sessions, []);
 await using local = await openHost({ dataDir });

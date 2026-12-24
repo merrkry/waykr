@@ -15,7 +15,7 @@ import { compare, readTrials } from "./compare.js";
 import { grade } from "./contract.js";
 import type { Factory, Task } from "./contract.js";
 import { summarize } from "./report.js";
-import { evaluate, prompt, updatePrompt } from "./run.js";
+import { defaultOutput, evaluate, prompt, updatePrompt } from "./run.js";
 
 const { values: options } = parseArgs({
   options: {
@@ -189,7 +189,9 @@ mise run eval -- --provider NAME --model ID [--effort low|medium|high|max] [--re
 Runs and exports default to --suite open. Use --suite controlled for API checks
 or --suite all for both. Repeat --task and --seed to select multiple cases.
 Open runs require WAYKR_EVAL_SANDBOX. See eval/README.md for setup.
-Use --grade - to read JSON Lines from stdin. --trace saves scripts and tool output.
+Runs save private per-trial history databases and results under the Waykr data
+directory or a new --out directory. --trace also includes scripts and tool output
+in the JSON results. Use --grade - to read JSON Lines from stdin.
 `);
     return;
   }
@@ -236,9 +238,6 @@ Use --grade - to read JSON Lines from stdin. --trace saves scripts and tool outp
     }
     return;
   }
-  if (options.trace && !options.out) {
-    throw new Error("Choose a new directory with --out when using --trace");
-  }
   if (
     new Set(seeds).size !== seeds.length ||
     new Set(cases.map((t) => t.name)).size !== cases.length
@@ -249,16 +248,19 @@ Use --grade - to read JSON Lines from stdin. --trace saves scripts and tool outp
     throw new Error("Open tasks require WAYKR_EVAL_SANDBOX. See eval/README.md.");
   }
   const settings = await provider();
-  if (options.out) {
-    mkdirSync(options.out, { mode: 0o700 });
-  }
+  const out =
+    options.out ?? (await Effect.runPromise(defaultOutput().pipe(Effect.provide(platform))));
+  mkdirSync(out, { mode: 0o700 });
+  process.stderr.write(`Evaluation results: ${out}\n`);
   let failed = 0;
   for (const seed of seeds) {
     for (let i = 0; i < repeat; i++) {
       for (const { name, build } of cases) {
         const task = build(seed);
         const spec = fingerprint(task);
+        const trial = [name, seed, i].join(".");
         const result = await evaluate(task, settings, {
+          trialDir: join(out, trial),
           timeoutMs,
           maxRequests,
           trace: !!options.trace,
@@ -277,16 +279,13 @@ Use --grade - to read JSON Lines from stdin. --trace saves scripts and tool outp
           spec,
           ...summarize(task, result),
         };
-        if (options.out) {
-          const { trace, jobs, runs: _runs, ...observed } = result;
-          const record = { ...row, observed, ...(options.trace && { trace, jobs }) };
-          writeFileSync(
-            join(options.out, [name, seed, i, "json"].join(".")),
-            JSON.stringify(record) + "\n",
-            { flag: "wx", mode: 0o600 },
-          );
-        }
-        process.stdout.write(JSON.stringify(row) + "\n");
+        const { trace, jobs, runs: _runs, database, ...observed } = result;
+        const record = { ...row, observed, ...(options.trace && { trace, jobs }) };
+        writeFileSync(join(out, trial + ".json"), JSON.stringify(record) + "\n", {
+          flag: "wx",
+          mode: 0o600,
+        });
+        process.stdout.write(JSON.stringify({ ...row, database }) + "\n");
         if (!row.pass) {
           failed++;
         }

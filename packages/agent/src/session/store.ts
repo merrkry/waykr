@@ -6,6 +6,8 @@ import { SessionError } from "@waykr/client/contract";
 import { Effect, FileSystem, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Reactivity } from "effect/reactivity";
+import { makeDiagnostics } from "../diagnostics.js";
+import type { DiagnosticSink } from "../diagnostics.js";
 import { standalone } from "../application.js";
 import { asInputError, invalid } from "../input.js";
 import { makeCatalog } from "./catalog.js";
@@ -315,3 +317,22 @@ export const openSessionStore = Effect.fn("openSessionStore")(function* (filenam
 });
 export type SessionStore = Effect.Success<ReturnType<typeof openSessionStore>>;
 export type Session = Effect.Success<ReturnType<SessionStore["open"]>>;
+
+// A history query spans every session in a store. Never reopen another trial's
+// database, even if a caller accidentally reuses an output path.
+export const openTrialStore = Effect.fn("openTrialStore")(function* (
+  directory: string,
+  onDiagnostic?: DiagnosticSink,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = path.resolve(directory);
+  yield* fs.makeDirectory(dir, { mode: 0o700 });
+  const database = path.join(dir, "history.db");
+  const store = yield* openSessionStore(database);
+  const diagnostics = yield* makeDiagnostics(async (record, signal) => {
+    await Effect.runPromise(store.runs.diagnostic(record), { signal });
+    await onDiagnostic?.(record, signal);
+  });
+  return { store, diagnostics, database };
+});
