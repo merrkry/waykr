@@ -152,6 +152,9 @@ function trackRun(
       // successful reply is the next event written by this session's owner.
       return emit({ type: "text_delta", messageId: agentMessageId(session.sequence + 1), text });
     },
+    resetText() {
+      return emit({ type: "text_reset", messageId: agentMessageId(session.sequence + 1) });
+    },
     toolStarted(id: string, name: string) {
       toolCalls++;
       return emit({ type: "tool_start", id, name });
@@ -177,11 +180,12 @@ function trackRun(
       await emit({ type: "request_start", request });
       return request;
     },
-    async record(request: RequestRecord) {
+    async record(request: RequestRecord, errorMessage: string | undefined) {
       if (request.usage) {
         addUsage(usage, request.usage);
       }
-      await persist(store.runs.record(request));
+      // Provider messages can contain private data. Keep them out of client events.
+      await persist(store.runs.record(request, errorMessage));
       await emit({ type: "request_end", request });
     },
     async finish(outcome: Outcome): Promise<RunResult> {

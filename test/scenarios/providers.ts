@@ -210,7 +210,7 @@ for (const target of [
     headers: { "x-opencode-session": "injected" },
   };
   const options = await requestOptions({ model: target, models, inference }, first.sessionId);
-  assert.deepEqual(options, neutral.inference);
+  assert.deepEqual(options, { ...neutral.inference, maxRetries: 0 });
   const stream = models.streamSimple(
     target,
     normalizeContext({ messages: [{ role: "user", timestamp: 0, content: "hello" }] }),

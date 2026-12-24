@@ -145,6 +145,7 @@ export async function requestOptions(
   }
   return {
     ...Struct.pick(inference ?? {}, inferenceKeys),
+    maxRetries: 0,
     ...identity(model, sessionId),
   };
 }

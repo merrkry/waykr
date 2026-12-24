@@ -20,7 +20,9 @@ mise run eval -- --compare results --compare alternative
 
 Use the Waykr sign-in for ChatGPT, `OPENCODE_API_KEY` for OpenCode Go or `OPENROUTER_API_KEY` for OpenRouter. To pin an OpenRouter chat completions model to one upstream without fallback, pass `--upstream SLUG`. Use `--effort max` for models that support it.
 
-Runs create a private directory under the Waykr data directory in `eval/` unless you supply a new directory with `--out`. Each attempt writes `<task>.<seed>.<iteration>/history.db` on the host. The database retains the conversation, including tool calls and results, run and request metadata, and best-effort execution and cache diagnostics. Keep these files private. The runner prints the directory to stderr and each database path in the JSON Lines output.
+Runs create a private directory under the Waykr data directory in `eval/` unless you supply a new directory with `--out`. Each attempt writes `<task>.<seed>.<iteration>/history.db` on the host. The database retains the conversation, including tool calls and results, run and request metadata, and best-effort execution, retry and cache diagnostics. Keep these files private. The runner prints the directory to stderr and each database path in the JSON Lines output.
+
+`requests.error_message` retains provider errors even when a later retry succeeds. These messages can contain sensitive data. Join `requests` and `diagnostics` on `run_id` and `request_index` to see the retry delay alongside the error.
 
 The adjacent JSON files include replies and grading evidence. Add `--trace` to include scripts, tool output and job previews in JSON as well. Compare matched inputs, models and limits. [Grading](contract.ts) checks answers and observed effects. [Efficiency metrics](report.ts) are separate.
 

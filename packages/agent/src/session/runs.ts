@@ -43,9 +43,14 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
     run_id TEXT NOT NULL REFERENCES runs(id), request_index INTEGER NOT NULL,
     purpose TEXT NOT NULL, attempt INTEGER NOT NULL,
     started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, stop_reason TEXT NOT NULL,
-    response_model TEXT, http_responses INTEGER NOT NULL, last_http_status INTEGER,
+    response_model TEXT, http_responses INTEGER NOT NULL, last_http_status INTEGER, error_message TEXT,
     ${sql.literal(usageColumns)}, PRIMARY KEY(run_id,request_index)
   ) STRICT`;
+  const [column] =
+    yield* sql`SELECT 1 FROM pragma_table_info('requests') WHERE name = 'error_message'`;
+  if (!column) {
+    yield* sql`ALTER TABLE requests ADD COLUMN error_message TEXT`;
+  }
 
   yield* sql`CREATE TABLE IF NOT EXISTS diagnostics (
     id INTEGER PRIMARY KEY, record TEXT NOT NULL,
@@ -79,7 +84,7 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
           }
         }),
       ),
-    record: (request: RequestRecord) =>
+    record: (request: RequestRecord, errorMessage: string | undefined) =>
       sql`INSERT INTO requests ${sql.insert({
         run_id: request.runId,
         request_index: request.index,
@@ -88,6 +93,7 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
         started_at: request.startedAt,
         ended_at: request.endedAt,
         stop_reason: request.stopReason,
+        error_message: errorMessage ?? null,
         response_model: request.responseModel ?? null,
         http_responses: request.httpResponses,
         last_http_status: request.lastHttpStatus ?? null,

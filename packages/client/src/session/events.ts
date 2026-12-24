@@ -55,6 +55,8 @@ export const Progress = Schema.Union([
     messageId: Schema.String,
     text: Schema.String,
   }),
+  /** Discard provisional text for this message before a retry. */
+  Schema.Struct({ type: Schema.Literal("text_reset"), messageId: Schema.String }),
   Schema.Struct({ type: Schema.Literal("request_start"), request: RequestStart }),
   Schema.Struct({ type: Schema.Literal("request_end"), request: RequestRecord }),
   Schema.Struct({ type: Schema.Literal("run_end"), reason: Stop, stats: RunStats }),

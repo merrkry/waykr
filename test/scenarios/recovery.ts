@@ -234,6 +234,14 @@ async function failedWrite() {
       ["b", true],
     ],
   );
+
+  db.exec(`CREATE TRIGGER reject_request BEFORE INSERT ON requests
+    BEGIN SELECT raise(ABORT, 'connection lost'); END`);
+  faux.setResponses([reply([], { stopReason: "error", errorMessage: "overloaded" })]);
+  const unrecorded = await agent.run("request write fails");
+  assert.equal(unrecorded.reason, "storage_error");
+  assert.equal(unrecorded.requests, 1);
+  assert.equal(unrecorded.retries, 0);
 }
 
 if (process.argv[3]) {
