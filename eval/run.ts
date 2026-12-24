@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -19,7 +20,8 @@ import { makePatch } from "#agent/patch.js";
 import { invalid } from "#agent/input.js";
 import type { ExecutionTrace } from "#agent/execution/diagnostics.js";
 import type { Provider } from "#agent/providers.js";
-import { openSessionStore } from "#agent/session/store.js";
+import { resolveDataDir } from "#agent/config.js";
+import { openTrialStore } from "#agent/session/store.js";
 import { grade } from "./contract.js";
 import type { Event, Evidence, Task } from "./contract.js";
 
@@ -202,7 +204,15 @@ export function updatePrompt(message: string) {
   return message + " Reply with JSON only.";
 }
 
+export const defaultOutput = Effect.fnUntraced(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const root = join(yield* resolveDataDir(), "eval");
+  yield* fs.makeDirectory(root, { recursive: true, mode: 0o700 });
+  return join(root, randomUUID());
+});
+
 interface Options {
+  trialDir?: string;
   timeoutMs?: number;
   maxRequests?: number;
   trace?: boolean;
@@ -210,7 +220,9 @@ interface Options {
 
 const session = Effect.fnUntraced(function* (task: Task, provider: Provider, options: Options) {
   const world = yield* prepare(task);
-  const store = yield* openSessionStore();
+  const { store, diagnostics, database } = yield* openTrialStore(
+    options.trialDir ?? (yield* defaultOutput()),
+  );
   const record = yield* store.open();
   const activity: Array<
     Exclude<ExecutionTrace, { type: "mcpTimeout" }> & { at: number; turn: number }
@@ -223,6 +235,7 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
   let requestBytes: number | undefined;
   const agent = yield* makeLocalAgent({
     ...provider,
+    diagnose: diagnostics.diagnose,
     trace(event) {
       if (event.type === "mcpTimeout") {
         for (const [key, tool] of stalled) {
@@ -425,6 +438,7 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
   }
   return {
     ...grade(task, evidence),
+    database,
     evidence,
     elapsedMs,
     started,

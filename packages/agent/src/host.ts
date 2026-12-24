@@ -29,15 +29,19 @@ import { makeResources } from "./resources.js";
 import type { HostLimits } from "./resources.js";
 import { platform } from "./platform.js";
 import { prepareProvider } from "./providers.js";
-import { openSessionStore } from "./session/store.js";
+import { openSessionStore, openTrialStore } from "./session/store.js";
 
 export interface HostOptions extends PathOptions {
   /** Use one adapter for every session on this host, including resume.
    * Open a fresh host per isolation boundary. Sessions can query each other's
-   * history. With an adapter, history is always temporary and dataDir only
-   * supplies host credentials. Config and inference stay on the host.
+   * history. With an adapter, dataDir only supplies host credentials.
+   * Config and inference stay on the host.
    * Session cwd, processEnv, MCP and local discovery are unavailable. */
   environment?: ToolEnvironment;
+  /** Retain an isolated tool environment's history, runs, requests and
+   * best-effort diagnostics in a new private directory on the host.
+   * The parent must exist. Omit for temporary adapter history. */
+  trialDir?: string;
   detached?: DetachedOptions;
   /** Best effort across all sessions. Return promptly or use a promise for I/O.
    * Writes are serial. Beyond 256 queued records new arrivals are dropped.
@@ -87,8 +91,16 @@ const makeHost = Effect.fn("makeHost")(function* (options: HostOptions) {
       database = path.join(directory, "history.db");
     }
   }
-  const store = yield* openSessionStore(database);
-  const diagnostics = onDiagnostic && (yield* makeDiagnostics(onDiagnostic));
+  if (options.trialDir !== undefined && !environment) {
+    return yield* invalid("A trial directory requires a tool environment");
+  }
+  const { store, diagnostics } =
+    options.trialDir === undefined
+      ? {
+          store: yield* openSessionStore(database),
+          diagnostics: onDiagnostic && (yield* makeDiagnostics(onDiagnostic)),
+        }
+      : yield* openTrialStore(options.trialDir, onDiagnostic);
   const scope = yield* Effect.scope;
   return { store, scope, config, directory, resources, diagnostics, environment };
 });

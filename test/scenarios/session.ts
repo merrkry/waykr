@@ -166,6 +166,7 @@ const scenario = Effect.gen(function* () {
     "select * from event_replay",
     "select reason from runs",
     "select * from requests",
+    "select * from diagnostics",
     "select count(*) from turn_ends",
     "select 1;delete from sessions",
   ]) {

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { statSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { controlled } from "../../eval/controlled.js";
 import { open } from "../../eval/open.js";
@@ -38,6 +41,23 @@ assert.equal(stoppedEarly.requests, 1);
 assert.deepEqual(stoppedEarly.reasons, ["request_limit"]);
 assert.ok(!stoppedEarly.pass);
 assert.doesNotMatch(JSON.stringify(capped), /private-value/);
+
+// Even without --trace, the host keeps an aborted trial for offline review.
+assert.notEqual(trial.database, capped.database);
+assert.equal(statSync(dirname(capped.database)).mode & 0o777, 0o700);
+assert.equal(statSync(capped.database).mode & 0o777, 0o600);
+{
+  using db = new DatabaseSync(capped.database, { readOnly: true });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM sessions").get()?.n, 1);
+  assert.equal(db.prepare("SELECT reason FROM runs").get()?.reason, "aborted");
+  assert.ok(db.prepare("SELECT 1 FROM requests WHERE request_index = 1").get());
+  assert.ok(
+    db
+      .prepare("SELECT 1 FROM events WHERE role = 'toolResult' AND content LIKE '%private-value%'")
+      .get(),
+  );
+  assert.ok(db.prepare("SELECT 1 FROM diagnostics WHERE type = 'execution_end'").get());
+}
 
 const exposed = await evaluate(
   {

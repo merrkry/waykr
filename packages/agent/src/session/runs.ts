@@ -2,6 +2,7 @@ import type { SqliteClient } from "@effect/sql-sqlite-node";
 import { RequestRecord, RunRecord } from "@waykr/client/contract";
 import type { RunStart } from "@waykr/client/contract";
 import { Effect, Record, Schema } from "effect";
+import type { DiagnosticRecord } from "../diagnostics.js";
 import { invalid } from "../input.js";
 
 // Preserve the provider's nested usage and optional counters without copying
@@ -46,7 +47,16 @@ export const makeRunStore = Effect.fnUntraced(function* (sql: SqliteClient.Sqlit
     ${sql.literal(usageColumns)}, PRIMARY KEY(run_id,request_index)
   ) STRICT`;
 
+  yield* sql`CREATE TABLE IF NOT EXISTS diagnostics (
+    id INTEGER PRIMARY KEY, record TEXT NOT NULL,
+    timestamp INTEGER AS (record ->> 'timestamp'), type TEXT AS (record ->> 'type'),
+    session_id TEXT AS (record ->> 'sessionId'), run_id TEXT AS (record ->> 'runId'),
+    request_index INTEGER AS (record ->> 'requestIndex')
+  ) STRICT`;
+
   return {
+    diagnostic: (record: DiagnosticRecord) =>
+      sql`INSERT INTO diagnostics (record) VALUES (${JSON.stringify(record)})`,
     // Recovery cannot reconstruct final usage or know when work stopped.
     interruptAbandoned: (sessionId: string) => sql`
       UPDATE runs SET reason = 'interrupted'

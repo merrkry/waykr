@@ -78,6 +78,8 @@ for (const scenario of [
           "submission",
           "detach",
           "providers",
+          "evaluation",
+          "evaluation-io",
           "tool-environment",
           "chatgpt",
         ].includes(scenario)
@@ -87,7 +89,13 @@ for (const scenario of [
           runtime,
           [...flags, `dist/test/scenarios/${scenario}.js`, ...(root ? [root] : [])],
           {
-            ...(root && { env: { HOME: root + "/home" }, extendEnv: true }),
+            ...(root && {
+              env: {
+                HOME: root + "/home",
+                ...(scenario.startsWith("evaluation") && { XDG_DATA_HOME: root + "/data" }),
+              },
+              extendEnv: true,
+            }),
             stderr: "inherit",
             forceKillAfter: "1 second",
           },
