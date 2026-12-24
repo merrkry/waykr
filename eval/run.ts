@@ -350,6 +350,7 @@ const session = Effect.fnUntraced(function* (task: Task, provider: Provider, opt
             case "run_end":
             case "run_start":
             case "text_delta":
+            case "text_reset":
             case "tool_interrupted":
               break;
             case "request_start":

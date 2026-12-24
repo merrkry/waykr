@@ -1,4 +1,4 @@
-import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
+import { getPromptCacheTtlMs, isContextOverflow, retryAssistantCall } from "@earendil-works/pi-ai";
 import type {
   AssistantMessage,
   SimpleStreamOptions,
@@ -7,25 +7,71 @@ import type {
 import type { RequestSpec } from "@waykr/client/contract";
 import { Effect, Predicate } from "effect";
 import { identity } from "effect/Function";
+import { emptyUsage } from "./run.js";
 import type { Run } from "./run.js";
 import type { makeCacheStats, Prefix } from "./cache.js";
 import { requestOptions } from "../providers.js";
 import type { Provider } from "../providers.js";
 
-export type Generate = (
+export type NewRequest = (
+  purpose: RequestSpec["purpose"],
+) => (
   context: TranscriptContext,
-  spec: RequestSpec,
   prefix: Prefix,
-) => Promise<{ reply: AssistantMessage; streamed: boolean }>;
+) => Promise<{ reply: AssistantMessage; streamed: boolean; overflow: boolean }>;
 
-export function makeGenerate(
+export function makeRequests(
   provider: Provider,
   cache: ReturnType<typeof makeCacheStats>,
   run: Run,
-): Generate {
+): NewRequest {
   const { model } = provider;
   const { signal } = run;
-  return async (context, spec, prefix) => {
+  // Keep attempt numbers continuous across overflow recovery. Each new
+  // prompt gets its own Pi retry loop.
+  return (purpose) => {
+    let attempt = 0;
+    return async (context, prefix) => {
+      let last!: Awaited<ReturnType<typeof request>>;
+      await retryAssistantCall(
+        async () => {
+          last = await request(context, { purpose, attempt: ++attempt }, prefix);
+          signal.throwIfAborted();
+          // A gateway can wrap an overflow or access denial in "Provider
+          // returned error". Hide that text from Pi's transient classifier.
+          return last.overflow || last.denied ? { ...last.reply, errorMessage: "" } : last.reply;
+        },
+        { enabled: true, maxRetries: 3, baseDelayMs: 1000 },
+        signal,
+        {
+          onRetryScheduled(_, _max, delayMs) {
+            run.diagnose?.({
+              type: "inference_retry",
+              sessionId: run.sessionId,
+              runId: run.runId,
+              requestIndex: last.index,
+              purpose,
+              delayMs,
+              reason:
+                last.streamed || last.lastHttpStatus === 200
+                  ? "stream_error"
+                  : last.lastHttpStatus === undefined
+                    ? "provider_error"
+                    : "http_error",
+            });
+            if (last.visible) {
+              return run.resetText();
+            }
+          },
+        },
+      );
+      // Pi normalizes a cancelled backoff into an aborted response.
+      signal.throwIfAborted();
+      return last;
+    };
+  };
+
+  async function request(context: TranscriptContext, spec: RequestSpec, prefix: Prefix) {
     signal.throwIfAborted();
     const start = await run.request(spec);
     let reply: AssistantMessage | undefined;
@@ -70,7 +116,16 @@ export function makeGenerate(
           });
         }
       }
-      return response;
+      const denied = lastHttpStatus === 401 || lastHttpStatus === 402 || lastHttpStatus === 403;
+      return {
+        reply,
+        denied,
+        streamed: response.streamed,
+        visible: response.visible,
+        overflow: !denied && isContextOverflow(reply, model.contextWindow),
+        index: start.index,
+        lastHttpStatus,
+      };
     } finally {
       if (!reply) {
         cache.reset();
@@ -84,7 +139,7 @@ export function makeGenerate(
         ...(reply && { usage: reply.usage, responseModel: reply.responseModel ?? reply.model }),
       });
     }
-  };
+  }
 
   async function send(
     context: TranscriptContext,
@@ -109,29 +164,42 @@ export function makeGenerate(
     const startedAt = Date.now();
     const stream = provider.models.streamSimple(model, context, options);
     let streamed = false;
+    let visible = false;
+    let partial: AssistantMessage | undefined;
+    function finish(reply: AssistantMessage) {
+      const sample = cache.record(reply, startedAt, ttlMs);
+      return { reply, streamed, visible, sample, explicitZero };
+    }
     // Awaiting just result() leaves every delta in Pi's queue.
     for await (const event of stream) {
       // A late event must not reach the consumer or update the next run's counters.
       signal.throwIfAborted();
-      if (
-        purpose === "conversation" &&
-        event.type !== "start" &&
-        event.type !== "done" &&
-        event.type !== "error"
-      ) {
-        streamed = true;
-        if (event.type === "text_delta") {
-          await run.textDelta(event.delta);
-          signal.throwIfAborted();
-        }
-      }
       if (event.type === "done" || event.type === "error") {
-        const reply = event.type === "done" ? event.message : event.error;
-        const sample = cache.record(reply, startedAt, ttlMs);
-        return { reply, streamed, sample, explicitZero };
+        return finish(event.type === "done" ? event.message : event.error);
+      }
+      partial = event.partial;
+      if (event.type !== "start") {
+        streamed = true;
+      }
+      if (purpose === "conversation" && event.type === "text_delta" && event.delta) {
+        visible = true;
+        await run.textDelta(event.delta);
+        signal.throwIfAborted();
       }
     }
-    throw new Error("Provider stream ended without a final response");
+    signal.throwIfAborted();
+    return finish({
+      role: "assistant",
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      timestamp: startedAt,
+      content: [],
+      ...(partial?.responseModel && { responseModel: partial.responseModel }),
+      usage: partial?.usage ?? emptyUsage(),
+      stopReason: "error",
+      errorMessage: "Provider stream ended without a final response",
+    });
   }
 }
 

@@ -1,9 +1,15 @@
-import type { Generate } from "./provider.js";
+import type { NewRequest } from "./provider.js";
 import { contentText, getSystemMessageText, normalizeContext } from "@earendil-works/pi-ai";
-import type { Api, Message, Model, SystemMessage, UserMessage } from "@earendil-works/pi-ai";
+import type {
+  Api,
+  AssistantMessage,
+  Message,
+  Model,
+  SystemMessage,
+  UserMessage,
+} from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
-import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { Array as Arr } from "effect";
 import type { Compaction, ConversationEntry, SessionContext } from "../session/messages.js";
 
@@ -86,7 +92,7 @@ function recentStart(entries: Array<ConversationEntry>, target: number) {
 }
 
 interface Options {
-  generate: Generate;
+  newRequest: NewRequest;
   readInitial: () => Promise<SystemMessage>;
   model: Model<Api>;
 }
@@ -226,7 +232,7 @@ async function summarize(
     const sharedTokens =
       estimateTextTokens(instructions) + estimateTextTokens(header.slice(0, shared));
     previousHeader = header;
-    let attempt = 0;
+    const generate = options.newRequest("summary");
     for (;;) {
       if (end === index && /[\uD800-\uDBFF]$/.test(text)) {
         text = text.slice(0, -1);
@@ -234,9 +240,12 @@ async function summarize(
       if (!text) {
         throw new Error("No space for additional history in the summary request");
       }
-      const result = await requestSummary(options, header + text, ++attempt, sharedTokens);
-      if (result !== undefined) {
-        summary = result;
+      const { reply, overflow } = await generate(summaryContext(header + text), {
+        phase: "summary",
+        sharedTokens,
+      });
+      if (reply.stopReason !== "error" || !overflow) {
+        summary = readSummary(reply);
         offset = end === index ? offset + text.length : 0;
         index = end;
         break;
@@ -257,21 +266,7 @@ async function summarize(
   return summary;
 }
 
-async function requestSummary(
-  options: Options,
-  content: string,
-  attempt: number,
-  sharedTokens: number,
-) {
-  const { model } = options;
-  const { reply } = await options.generate(
-    summaryContext(content),
-    { purpose: "summary", attempt },
-    { phase: "summary", sharedTokens },
-  );
-  if (reply.stopReason === "error" && isContextOverflow(reply, model.contextWindow)) {
-    return;
-  }
+function readSummary(reply: AssistantMessage) {
   const summary = contentText(reply.content).trim();
   if (
     reply.stopReason !== "stop" ||

@@ -197,7 +197,10 @@ assert.equal(quota.reason, "provider_error");
 assert.match(quota.error, /subscription_sharing_usage_limit_exceeded/);
 assert.equal(requests.at(-1)?.bearer, "Bearer second");
 replies.push(stream({ type: "response.created", response: { id: "cut" } }));
-assert.equal((await reopened.run("interrupted")).reason, "provider_error");
+const recovered = await reopened.run("interrupted");
+assert.equal(recovered.reason, "completed");
+assert.equal(recovered.retries, 1);
+assert.deepEqual(requests.at(-2), requests.at(-1));
 const longSummary = "x".repeat(40_000);
 replies.push(
   Response.json({ error: { message: "prompt is too long" } }, { status: 400 }),

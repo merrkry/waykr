@@ -152,6 +152,9 @@ function trackRun(
       // successful reply is the next event written by this session's owner.
       return emit({ type: "text_delta", messageId: agentMessageId(session.sequence + 1), text });
     },
+    resetText() {
+      return emit({ type: "text_reset", messageId: agentMessageId(session.sequence + 1) });
+    },
     toolStarted(id: string, name: string) {
       toolCalls++;
       return emit({ type: "tool_start", id, name });

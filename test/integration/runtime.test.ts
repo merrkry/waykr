@@ -49,6 +49,7 @@ for (const scenario of [
   "evaluation",
   "evaluation-io",
   "providers",
+  "retry",
   "tool-environment",
   "chatgpt",
   "patch",

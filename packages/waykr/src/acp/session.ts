@@ -155,6 +155,10 @@ export function session(agent: SessionAgent, send: (update: SessionUpdate) => Pr
         });
       case "run_end":
         return finish(event.runId, event.reason);
+      case "text_reset":
+        return enqueue(() =>
+          send({ sessionUpdate: "agent_message", messageId: event.messageId, content: [] }),
+        );
       case "text_delta":
         return enqueue(() =>
           send({

@@ -1,6 +1,8 @@
 import { response } from "./response.js";
 import { scriptedExec } from "./reattach.js";
 
+let interrupted = false;
+
 // Preloaded by the offline CLI scenarios. Exercise the real provider encoder and
 // parser without sending the workspace or a credential over the network.
 globalThis.fetch = async (_, init) => {
@@ -18,6 +20,13 @@ globalThis.fetch = async (_, init) => {
   const { input } = parse(request);
   const last = input.at(-1);
   const prompt = last?.role === "user" ? last.content?.[0]?.text : undefined;
+  if (prompt === "retry-tool" && interrupted) {
+    return response("return 42");
+  }
+  const cut = prompt === "retry-tool" || prompt === "cancel-retry";
+  if (prompt === "retry-tool") {
+    interrupted = true;
+  }
   const long = '// @exec: {"waitMs":60000}\n';
   if (prompt === "start build") {
     return response(
@@ -64,9 +73,14 @@ globalThis.fetch = async (_, init) => {
       content_index: 0,
       part: { type: "output_text", text: "" },
     },
-    { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text },
+    {
+      type: "response.output_text.delta",
+      output_index: 0,
+      content_index: 0,
+      delta: cut ? "provisional" : text,
+    },
   ];
-  if (!blocked) {
+  if (!blocked && !cut) {
     const usage = prompt?.startsWith("private cache ")
       ? {
           input_tokens: 8192,

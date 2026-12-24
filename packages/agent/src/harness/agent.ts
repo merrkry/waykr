@@ -1,6 +1,5 @@
 import { contentText, createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
-import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Outcome } from "@waykr/client/contract";
 import { Deferred, Effect, Predicate } from "effect";
@@ -24,7 +23,7 @@ import { makeNotices } from "./notices.js";
 import { newBatch } from "./presentation.js";
 import type { Batch } from "./presentation.js";
 import { execDescription, systemPrompt } from "./prompt.js";
-import { makeGenerate } from "./provider.js";
+import { makeRequests } from "./provider.js";
 import type { Provider } from "../providers.js";
 import { makeTools } from "./tools.js";
 import { emptyUsage, makeRunControl, persist } from "./run.js";
@@ -165,11 +164,11 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
   async function loop(run: Run): Promise<Outcome> {
     const { signal } = run;
     let phase: "compaction_error" | "provider_error" = "provider_error";
-    const generate = makeGenerate(options, cache, run);
+    const newRequest = makeRequests(options, cache, run);
     async function replace(retryNotice?: string) {
       phase = "compaction_error";
       const replacement = await compact(
-        { model, generate, readInitial: () => Effect.runPromise(readInitial, { signal }) },
+        { model, newRequest, readInitial: () => Effect.runPromise(readInitial, { signal }) },
         session.context,
         messages(),
         retryNotice ?? notices.pending(),
@@ -200,27 +199,20 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options: HarnessO
         await persist(session.append({ ...notice, role: "notice" }));
       }
       const noticeTokens = estimateTextTokens(content);
-      const request = (items: Array<Message>, attempt: number, shared: number | undefined) =>
+      const generate = newRequest("conversation");
+      const request = (items: Array<Message>, shared: number | undefined) =>
         generate(
           normalizeContext({ messages: content ? [...items, notice] : items }),
-          {
-            purpose: "conversation",
-            attempt,
-          },
           shared === undefined
             ? { phase: "append", noticeTokens }
             : { phase: "post_compaction", sharedTokens: shared, noticeTokens },
         );
-      const first = await request(base, 1, sharedTokens);
+      const first = await request(base, sharedTokens);
       let { reply } = first;
-      if (
-        !first.streamed &&
-        !reply.content.length &&
-        isContextOverflow(reply, model.contextWindow)
-      ) {
+      if (first.overflow && !first.streamed && !reply.content.length) {
         const retry = await replace(content);
         if (retry !== undefined) {
-          reply = (await request(messages(), 2, retry)).reply;
+          reply = (await request(messages(), retry)).reply;
         }
       }
       // Pi uses the last reply's usage to size the next prompt. A one-shot

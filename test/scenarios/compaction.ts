@@ -312,7 +312,9 @@ const overflow = Effect.gen(function* () {
   const h = yield* testHarness(options);
   faux.setResponses([
     reply(fauxToolCall("exec", { code: 'notify("done");return 42' }), { stopReason: "toolUse" }),
-    rejected(),
+    reply([], { stopReason: "error", errorMessage: "overloaded" }),
+    reply([], { stopReason: "error", errorMessage: "Upstream request failed: prompt is too long" }),
+    reply("private draft", { stopReason: "error", errorMessage: "connection lost" }),
     reply("summary"),
     reply("ok"),
     rejected(),
@@ -320,12 +322,36 @@ const overflow = Effect.gen(function* () {
     rejected(),
     reply("partial", { stopReason: "error", errorMessage: "prompt is too long" }),
   ]);
-  const outcome = yield* Effect.promise(() => h.run("start"));
+  const progress: Array<string> = [];
+  const outcome = yield* Effect.promise(() =>
+    h.run("start", {
+      onEvent(event) {
+        if (event.type === "text_delta" || event.type === "text_reset") {
+          progress.push(event.type === "text_delta" ? event.text : "reset");
+        }
+      },
+    }),
+  );
   assert.equal(outcome.reason, "completed");
   assert.equal(outcome.toolCalls, 1);
-
-  assert.equal(requests.length, 4);
-  const retry = requests[3]!.messages;
+  assert.equal(outcome.retries, 3);
+  assert.deepEqual(progress, ["ok"]);
+  const records = yield* h.store.runs.requests(outcome.runId);
+  assert.deepEqual(
+    records.map((r) => [r.purpose, r.attempt]),
+    [
+      ["conversation", 1],
+      ["conversation", 1],
+      ["conversation", 2],
+      ["summary", 1],
+      ["summary", 2],
+      ["conversation", 3],
+    ],
+  );
+  assert.equal(requests.length, 6);
+  assert.deepEqual(requests[1], requests[2]);
+  assert.deepEqual(requests[3], requests[4]);
+  const retry = requests[5]!.messages;
   assert.match(contentText(retry[1]!.content), /sequences 2 through 2/);
   assert.deepEqual(retry.slice(2), requests[1]!.messages.slice(2));
   assert.match(contentText(retry.at(-1)!.content), /done/);
@@ -337,7 +363,7 @@ const overflow = Effect.gen(function* () {
     assert.equal(result.reason, "provider_error");
     assert.equal(result.error, "prompt is too long");
     assert.equal(result.retries, index === 0 ? 1 : 0);
-    assert.equal(requests.length, 7 + index);
+    assert.equal(requests.length, 9 + index);
   }
 });
 

@@ -330,6 +330,37 @@ async function tools(peer: Awaited<ReturnType<typeof connect>>) {
   await agent.request("session/close", { sessionId });
 }
 
+async function retry(peer: Awaited<ReturnType<typeof connect>>) {
+  const { agent, history } = peer;
+  using session = await agent.buildSession(cwd).start();
+  const { sessionId } = session;
+  await session.prompt("retry-tool");
+  const text = await session.readTextUntilIdle();
+  assert.match(text, /42/);
+  assert.doesNotMatch(text, /provisional/);
+  const items = history(sessionId);
+  const chunk = items.find(SessionUpdate.isAgentMessageChunk);
+  assert.ok(chunk);
+  assert.deepEqual(items.find(SessionUpdate.isAgentMessage), {
+    sessionUpdate: "agent_message",
+    messageId: chunk.messageId,
+    content: [],
+  });
+
+  await session.prompt("cancel-retry");
+  await peer.until(sessionId, (events) =>
+    events.slice(items.length).some(SessionUpdate.isAgentMessage),
+  );
+  await agent.notify("session/cancel", { sessionId });
+  assert.equal(await session.readTextUntilIdle(), "");
+  await peer.wait(sessionId, "cancelled");
+  assert.equal(
+    history(sessionId).slice(items.length).filter(SessionUpdate.isAgentMessageChunk).length,
+    1,
+  );
+  await agent.request("session/close", { sessionId });
+}
+
 export async function first(
   ...flags: Array<string>
 ): Promise<{ request: PromptRequest; receipt: PromptResponse; live: Array<SessionUpdate> }> {
@@ -424,6 +455,7 @@ export async function first(
   await agent.request("session/close", { sessionId: a });
   await assert.rejects(peer.prompt(a, "closed"), { code: -32_002, data: { sessionId: a } });
   await tools(peer);
+  await retry(peer);
   const interrupted = await peer.prompt(b, "block-here");
   assert.notEqual(interrupted.messageId, receipt.messageId);
   return { request, receipt, live };

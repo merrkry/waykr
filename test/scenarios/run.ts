@@ -304,6 +304,12 @@ async function interrupt() {
         if (count === 3) {
           throw new Error("offline");
         }
+        if (count === 5) {
+          const stream = createAssistantMessageEventStream();
+          stream.push({ type: "text_delta", contentIndex: 0, delta: "cut", partial: reply("cut") });
+          stream.end();
+          return stream;
+        }
         return models.streamSimple(model, context, request);
       },
     },
@@ -368,6 +374,17 @@ async function interrupt() {
   assert.equal(agent.cacheStats().requests, 1);
   assert.equal(events.at(-1)?.type, "run_end");
   assert.equal((await agent.getRequests(failed.runId))[0]?.stopReason, "aborted");
+  const progress: Array<string> = [];
+  const interrupted = await agent.run("end without a final event", {
+    timeoutMs: 200,
+    onEvent(event) {
+      progress.push(event.type);
+    },
+  });
+  assert.equal(interrupted.reason, "timeout");
+  assert.equal(interrupted.requests, 1);
+  assert.equal(interrupted.retries, 0);
+  assert.deepEqual(progress.slice(-4), ["text_delta", "request_end", "text_reset", "run_end"]);
   await agent.close();
   await assert.rejects(agent.run("after close"), /closed/i);
 }
