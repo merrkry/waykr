@@ -205,7 +205,7 @@ async function scored(cwd: string) {
     const rows = db
       .prepare(`
       SELECT r.session_id, r.reason, r.after_sequence, r.through_sequence, r.total_tokens AS total,
-        q.request_index, q.purpose, q.stop_reason, q.started_at, q.ended_at, q.total_tokens,
+        q.request_index, q.purpose, q.stop_reason, q.error_message, q.started_at, q.ended_at, q.total_tokens,
         q.cache_read_tokens, q.total_cost
       FROM runs r JOIN requests q ON q.run_id=r.id WHERE r.id=? ORDER BY q.request_index
     `)
@@ -221,6 +221,7 @@ async function scored(cwd: string) {
         request_index: q.index,
         purpose: q.purpose,
         stop_reason: q.stopReason,
+        error_message: q.index === 2 ? "prompt is too long" : null,
         started_at: q.startedAt,
         ended_at: q.endedAt,
         total_tokens: q.usage?.totalTokens ?? null,
@@ -286,13 +287,13 @@ async function scored(cwd: string) {
   assert.equal(await readFile(join(cwd, "answer"), "utf8"), "hello\n");
 }
 
-async function interrupt() {
+async function interrupt(dataDir: string) {
   let count = 0;
   const late = createAssistantMessageEventStream();
   const started = Promise.withResolvers<void>();
   const partial = Promise.withResolvers<string>();
   await using host = await openLocalHost(
-    {},
+    { dataDir },
     {
       getModel: () => faux.getModel(),
       streamSimple: (model, context, request) => {
@@ -387,6 +388,15 @@ async function interrupt() {
   assert.deepEqual(progress.slice(-4), ["text_delta", "request_end", "text_reset", "run_end"]);
   await agent.close();
   await assert.rejects(agent.run("after close"), /closed/i);
+  await host.close();
+  using db = new DatabaseSync(join(dataDir, "history.db"), { readOnly: true });
+  const error = db.prepare("SELECT error_message FROM requests WHERE run_id = ?");
+  assert.equal(error.get(timeout.runId)?.error_message, null);
+  assert.equal(error.get(offline.runId)?.error_message, "offline");
+  assert.equal(
+    error.get(interrupted.runId)?.error_message,
+    "Provider stream ended without a final response",
+  );
 }
 
 async function progress() {
@@ -470,7 +480,7 @@ try {
   await independent();
   await pagedTranscript();
   await scored(cwd);
-  await interrupt();
+  await interrupt(cwd);
   await progress();
   await shutdown(cwd);
 } finally {

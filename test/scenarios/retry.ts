@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { openHost } from "waykr";
 import type { DiagnosticRecord, RunEvent } from "waykr";
 
 const diagnostics: Array<DiagnosticRecord> = [];
+const dataDir = process.argv[2]!;
 await using host = await openHost({
+  dataDir,
   onDiagnostic(record) {
     diagnostics.push(record);
   },
@@ -126,4 +130,14 @@ assert.deepEqual(
   ],
 );
 assert.doesNotMatch(JSON.stringify([requests, diagnostics]), /private|discard|correction/);
+using db = new DatabaseSync(join(dataDir, "history.db"), { readOnly: true });
+const errors = db
+  .prepare("SELECT error_message FROM requests WHERE run_id = ? ORDER BY request_index")
+  .all(result.runId)
+  .map((row) => row.error_message);
+assert.match(String(errors[0]), /finish_reason: error/i);
+assert.equal(errors[1], null);
+assert.match(String(errors[2]), /upstream_stream_read_error: private details/);
+assert.equal(errors[3], null);
+assert.doesNotMatch(JSON.stringify(errors), /discard me|discard too/);
 console.log(process.versions.bun ? "bun" : "node");

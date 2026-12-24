@@ -69,12 +69,15 @@ const limited = await evaluate(
 );
 assert.deepEqual(summarize(read, limited).reasons, ["request_limit"]);
 assert.equal(summarize(read, limited).requests, 1);
+assert.doesNotMatch(JSON.stringify(limited), /private error/);
 {
   using db = new DatabaseSync(limited.database, { readOnly: true });
   const row = db
-    .prepare("SELECT record FROM diagnostics WHERE type = 'inference_retry' AND request_index = 1")
+    .prepare(`SELECT record, error_message FROM diagnostics JOIN requests USING (run_id, request_index)
+      WHERE type = 'inference_retry' AND request_index = 1`)
     .get();
   assert.ok(row);
+  assert.equal(row.error_message, "overloaded: private error");
   assert.doesNotMatch(String(row.record), /private error/);
 }
 

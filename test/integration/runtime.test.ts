@@ -79,6 +79,7 @@ for (const scenario of [
           "submission",
           "detach",
           "providers",
+          "retry",
           "evaluation",
           "evaluation-io",
           "tool-environment",

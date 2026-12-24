@@ -6,7 +6,6 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { RequestSpec } from "@waykr/client/contract";
 import { Effect, Predicate } from "effect";
-import { identity } from "effect/Function";
 import { emptyUsage } from "./run.js";
 import type { Run } from "./run.js";
 import type { makeCacheStats, Prefix } from "./cache.js";
@@ -75,6 +74,7 @@ export function makeRequests(
     signal.throwIfAborted();
     const start = await run.request(spec);
     let reply: AssistantMessage | undefined;
+    let errorMessage: string | undefined;
     let httpResponses = 0;
     let lastHttpStatus: number | undefined;
     const onResponse: NonNullable<SimpleStreamOptions["onResponse"]> = ({ status }) => {
@@ -87,11 +87,19 @@ export function makeRequests(
       const response = await Effect.runPromise(
         Effect.tryPromise({
           try: (requestSignal) => send(context, requestSignal, spec.purpose, onResponse),
-          catch: identity,
+          catch(error) {
+            if (!signal.aborted) {
+              errorMessage = error instanceof Error ? error.message : String(error);
+            }
+            return error;
+          },
         }),
         { signal },
       );
       reply = response.reply;
+      if (reply.stopReason === "error") {
+        errorMessage = reply.errorMessage;
+      }
       const { sample, explicitZero } = response;
       if (
         signal.aborted ||
@@ -130,14 +138,17 @@ export function makeRequests(
       if (!reply) {
         cache.reset();
       }
-      await run.record({
-        ...start,
-        endedAt: Date.now(),
-        httpResponses,
-        ...(lastHttpStatus !== undefined && { lastHttpStatus }),
-        stopReason: reply?.stopReason ?? (signal.aborted ? "aborted" : "error"),
-        ...(reply && { usage: reply.usage, responseModel: reply.responseModel ?? reply.model }),
-      });
+      await run.record(
+        {
+          ...start,
+          endedAt: Date.now(),
+          httpResponses,
+          ...(lastHttpStatus !== undefined && { lastHttpStatus }),
+          stopReason: reply?.stopReason ?? (signal.aborted ? "aborted" : "error"),
+          ...(reply && { usage: reply.usage, responseModel: reply.responseModel ?? reply.model }),
+        },
+        errorMessage,
+      );
     }
   }
 

@@ -180,11 +180,12 @@ function trackRun(
       await emit({ type: "request_start", request });
       return request;
     },
-    async record(request: RequestRecord) {
+    async record(request: RequestRecord, errorMessage: string | undefined) {
       if (request.usage) {
         addUsage(usage, request.usage);
       }
-      await persist(store.runs.record(request));
+      // Provider messages can contain private data. Keep them out of client events.
+      await persist(store.runs.record(request, errorMessage));
       await emit({ type: "request_end", request });
     },
     async finish(outcome: Outcome): Promise<RunResult> {
